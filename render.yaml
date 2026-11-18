@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: matin-textile-demo
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: python -m py_compile app.py portal.py gateway.py
+    startCommand: python gateway.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: MATIN_ADMIN_USER
+        value: admin
+      - key: MATIN_ADMIN_PASSWORD
+        sync: false
+      - key: MATIN_DB_PATH
+        value: /tmp/matin_textile.sqlite3

@@ -291,7 +291,10 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         if rule is None:
             raise PayablesRuleError("Configure supplier accounting mappings before posting bills.")
         mapped_ids = {rule.accounts_payable_account_id, rule.purchase_expense_account_id}
-        mapped_ids.update(x for x in [rule.tax_receivable_account_id, rule.production_wip_account_id] if x)
+        mapped_ids.update(x for x in [
+            rule.tax_receivable_account_id, rule.production_wip_account_id,
+            rule.raw_material_inventory_account_id,
+        ] if x)
         accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
             LedgerAccount.id.in_(mapped_ids),
             LedgerAccount.organization_id == bill.organization_id,
@@ -303,6 +306,11 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             or accounts[rule.production_wip_account_id].account_type != "asset"
         ):
             raise PayablesRuleError("Production WIP asset account must be active in this organization.")
+        if rule.raw_material_inventory_account_id and (
+            rule.raw_material_inventory_account_id not in accounts
+            or accounts[rule.raw_material_inventory_account_id].account_type != "asset"
+        ):
+            raise PayablesRuleError("Raw-material inventory account must be an active asset in this organization.")
         if any(a.currency != bill.currency for a in accounts.values()):
             raise PayablesRuleError("Bill currency must match all mapped ledger accounts.")
         if bill.tax_minor and (not rule.tax_receivable_account_id or rule.tax_receivable_account_id not in accounts):
@@ -317,21 +325,56 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             SupplierBillLine.supplier_bill_id == bill.id
         )))
         wip_cost_minor = 0
+        raw_material_cost_minor = 0
         if rule.production_wip_account_id:
             wip_cost_minor = sum(
                 line.line_total_minor for line in bill_lines
                 if line.production_subcontractor_dispatch_id is not None
             )
-        expense_cost_minor = bill.subtotal_minor - wip_cost_minor
+        if rule.raw_material_inventory_account_id:
+            from .models import PurchaseOrder
+            for line in bill_lines:
+                if line.purchase_order_line_id is None:
+                    continue
+                po_line = db.get(PurchaseOrderLine, line.purchase_order_line_id)
+                if po_line is None or int(line.unit_price_minor) != int(po_line.unit_price_minor):
+                    raise PayablesRuleError(
+                        "Inventory capitalization requires the supplier invoice unit price to match the purchase-order valuation; record the variance separately."
+                    )
+                accepted = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.accepted_quantity), 0))
+                    .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
+                    .where(
+                        PurchaseReceiptLine.purchase_order_line_id == po_line.id,
+                        PurchaseReceipt.organization_id == bill.organization_id,
+                        PurchaseReceipt.status == "inspection_completed",
+                    )) or 0
+                already_posted = db.scalar(select(func.coalesce(func.sum(SupplierBillLine.quantity), 0))
+                    .join(SupplierBill, SupplierBill.id == SupplierBillLine.supplier_bill_id)
+                    .where(
+                        SupplierBillLine.purchase_order_line_id == po_line.id,
+                        SupplierBill.id != bill.id,
+                        SupplierBill.status == "posted",
+                    )) or 0
+                if Decimal(str(already_posted)) + Decimal(str(line.quantity)) > Decimal(str(accepted)):
+                    raise PayablesRuleError(
+                        "A goods invoice can be capitalized only for quality-accepted quantities not already invoiced."
+                    )
+                raw_material_cost_minor += int(line.line_total_minor)
+        expense_cost_minor = bill.subtotal_minor - wip_cost_minor - raw_material_cost_minor
         if wip_cost_minor:
             db.add(JournalLine(journal_entry_id=entry.id,
                 account_id=rule.production_wip_account_id,
                 description="Outsourced production work-in-progress",
                 debit_minor=wip_cost_minor, credit_minor=0, currency=bill.currency))
+        if raw_material_cost_minor:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.raw_material_inventory_account_id,
+                description="Received and quality-approved raw materials",
+                debit_minor=raw_material_cost_minor, credit_minor=0, currency=bill.currency))
         if expense_cost_minor:
             db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.purchase_expense_account_id,
-                description="Supplier purchases", debit_minor=expense_cost_minor,
-                credit_minor=0, currency=bill.currency))
+                description="Supplier purchases and non-stock services",
+                debit_minor=expense_cost_minor, credit_minor=0, currency=bill.currency))
         if bill.tax_minor:
             db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.tax_receivable_account_id,
                 description="Recoverable purchase tax", debit_minor=bill.tax_minor,
@@ -346,7 +389,7 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         db.add(AuditEvent(organization_id=bill.organization_id, actor_user_id=created_by,
             event_code="payables.supplier_bill.posted", entity_type="supplier_bill",
             entity_id=bill.id, details={"journal_entry_id": entry.id, "total_minor": bill.total_minor,
-                "production_wip_minor": wip_cost_minor, "purchase_expense_minor": expense_cost_minor}))
+                "production_wip_minor": wip_cost_minor, "raw_material_inventory_minor": raw_material_cost_minor, "purchase_expense_minor": expense_cost_minor}))
         return entry.id
 
 

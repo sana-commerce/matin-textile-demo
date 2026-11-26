@@ -134,7 +134,6 @@ def configure_supplier_accounting_rule(
         for account_id, label in (
             (production_wip_account_id, "Production WIP"),
             (raw_material_inventory_account_id, "Raw-material inventory"),
-            (purchase_price_variance_account_id, "Purchase price variance"),
             (finished_goods_inventory_account_id, "Finished-goods inventory"),
         ):
             if account_id and account_types[account_id] != "asset":

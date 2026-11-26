@@ -209,8 +209,6 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
     return _page("داشبورد مدیریت", content)
 
 
-_cookie_value_from_context_placeholder = ""
-
 
 def create_management_wsgi_app():
     """Create the persistent-auth management shell and mount reports/events."""
@@ -229,14 +227,16 @@ def create_management_wsgi_app():
             if method == "POST" and path == "/manage/login":
                 form = _form(environ)
                 if not csrf_cookie or not secrets.compare_digest(csrf_cookie, form.get("csrf_token", "")):
-                    fresh = _csrf_token()\n                    return _reply(start_response, 400, _login_page(fresh, "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."), [("Set-Cookie", _csrf_cookie(fresh))])
+                    fresh = _csrf_token()
+                    return _reply(start_response, 400, _login_page(fresh, "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."), [("Set-Cookie", _csrf_cookie(fresh))])
                 username, password = form.get("username", "").strip(), form.get("password", "")
                 with session_scope() as db:
                     user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
                     valid = bool(user and verify_password(password, user.password_hash))
                     uid = user.id if valid else None
                 if not valid:
-                    fresh = _csrf_token()\n                    return _reply(start_response, 401, _login_page(fresh, "نام کاربری یا گذرواژه صحیح نیست."), [("Set-Cookie", _csrf_cookie(fresh))])
+                    fresh = _csrf_token()
+                    return _reply(start_response, 401, _login_page(fresh, "نام کاربری یا گذرواژه صحیح نیست."), [("Set-Cookie", _csrf_cookie(fresh))])
                 raw_token, csrf_token = create_session(
                     uid, ip_address=environ.get("REMOTE_ADDR"),
                     user_agent=environ.get("HTTP_USER_AGENT"),
@@ -285,9 +285,8 @@ def create_management_wsgi_app():
         if path == "/manage/branches":
             from json import dumps
             from .security import has_permission
-            org_id = environ.get("QUERY_STRING", "").split("organization_id=", 1)[-1].split("&", 1)[0]
-            from urllib.parse import unquote_plus
-            org_id = unquote_plus(org_id)
+            from urllib.parse import parse_qs
+            org_id = (parse_qs(environ.get("QUERY_STRING", "")).get("organization_id") or [""])[0]
             if not any(x["id"] == org_id for x in _organizations(user_id)):
                 return _reply(start_response, 403, _page("دسترسی رد شد", "دسترسی به این کسب‌وکار ندارید."))
             branches, all_access = _branches(user_id, org_id)

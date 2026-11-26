@@ -132,6 +132,11 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.assertEqual(payment.status, "pending_clear")
             self.assertIsNone(payment.accounting_journal_entry_id)
             self.assertEqual(db.get(SupplierBill, bill_id).status, "posted")
+        with self.assertRaises(PayablesRuleError):
+            pay_supplier_bills(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                payment_no="PAY-AP-CASH-CONFLICT", payment_date=now, method="cash",
+                allocations=[{"supplier_bill_id": bill_id, "amount_minor": 75000}])
         transition_issued_check(check_id=check_id, action="issue")
         transition_issued_check(check_id=check_id, action="present")
         with db_module.session_scope() as db:

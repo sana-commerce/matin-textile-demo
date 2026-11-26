@@ -756,6 +756,30 @@ class SupplierBillLine(Base):
 
 
 
+
+class SupplierReturn(Base, TimestampMixin):
+    """Physical goods returned to the supplier; financial credit is separate."""
+    __tablename__ = "supplier_returns"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    return_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    returned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "return_no", name="uq_supplier_return_org_no"),)
+
+
+class SupplierReturnLine(Base):
+    __tablename__ = "supplier_return_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    supplier_return_id: Mapped[str] = mapped_column(ForeignKey("supplier_returns.id", ondelete="CASCADE"), nullable=False, index=True)
+    inventory_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+
+
 class SupplierCreditNote(Base, TimestampMixin):
     """Supplier-issued credit/debit adjustment reducing an open payable."""
     __tablename__ = "supplier_credit_notes"

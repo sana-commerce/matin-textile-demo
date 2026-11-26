@@ -1,7 +1,7 @@
 """Organization-scoped user and membership administration."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .db import session_scope
 from .events import record_event

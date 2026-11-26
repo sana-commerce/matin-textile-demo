@@ -1044,14 +1044,23 @@ def get_production_order_actual_cost_report(
             ProductionOutputReceipt.production_order_id == order.id
         ).order_by(ProductionOutputReceipt.received_at, ProductionOutputReceipt.id)))
         final_receipts = []
+        nonaccepted_final_receipts = []
         for receipt in receipts:
             operation = next((op for op in operations if op.id == receipt.operation_id), None)
             if operation is None:
                 continue
             if any(op.sequence_no > operation.sequence_no for op in operations):
                 continue
-            final_receipts.append(receipt)
+            if receipt.quality_status == "accepted":
+                final_receipts.append(receipt)
+            else:
+                nonaccepted_final_receipts.append(receipt)
+        # Capitalizable output denominator is accepted finished output only.
+        # Pending, quarantined and rejected lots are never costed as saleable rolls.
         total_final_output = sum((Decimal(str(r.quantity)) for r in final_receipts), Decimal("0"))
+        nonaccepted_output_quantity = sum(
+            (Decimal(str(r.quantity)) for r in nonaccepted_final_receipts), Decimal("0")
+        )
         for bucket in costs.values():
             bucket["waste_quantity"] = total_waste
             bucket["final_output_quantity"] = total_final_output
@@ -1103,6 +1112,11 @@ def get_production_order_actual_cost_report(
             "currency_summaries": currency_rows,
             "material_lot_cost_details": material_lot_details,
             "final_rolls": roll_rows,
+            "nonaccepted_final_rolls": [{
+                "receipt_id": r.id, "lot_id": r.inventory_lot_id,
+                "quantity": str(r.quantity), "quality_status": r.quality_status,
+            } for r in nonaccepted_final_receipts],
+            "nonaccepted_final_output_quantity": str(nonaccepted_output_quantity),
             "waste_quantity_across_operations": str(total_waste),
             "final_output_quantity": str(total_final_output),
             "accounting_posting_status": "report_only_wip_transfer_not_yet_posted",

@@ -117,7 +117,7 @@ class SubcontractorCustodyTests(unittest.TestCase):
         self.assertEqual(cost_rows[0]["service_charge_minor"], 125000)
         self.assertEqual(cost_rows[0]["currency"], "IRR")
         self.assertEqual(cost_rows[0]["service_charge_minor_per_returned_unit"], "25000.000")
-        self.assertEqual(cost_rows[0]["accounting_status"], "not_posted")
+        self.assertEqual(cost_rows[0]["accounting_status"], "not_invoiced")
 
     def test_cumulative_dispatch_cannot_exceed_operation_input(self):
         dispatch_outsourced_material(

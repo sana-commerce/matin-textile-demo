@@ -392,15 +392,19 @@ def issue_production_materials(
                 if purchase_order is None or purchase_order.currency != raw_account.currency:
                     raise ProductionRuleError("Material purchase currency must match configured raw-material and WIP accounts.")
                 planned_by_po_line[po_line.id] = planned_by_po_line.get(po_line.id, Decimal("0")) + amount
-                unit_cost = int(receipt_line.unit_cost_minor)
-                line_cost = int((amount * Decimal(unit_cost)).quantize(
+                base_unit_cost = Decimal(int(receipt_line.unit_cost_minor))
+                landed_unit_cost = Decimal(str(receipt_line.landed_cost_minor_per_unit or 0))
+                effective_unit_cost = base_unit_cost + landed_unit_cost
+                line_cost = int((amount * effective_unit_cost).quantize(
                     Decimal("1"), rounding=ROUND_HALF_UP
                 ))
                 material_cost_minor += line_cost
                 material_issue_allocations.append({
                     "lot_id": lot.id, "receipt_line_id": receipt_line.id,
                     "purchase_order_line_id": po_line.id,
-                    "quantity": str(amount), "unit_cost_minor": unit_cost,
+                    "quantity": str(amount), "base_unit_cost_minor": int(base_unit_cost),
+                    "landed_cost_minor_per_unit": str(landed_unit_cost),
+                    "effective_unit_cost_minor": str(effective_unit_cost),
                     "cost_minor": line_cost,
                 })
             for po_line_id, planned_quantity in planned_by_po_line.items():

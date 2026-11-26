@@ -14,6 +14,7 @@ from .models import (
     AuditEvent, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, PurchaseReceiptLine,
     StockItem, StockLocation, SupplierAccount, PurchaseReceiptLine,
+    SupplierReturn, SupplierReturnLine,
 )
 
 
@@ -326,3 +327,99 @@ def inspect_purchase_receipt(
             details=result,
         ))
         return result
+
+def create_supplier_return(
+    *, organization_id: str, supplier_account_id: str, return_no: str,
+    lines: list[dict], returned_at: datetime | None = None,
+    created_by: str | None = None, memo: str | None = None,
+) -> str:
+    """Prepare a physical return from traceable supplier-received inventory lots."""
+    number = (return_no or "").strip()
+    if not number or not lines:
+        raise PurchasingRuleError("Supplier return number and at least one line are required.")
+    seen = set()
+    normalized = []
+    with session_scope() as db:
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == organization_id,
+            SupplierAccount.is_active.is_(True),
+        ))
+        if supplier is None:
+            raise PurchasingRuleError("Active supplier was not found in this organization.")
+        for item in lines:
+            lot_id = item.get("inventory_lot_id")
+            reason = (item.get("reason") or "").strip()
+            quantity = _qty(item.get("quantity"))
+            if not lot_id or lot_id in seen or not reason:
+                raise PurchasingRuleError("Each return line needs a unique lot, quantity and reason.")
+            seen.add(lot_id)
+            lot = db.scalar(select(InventoryLot).join(
+                PurchaseReceiptLine, PurchaseReceiptLine.inventory_lot_id == InventoryLot.id
+            ).join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id
+            ).join(PurchaseOrder, PurchaseOrder.id == PurchaseReceipt.purchase_order_id
+            ).where(
+                InventoryLot.id == lot_id,
+                InventoryLot.organization_id == organization_id,
+                PurchaseOrder.supplier_account_id == supplier_account_id,
+            ))
+            if lot is None:
+                raise PurchasingRuleError("Every returned lot must originate from this supplier's goods receipt.")
+            if quantity > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
+                raise PurchasingRuleError("Return quantity exceeds unreserved on-hand quantity.")
+            normalized.append((lot_id, quantity, reason))
+        row = SupplierReturn(
+            organization_id=organization_id, supplier_account_id=supplier_account_id,
+            return_no=number, returned_at=returned_at or datetime.now(timezone.utc),
+            status="draft", created_by=created_by, memo=memo,
+        )
+        db.add(row)
+        db.flush()
+        for lot_id, quantity, reason in normalized:
+            db.add(SupplierReturnLine(
+                supplier_return_id=row.id, inventory_lot_id=lot_id,
+                quantity=quantity, reason=reason,
+            ))
+        db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
+            event_code="purchasing.supplier_return.created", entity_type="supplier_return",
+            entity_id=row.id, details={"return_no": number, "line_count": len(normalized)}))
+        return row.id
+
+
+def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> None:
+    """Post physical return movements; AP credit note is recorded separately."""
+    with session_scope() as db:
+        row = db.scalar(select(SupplierReturn).where(
+            SupplierReturn.id == return_id
+        ).with_for_update())
+        if row is None:
+            raise PurchasingRuleError("Supplier return was not found.")
+        if row.status != "draft":
+            raise PurchasingRuleError("Only draft supplier returns can be posted.")
+        lines = list(db.scalars(select(SupplierReturnLine).where(
+            SupplierReturnLine.supplier_return_id == row.id
+        ).with_for_update()))
+        if not lines:
+            raise PurchasingRuleError("Supplier return must contain at least one line.")
+        now = datetime.now(timezone.utc)
+        for line in lines:
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.inventory_lot_id,
+                InventoryLot.organization_id == row.organization_id,
+            ).with_for_update())
+            amount = Decimal(str(line.quantity))
+            if lot is None or amount > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
+                raise PurchasingRuleError("Return quantity is no longer available; no return movements were posted.")
+            lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount
+            db.add(InventoryMovement(
+                organization_id=row.organization_id, lot_id=lot.id,
+                movement_type="supplier_return", quantity_delta=-amount,
+                from_location_id=lot.location_id, source_type="supplier_return",
+                source_id=row.id, occurred_at=now, actor_user_id=actor_user_id,
+                memo=line.reason,
+            ))
+        row.status = "posted"
+        db.add(AuditEvent(organization_id=row.organization_id, actor_user_id=actor_user_id,
+            event_code="purchasing.supplier_return.posted", entity_type="supplier_return",
+            entity_id=row.id, details={"line_count": len(lines)}))
+

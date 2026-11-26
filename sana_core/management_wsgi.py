@@ -216,12 +216,13 @@ def create_management_wsgi_app():
         setup_testing_defaults(environ)
         method = environ.get("REQUEST_METHOD", "GET").upper()
         path = environ.get("PATH_INFO", "/")
+        if path == "/manage/":
+            path = "/manage"
         cfg = settings()
         raw = _cookie(environ, cfg.session_cookie_name)
         csrf_cookie = _cookie(environ, cfg.session_cookie_name + "_csrf")
         context = get_session_context(raw or "") if raw else None
         user_id = context.get("user_id") if context else None
-        csrf_valid = bool(csrf_cookie and csrf_cookie == (_form(environ).get("csrf_token") if method == "POST" else None))
 
         if path in {"/manage/login", "/manage/"} and not user_id:
             if method == "POST" and path == "/manage/login":

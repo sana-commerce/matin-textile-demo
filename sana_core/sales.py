@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
     AuditEvent, CustomerAccount, InventoryLot, InventoryReservation,
@@ -70,6 +70,118 @@ def resolve_customer_price(
             if tiers:
                 return int(tiers[0].unit_price_minor), price_list.currency
         return None
+
+
+
+
+
+def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
+    active_statuses = {"confirmed", "processing", "partially_delivered"}
+    exposure = int(db.scalar(select(
+        func.coalesce(func.sum(SalesOrder.total_minor), 0)
+    ).where(
+        SalesOrder.organization_id == order.organization_id,
+        SalesOrder.customer_account_id == customer.id,
+        SalesOrder.currency == customer.credit_currency,
+        SalesOrder.status.in_(active_statuses),
+        SalesOrder.id != order.id,
+    )) or 0)
+    same_currency = order.currency == customer.credit_currency
+    order_total = int(order.total_minor)
+    projected = exposure + order_total if same_currency else None
+    limit = int(customer.credit_limit_minor)
+    requires_approval = bool(
+        customer.credit_control_enabled
+        and (not same_currency or projected is None or projected > limit)
+    )
+    return {
+        "customer_account_id": customer.id,
+        "credit_control_enabled": bool(customer.credit_control_enabled),
+        "credit_currency": customer.credit_currency,
+        "order_currency": order.currency,
+        "existing_exposure_minor": exposure,
+        "order_total_minor": order_total,
+        "credit_limit_minor": limit,
+        "projected_exposure_minor": projected,
+        "remaining_before_order_minor": limit - exposure if same_currency else None,
+        "requires_approval": requires_approval,
+        "currency_mismatch": not same_currency,
+    }
+
+
+def evaluate_sales_order_credit(order_id: str) -> dict:
+    """Calculate open confirmed-order exposure without changing order state."""
+    with session_scope() as db:
+        order = db.get(SalesOrder, order_id)
+        if order is None:
+            raise SalesRuleError("Sales order was not found.")
+        customer = db.get(CustomerAccount, order.customer_account_id)
+        if customer is None:
+            raise SalesRuleError("Customer account was not found.")
+        return _credit_position(db, order, customer)
+
+
+def approve_sales_order_credit(
+    *,
+    order_id: str,
+    actor_user_id: str | None,
+    reason: str,
+) -> None:
+    explanation = reason.strip()
+    if not explanation:
+        raise SalesRuleError("A reason is required for a credit override.")
+    with session_scope() as db:
+        order = db.scalar(select(SalesOrder).where(
+            SalesOrder.id == order_id
+        ).with_for_update())
+        if order is None or order.status != "pending_credit_approval":
+            raise SalesRuleError("Only an order awaiting credit approval can be approved.")
+        if order.credit_approval_status != "pending":
+            raise SalesRuleError("Order is not awaiting a credit decision.")
+        order.credit_approval_status = "approved"
+        order.credit_decided_by = actor_user_id
+        order.credit_decided_at = datetime.now(timezone.utc)
+        order.credit_decision_reason = explanation
+        db.add(AuditEvent(
+            organization_id=order.organization_id,
+            actor_user_id=actor_user_id,
+            event_code="sales.order.credit_approved",
+            entity_type="sales_order",
+            entity_id=order.id,
+            details={"reason": explanation, "total_minor": int(order.total_minor)},
+        ))
+
+
+def reject_sales_order_credit(
+    *,
+    order_id: str,
+    actor_user_id: str | None,
+    reason: str,
+) -> None:
+    explanation = reason.strip()
+    if not explanation:
+        raise SalesRuleError("A reason is required to reject a credit request.")
+    with session_scope() as db:
+        order = db.scalar(select(SalesOrder).where(
+            SalesOrder.id == order_id
+        ).with_for_update())
+        if order is None or order.status != "pending_credit_approval":
+            raise SalesRuleError("Only an order awaiting credit approval can be rejected.")
+        if order.credit_approval_status != "pending":
+            raise SalesRuleError("Order is not awaiting a credit decision.")
+        order.credit_approval_status = "rejected"
+        order.status = "credit_rejected"
+        order.credit_decided_by = actor_user_id
+        order.credit_decided_at = datetime.now(timezone.utc)
+        order.credit_decision_reason = explanation
+        db.add(AuditEvent(
+            organization_id=order.organization_id,
+            actor_user_id=actor_user_id,
+            event_code="sales.order.credit_rejected",
+            entity_type="sales_order",
+            entity_id=order.id,
+            details={"reason": explanation, "total_minor": int(order.total_minor)},
+        ))
 
 
 def create_sales_order(
@@ -164,8 +276,31 @@ def confirm_sales_order(*, order_id: str, actor_user_id: str | None = None) -> N
         order = db.scalar(select(SalesOrder).where(SalesOrder.id == order_id).with_for_update())
         if order is None:
             raise SalesRuleError("Sales order was not found.")
-        if order.status != "draft":
-            raise SalesRuleError("Only draft orders can be confirmed.")
+        if order.status not in {"draft", "pending_credit_approval"}:
+            raise SalesRuleError("Only draft or credit-approved pending orders can be confirmed.")
+        customer = db.get(CustomerAccount, order.customer_account_id)
+        if customer is None or not customer.is_active:
+            raise SalesRuleError("Active customer account was not found.")
+        credit_position = _credit_position(db, order, customer)
+        if credit_position["requires_approval"]:
+            if order.credit_approval_status == "rejected":
+                raise SalesRuleError("This order's credit request was rejected.")
+            if order.credit_approval_status != "approved":
+                if order.status == "pending_credit_approval":
+                    raise SalesRuleError("This order is awaiting a manager's credit decision.")
+                order.status = "pending_credit_approval"
+                order.credit_approval_status = "pending"
+                db.add(AuditEvent(
+                    organization_id=order.organization_id,
+                    actor_user_id=actor_user_id,
+                    event_code="sales.order.credit_approval_requested",
+                    entity_type="sales_order",
+                    entity_id=order.id,
+                    details=credit_position,
+                ))
+                return
+        elif order.credit_approval_status not in {"approved", "rejected"}:
+            order.credit_approval_status = "not_required"
         lines = list(db.scalars(select(SalesOrderLine).where(
             SalesOrderLine.sales_order_id == order_id
         ).order_by(SalesOrderLine.id)))

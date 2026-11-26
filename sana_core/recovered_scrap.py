@@ -19,22 +19,23 @@ class RecoveredScrapError(ValueError):
     """A recovered-scrap stock or accounting invariant was violated."""
 
 
+def _prior_scrap_consumption_quantity(db, lot_id: str) -> Decimal:
+    prior_exits = db.scalar(select(
+        func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)
+    ).where(RecoveredScrapStockExit.lot_id == lot_id))
+    prior_issues = db.scalar(select(
+        func.coalesce(func.sum(InventoryMovement.quantity_delta), 0)
+    ).where(
+        InventoryMovement.lot_id == lot_id,
+        InventoryMovement.movement_type == "production_issue",
+    ))
+    return Decimal(str(prior_exits or 0)) + abs(Decimal(str(prior_issues or 0)))
+
+
 def _allocated_carrying_value(db, disposition, quantity: Decimal, prior_quantity: Decimal | None = None) -> int:
-    if prior_quantity is None:
-        prior_exits = db.scalar(select(
-            func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)
-        ).where(RecoveredScrapStockExit.lot_id == disposition.recovered_lot_id))
-        prior_issues = db.scalar(select(
-            func.coalesce(func.sum(InventoryMovement.quantity_delta), 0)
-        ).where(
-            InventoryMovement.lot_id == disposition.recovered_lot_id,
-            InventoryMovement.movement_type == "production_issue",
-        ))
-        prior_quantity = (
-            Decimal(str(prior_exits or 0))
-            + abs(Decimal(str(prior_issues or 0)))
-        )
-    prior_qty = prior_quantity
+    prior_qty = prior_quantity if prior_quantity is not None else _prior_scrap_consumption_quantity(
+        db, disposition.recovered_lot_id
+    )
     total_qty = Decimal(str(disposition.quantity))
     before = int((Decimal(int(disposition.valuation_amount_minor)) * prior_qty
                   / total_qty).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
@@ -131,13 +132,9 @@ def post_recovered_scrap_sale_cogs(
                     raise RecoveredScrapError("Reserved recovered-scrap quantity is invalid.")
                 prior_quantity = running_prior_by_lot.get(lot.id)
                 cost = _allocated_carrying_value(db, disposition, quantity, prior_quantity)
-                running_prior_by_lot[lot.id] = (prior_quantity if prior_quantity is not None else
-                    Decimal(str(db.scalar(select(func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)).where(
-                        RecoveredScrapStockExit.lot_id == lot.id)) or 0))
-                    + abs(Decimal(str(db.scalar(select(func.coalesce(func.sum(InventoryMovement.quantity_delta), 0)).where(
-                        InventoryMovement.lot_id == lot.id,
-                        InventoryMovement.movement_type == "production_issue",
-                    )) or 0)))) + quantity
+                if prior_quantity is None:
+                    prior_quantity = _prior_scrap_consumption_quantity(db, lot.id)
+                running_prior_by_lot[lot.id] = prior_quantity + quantity
                 total_cost += cost
                 line_qty += quantity
                 exits.append((reservation, lot, disposition, quantity, cost))

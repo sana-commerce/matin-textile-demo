@@ -5,7 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import (Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck, StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine, InventoryLot)
+from sana_core.models import (Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierBillLine, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck, StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine, InventoryLot, ProductionOrder, ProductionOperation, ProductionSubcontractorDispatch)
 from sana_core.purchasing import (create_supplier_account, create_purchase_order, receive_purchase_order, inspect_purchase_receipt, create_supplier_return, post_supplier_return)
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
@@ -53,6 +53,96 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         Base.metadata.drop_all(self.engine)
         self.engine.dispose()
         db_module._engine, db_module._factory = self.old_engine, self.old_factory
+
+    def test_subcontractor_dispatch_is_linked_to_actual_supplier_bill_and_posted_once(self):
+        now = datetime.now(timezone.utc)
+        with db_module.session_scope() as db:
+            order = ProductionOrder(
+                organization_id=self.org_id, order_no="PROD-SUB-AP-01",
+                output_stock_item_id=self.stock_item_id, planned_quantity=Decimal("10"),
+                base_unit="meter", status="in_progress",
+            )
+            db.add(order)
+            db.flush()
+            operation = ProductionOperation(
+                production_order_id=order.id, sequence_no=1,
+                operation_code="DYE", title="Dyeing", processing_type="dyeing",
+                processor_person_id=self.person_id, is_outsourced=True,
+                status="completed",
+            )
+            db.add(operation)
+            source = InventoryLot(
+                organization_id=self.org_id, stock_item_id=self.stock_item_id,
+                location_id=self.location_id, lot_code="SUB-AP-SOURCE",
+                quantity_received=Decimal("10"), quantity_on_hand=Decimal("0"),
+                quantity_reserved=Decimal("0"), quality_status="available",
+            )
+            custody = InventoryLot(
+                organization_id=self.org_id, stock_item_id=self.stock_item_id,
+                location_id=self.location_id, lot_code="SUB-AP-CUSTODY",
+                quantity_received=Decimal("10"), quantity_on_hand=Decimal("0"),
+                quantity_reserved=Decimal("0"), quality_status="subcontractor_custody",
+            )
+            db.add_all([source, custody])
+            db.flush()
+            dispatch = ProductionSubcontractorDispatch(
+                organization_id=self.org_id, production_order_id=order.id,
+                operation_id=operation.id, subcontractor_person_id=self.person_id,
+                source_lot_id=source.id, custody_lot_id=custody.id,
+                dispatch_no="SUB-AP-DISPATCH-01", dispatched_quantity=Decimal("10"),
+                returned_quantity=Decimal("10"), loss_quantity=Decimal("0"),
+                service_charge_minor=50000, currency="IRR", status="reconciled",
+                dispatched_at=now,
+            )
+            db.add(dispatch)
+            db.flush()
+            dispatch_id = dispatch.id
+
+        other_person = Person(person_type="company", display_name="Different subcontractor")
+        with db_module.session_scope() as db:
+            db.add(other_person)
+            db.flush()
+            other_person_id = other_person.id
+        other_supplier_id = __import__("sana_core.purchasing", fromlist=["create_supplier_account"]).create_supplier_account(
+            organization_id=self.org_id, person_id=other_person_id,
+            account_code="SUP-OTHER-SUB", payment_terms_days=15, currency="IRR",
+        )
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_bill(
+                organization_id=self.org_id, supplier_account_id=other_supplier_id,
+                supplier_invoice_no="SUB-INV-WRONG", invoice_date=now,
+                lines=[{"description": "Dyeing service", "quantity": "1",
+                        "unit_price_minor": 50000,
+                        "production_subcontractor_dispatch_id": dispatch_id}],
+            )
+
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="SUB-INV-001", invoice_date=now,
+            lines=[{"description": "Dyeing service — dispatch SUB-AP-DISPATCH-01",
+                    "quantity": "1", "unit_price_minor": 52000,
+                    "production_subcontractor_dispatch_id": dispatch_id}],
+        )
+        with db_module.session_scope() as db:
+            bill_line = db.scalar(select(SupplierBillLine).where(
+                SupplierBillLine.supplier_bill_id == bill_id
+            ))
+            self.assertEqual(bill_line.production_subcontractor_dispatch_id, dispatch_id)
+            self.assertEqual(bill_line.line_total_minor, 52000)
+        journal_id = post_supplier_bill(bill_id)
+        with db_module.session_scope() as db:
+            bill = db.get(SupplierBill, bill_id)
+            self.assertEqual(bill.status, "posted")
+            self.assertEqual(bill.total_minor, 52000)
+            self.assertEqual(bill.accounting_journal_entry_id, journal_id)
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_bill(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_invoice_no="SUB-INV-DUPLICATE", invoice_date=now,
+                lines=[{"description": "Duplicate dyeing service",
+                        "quantity": "1", "unit_price_minor": 52000,
+                        "production_subcontractor_dispatch_id": dispatch_id}],
+            )
 
     def test_supplier_bill_posts_payable_and_partial_settlement(self):
         now = datetime.now(timezone.utc)

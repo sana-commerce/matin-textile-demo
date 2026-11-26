@@ -1,0 +1,98 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import sana_core.db as db_module
+from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment
+from sana_core.purchasing import create_supplier_account
+from sana_core.payables import (
+    PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
+    get_supplier_payables_report, pay_supplier_bills, post_supplier_bill,
+)
+
+
+class SupplierPayablesIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.old_engine, self.old_factory = db_module._engine, db_module._factory
+        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        db_module._engine = self.engine
+        db_module._factory = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
+        Base.metadata.create_all(self.engine)
+        with db_module.session_scope() as db:
+            org = Organization(code="AP-TEST", legal_name="AP Test", display_name="AP Test")
+            person = Person(person_type="company", display_name="Supplier")
+            db.add_all([org, person])
+            db.flush()
+            self.org_id, self.person_id = org.id, person.id
+            self.ap = LedgerAccount(organization_id=org.id, code="2100", title="Accounts payable", account_type="liability", currency="IRR", is_active=True)
+            self.expense = LedgerAccount(organization_id=org.id, code="5100", title="Purchases", account_type="expense", currency="IRR", is_active=True)
+            self.cash = LedgerAccount(organization_id=org.id, code="1010", title="Cash", account_type="asset", currency="IRR", is_active=True)
+            self.bank = LedgerAccount(organization_id=org.id, code="1020", title="Bank", account_type="asset", currency="IRR", is_active=True)
+            db.add_all([self.ap, self.expense, self.cash, self.bank])
+            db.flush()
+            self.ap_id, self.expense_id, self.cash_id, self.bank_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id
+        self.supplier_id = create_supplier_account(
+            organization_id=self.org_id, person_id=self.person_id,
+            account_code="SUP-AP", payment_terms_days=30, currency="IRR")
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id, accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id, cash_account_id=self.cash_id,
+            bank_account_id=self.bank_id)
+
+    def tearDown(self):
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+        db_module._engine, db_module._factory = self.old_engine, self.old_factory
+
+    def test_supplier_bill_posts_payable_and_partial_settlement(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-01", invoice_date=now,
+            lines=[{"description": "Fabric purchase", "quantity": "100", "unit_price_minor": 1000}],
+            tax_minor=5000)
+        entry_id = post_supplier_bill(bill_id)
+        with db_module.session_scope() as db:
+            bill = db.get(SupplierBill, bill_id)
+            self.assertEqual(bill.total_minor, 105000)
+            self.assertEqual(bill.status, "posted")
+            self.assertEqual(bill.accounting_journal_entry_id, entry_id)
+        payment_id = pay_supplier_bills(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-01", payment_date=now, method="bank_transfer",
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 40000}])
+        with db_module.session_scope() as db:
+            payment = db.get(SupplierPayment, payment_id)
+            bill = db.get(SupplierBill, bill_id)
+            self.assertEqual(payment.amount_minor, 40000)
+            self.assertEqual(bill.status, "partially_paid")
+        report = get_supplier_payables_report(self.org_id, now)
+        self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 65000)
+
+    def test_cannot_pay_more_than_bill_outstanding(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-02", invoice_date=now,
+            lines=[{"description": "Dyeing service", "quantity": "1", "unit_price_minor": 20000}])
+        post_supplier_bill(bill_id)
+        with self.assertRaises(PayablesRuleError):
+            pay_supplier_bills(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                payment_no="PAY-AP-02", payment_date=now, method="cash",
+                allocations=[{"supplier_bill_id": bill_id, "amount_minor": 20001}])
+
+    def test_bill_invoice_number_is_unique_per_supplier(self):
+        now = datetime.now(timezone.utc)
+        kwargs = dict(organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="DUPLICATE", invoice_date=now,
+            lines=[{"description": "Material", "quantity": "1", "unit_price_minor": 100}])
+        create_supplier_bill(**kwargs)
+        with self.assertRaises(Exception):
+            create_supplier_bill(**kwargs)
+
+
+if __name__ == "__main__":
+    unittest.main()

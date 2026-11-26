@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs
 from sana_foundation import (init_foundation, get_configuration, update_configuration, CONFIG_DEFINITIONS, CATEGORY_LABELS)
+from sana_storage import connect_database, initialize_metadata
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -96,10 +97,7 @@ def money(value, lang="fa"):
     return fa_digits(s) if lang == "fa" else s
 
 def connect():
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    return connect_database(DB_PATH, timeout=20)
 
 def hash_password(password, salt=None):
     salt = salt or secrets.token_bytes(16)
@@ -117,6 +115,7 @@ def verify_password(password, stored):
 def init_db():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = connect()
+    initialize_metadata(conn)
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, full_name TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin', created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, code TEXT UNIQUE, name TEXT NOT NULL, phone TEXT, email TEXT, city TEXT, address TEXT, credit_limit INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);

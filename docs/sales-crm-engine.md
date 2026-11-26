@@ -73,3 +73,15 @@ Invoice accounting is configured per organization through `configure_sales_invoi
 `post_sales_invoice_journal(...)` validates organization ownership, account activity and currency, builds a balanced journal, validates the debit/credit equality, posts it and links it to the invoice in one transaction. The invoice lock and unique journal link make repeated posting calls idempotent. Tax and freight accounts are mandatory only when those invoice amounts are non-zero; both commission accounts are required when commission is present.
 
 This increment posts invoice receivable/revenue and the separately calculated commission accrual. It does not yet allocate customer receipts or checks against invoices, post receipt settlements, create credit notes, or calculate aged receivables. Those are required before credit exposure can be treated as a full accounts-receivable balance.
+
+
+## Customer cash/bank receipts and invoice settlement — Migration 0014
+
+- Customer receipts have independent sequential receipt numbers and can remain unapplied until the operator selects the correct invoice(s).
+- A receipt can be allocated partially or across multiple invoices; allocations cannot exceed the receipt's remaining amount or the invoice's outstanding balance.
+- Receipt and invoice must belong to the same organization and customer and use the same currency.
+- Each allocation posts a balanced settlement journal: debit the configured cash/bank account and credit accounts receivable. The journal, allocation, receipt balance and invoice status update commit atomically.
+- Invoice status becomes `partially_paid` or `paid`; customer credit exposure now includes outstanding issued invoices and excludes already invoiced orders to avoid double counting.
+- Cash and bank accounts are organization-specific settings on the sales invoice accounting rule; no account codes are hard-coded.
+
+This increment covers cash and bank transfers. Received checks are deliberately not treated as cash receipts merely because they are held or allocated in treasury; check settlement must be tied to the bank-cleared event. Receipt refunds, reversals, bank statement matching automation and receipt allocation to customer advances remain subsequent work.

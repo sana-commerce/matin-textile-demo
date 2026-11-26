@@ -933,3 +933,177 @@ def inspect_production_output_receipt(
             "inventory_quality_status": mapped_status,
             "inspected_at": now.isoformat(),
         }
+
+
+
+def get_production_order_actual_cost_report(
+    *, organization_id: str, production_order_id: str,
+) -> dict:
+    """Build an auditable, currency-separated actual-cost view for a production order.
+
+    Material cost is derived from posted physical issue movements and the exact
+    purchase-receipt lot cost. Subcontracting actuals include posted supplier
+    bill lines only; dispatch estimates and draft bills remain separate.
+    Final output lots receive a proportional cost view by accepted output
+    quantity. This is a report, not yet a WIP-to-finished-goods journal posting.
+    """
+    from collections import defaultdict
+    from .models import (
+        PurchaseReceiptLine, PurchaseReceipt, PurchaseOrderLine, PurchaseOrder,
+    )
+
+    with session_scope() as db:
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == production_order_id,
+            ProductionOrder.organization_id == organization_id,
+        ))
+        if order is None:
+            raise ProductionRuleError("Production order was not found in this organization.")
+
+        # Raw material issue movements retain the exact source lot and requirement.
+        issue_rows = list(db.scalars(select(InventoryMovement).where(
+            InventoryMovement.organization_id == organization_id,
+            InventoryMovement.movement_type == "production_issue",
+            InventoryMovement.source_type == "production_material_requirement",
+            InventoryMovement.source_id.in_(select(ProductionMaterialRequirement.id).where(
+                ProductionMaterialRequirement.production_order_id == order.id
+            )),
+        )))
+        costs = defaultdict(lambda: {
+            "currency": None, "material_cost_minor": 0,
+            "posted_subcontractor_cost_minor": 0,
+            "dispatch_estimate_minor": 0, "draft_subcontractor_invoice_minor": 0,
+            "material_issue_quantity": Decimal("0"),
+            "unpriced_material_quantity": Decimal("0"),
+            "waste_quantity": Decimal("0"),
+            "final_output_quantity": Decimal("0"),
+        })
+        material_lot_details = []
+        for movement in issue_rows:
+            qty = abs(Decimal(str(movement.quantity_delta)))
+            receipt_line = db.scalar(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.inventory_lot_id == movement.lot_id
+            ).order_by(PurchaseReceiptLine.id).limit(1))
+            if receipt_line is None:
+                material_lot_details.append({
+                    "lot_id": movement.lot_id, "issued_quantity": str(qty),
+                    "unit_cost_minor": None, "currency": None,
+                    "cost_status": "missing_source_cost",
+                })
+                # Unknown currency is deliberately not guessed or combined.
+                continue
+            receipt = db.get(PurchaseReceipt, receipt_line.receipt_id)
+            po_line = db.get(PurchaseOrderLine, receipt_line.purchase_order_line_id)
+            purchase_order = db.get(PurchaseOrder, receipt.purchase_order_id) if receipt else None
+            if purchase_order is None or po_line is None:
+                material_lot_details.append({
+                    "lot_id": movement.lot_id, "issued_quantity": str(qty),
+                    "unit_cost_minor": None, "currency": None,
+                    "cost_status": "broken_purchase_traceability",
+                })
+                continue
+            currency = purchase_order.currency
+            line_cost = int((qty * Decimal(str(receipt_line.unit_cost_minor))).quantize(Decimal("1")))
+            bucket = costs[currency]
+            bucket["currency"] = currency
+            bucket["material_cost_minor"] += line_cost
+            bucket["material_issue_quantity"] += qty
+            material_lot_details.append({
+                "lot_id": movement.lot_id, "issued_quantity": str(qty),
+                "unit_cost_minor": receipt_line.unit_cost_minor,
+                "currency": currency, "extended_cost_minor": line_cost,
+                "cost_status": "costed",
+            })
+
+        dispatches = list(db.scalars(select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.organization_id == organization_id,
+            ProductionSubcontractorDispatch.production_order_id == order.id,
+        )))
+        dispatch_estimates = defaultdict(int)
+        for dispatch in dispatches:
+            dispatch_estimates[dispatch.currency] += int(dispatch.service_charge_minor)
+            bill_line = db.scalar(select(SupplierBillLine).where(
+                SupplierBillLine.production_subcontractor_dispatch_id == dispatch.id
+            ))
+            bill = db.get(SupplierBill, bill_line.supplier_bill_id) if bill_line else None
+            bucket = costs[dispatch.currency]
+            bucket["currency"] = dispatch.currency
+            if bill_line and bill and bill.status == "posted":
+                bucket["posted_subcontractor_cost_minor"] += int(bill_line.line_total_minor)
+            elif bill_line and bill and bill.status == "draft":
+                bucket["draft_subcontractor_invoice_minor"] += int(bill_line.line_total_minor)
+        for currency, estimate in dispatch_estimates.items():
+            costs[currency]["currency"] = currency
+            costs[currency]["dispatch_estimate_minor"] = estimate
+
+        operations = list(db.scalars(select(ProductionOperation).where(
+            ProductionOperation.production_order_id == order.id
+        )))
+        total_waste = sum((Decimal(str(op.waste_quantity or 0)) for op in operations), Decimal("0"))
+        receipts = list(db.scalars(select(ProductionOutputReceipt).where(
+            ProductionOutputReceipt.production_order_id == order.id
+        ).order_by(ProductionOutputReceipt.received_at, ProductionOutputReceipt.id)))
+        final_receipts = []
+        for receipt in receipts:
+            operation = next((op for op in operations if op.id == receipt.operation_id), None)
+            if operation is None:
+                continue
+            if any(op.sequence_no > operation.sequence_no for op in operations):
+                continue
+            final_receipts.append(receipt)
+        total_final_output = sum((Decimal(str(r.quantity)) for r in final_receipts), Decimal("0"))
+        for bucket in costs.values():
+            bucket["waste_quantity"] = total_waste
+            bucket["final_output_quantity"] = total_final_output
+
+        currency_rows = []
+        for currency in sorted(costs):
+            bucket = costs[currency]
+            known_total = bucket["material_cost_minor"] + bucket["posted_subcontractor_cost_minor"]
+            unit_cost = (
+                (Decimal(known_total) / total_final_output).quantize(Decimal("0.001"))
+                if total_final_output > 0 else None
+            )
+            currency_rows.append({
+                **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in bucket.items()},
+                "known_actual_cost_minor": known_total,
+                "known_actual_cost_per_final_unit_minor": str(unit_cost) if unit_cost is not None else None,
+                "cost_completeness": (
+                    "incomplete_missing_material_cost" if any(
+                        d["cost_status"] != "costed" for d in material_lot_details
+                    ) else "actuals_from_posted_bills_and_receipt_costs"
+                ),
+            })
+
+        roll_rows = []
+        for receipt in final_receipts:
+            lot = db.get(InventoryLot, receipt.inventory_lot_id)
+            roll_costs = []
+            for row in currency_rows:
+                per_unit = row["known_actual_cost_per_final_unit_minor"]
+                allocated = (
+                    int((Decimal(per_unit) * Decimal(str(receipt.quantity))).quantize(Decimal("1")))
+                    if per_unit is not None else None
+                )
+                roll_costs.append({
+                    "currency": row["currency"],
+                    "allocated_known_actual_cost_minor": allocated,
+                })
+            roll_rows.append({
+                "receipt_id": receipt.id, "lot_id": receipt.inventory_lot_id,
+                "lot_code": lot.lot_code if lot else None,
+                "quantity": str(receipt.quantity),
+                "quality_status": receipt.quality_status,
+                "cost_by_currency": roll_costs,
+            })
+
+        return {
+            "production_order_id": order.id,
+            "order_no": order.order_no,
+            "currency_summaries": currency_rows,
+            "material_lot_cost_details": material_lot_details,
+            "final_rolls": roll_rows,
+            "waste_quantity_across_operations": str(total_waste),
+            "final_output_quantity": str(total_final_output),
+            "accounting_posting_status": "report_only_wip_transfer_not_yet_posted",
+        }

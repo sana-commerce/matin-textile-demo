@@ -5,12 +5,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, JournalEntry, TreasuryCheck
+from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, JournalEntry, JournalLine, TreasuryCheck
 from sana_core.purchasing import create_supplier_account
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
     get_supplier_payables_report, pay_supplier_bills, post_supplier_bill,
-    schedule_supplier_check_payment,
+    schedule_supplier_check_payment, create_supplier_credit_note, post_supplier_credit_note,
 )
 from sana_core.treasury import create_issued_check, transition_issued_check
 
@@ -189,6 +189,65 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         create_supplier_bill(**kwargs)
         with self.assertRaises(Exception):
             create_supplier_bill(**kwargs)
+
+
+    def test_supplier_credit_note_reduces_payable_and_aging_without_double_counting(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-CREDIT", invoice_date=now,
+            lines=[{"description": "Defective fabric", "quantity": "100", "unit_price_minor": 1000}],
+            tax_minor=5000)
+        post_supplier_bill(bill_id)
+        pay_supplier_bills(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-CREDIT-PART", payment_date=now, method="bank_transfer",
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 40000}])
+        note_id = create_supplier_credit_note(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_bill_id=bill_id, credit_note_no="CN-AP-001", issued_at=now,
+            subtotal_minor=15000, tax_minor=5000, memo="Return of defective fabric")
+        entry_id = post_supplier_credit_note(note_id)
+        self.assertEqual(post_supplier_credit_note(note_id), entry_id)
+        with db_module.session_scope() as db:
+            note = db.get(SupplierCreditNote, note_id)
+            bill = db.get(SupplierBill, bill_id)
+            entry = db.get(JournalEntry, entry_id)
+            lines = list(db.scalars(select(JournalLine).where(JournalLine.journal_entry_id == entry_id)))
+            self.assertEqual(note.status, "posted")
+            self.assertEqual(note.total_minor, 20000)
+            self.assertEqual(bill.status, "partially_paid")
+            self.assertEqual(sum(x.debit_minor for x in lines), 20000)
+            self.assertEqual(sum(x.credit_minor for x in lines), 20000)
+            self.assertEqual(entry.source_type, "supplier_credit_note")
+        report = get_supplier_payables_report(self.org_id, now)
+        self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 45000)
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, credit_note_no="CN-AP-OVER",
+                issued_at=now, subtotal_minor=46000)
+
+    def test_supplier_credit_note_cannot_consume_balance_reserved_by_pending_check(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-CREDIT-CHECK", invoice_date=now,
+            lines=[{"description": "Fabric", "quantity": "1", "unit_price_minor": 50000}])
+        post_supplier_bill(bill_id)
+        check_id = create_issued_check(
+            organization_id=self.org_id, check_number="CHK-AP-CREDIT-CHECK",
+            amount_minor=30000, due_date=now + timedelta(days=5),
+            issued_to_person_id=self.person_id)
+        schedule_supplier_check_payment(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-CREDIT-CHECK", check_id=check_id,
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 30000}])
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, credit_note_no="CN-AP-CHECK-OVER",
+                issued_at=now, subtotal_minor=20001)
 
 
 if __name__ == "__main__":

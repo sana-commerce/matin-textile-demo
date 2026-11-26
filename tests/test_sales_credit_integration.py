@@ -162,6 +162,19 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             self.assertEqual(order.credit_approval_status, "not_required")
             self.assertEqual(sum(Decimal(row.quantity) for row in reservations), Decimal("2.000"))
 
+    def test_exposure_aggregates_other_open_confirmed_orders(self):
+        first_order = self._new_order(order_no="ORD-FIRST", qty="1", price=7000)
+        confirm_sales_order(order_id=first_order)
+        second_order = self._new_order(order_no="ORD-SECOND", qty="1", price=4000)
+        position = evaluate_sales_order_credit(second_order)
+        self.assertEqual(position["existing_exposure_minor"], 7000)
+        self.assertEqual(position["projected_exposure_minor"], 11000)
+        self.assertTrue(position["requires_approval"])
+        confirm_sales_order(order_id=second_order)
+        with db_module.session_scope() as db:
+            second = db.get(SalesOrder, second_order)
+            self.assertEqual(second.status, "pending_credit_approval")
+
     def test_currency_mismatch_requires_manual_credit_approval(self):
         order_id = self._new_order(order_no="ORD-USD", currency="USD")
         position = evaluate_sales_order_credit(order_id)

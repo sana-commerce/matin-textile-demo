@@ -60,3 +60,6 @@ A supplier-bill line may now reference one exact production subcontractor dispat
 ## Optional production WIP capitalization
 
 Organizations may configure an optional production WIP asset ledger account in the supplier accounting rule. When enabled, posting a supplier bill moves the value of lines linked to production subcontractor dispatches to this WIP asset account; all other supplier-bill lines continue to debit the configured purchase-expense account. Accounts payable remains credited for the full invoice total, and tax is handled by the existing tax-receivable mapping. The WIP account must be a separate active asset account in the organization's bill currency. If no WIP account is configured, existing expense posting behavior is unchanged.
+
+
+When the optional production WIP asset account is configured, only invoice lines linked to a subcontractor dispatch are debited to that asset account. Other lines on the same mixed invoice remain debited to purchase expense. If no WIP account is configured, all lines retain the existing purchase-expense treatment. The WIP account must be an active asset account in the same organization and currency, distinct from AP and purchase expense.

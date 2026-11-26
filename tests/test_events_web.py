@@ -44,3 +44,14 @@ def test_event_search_passes_date_and_filter_values(_permission, search):
     assert search.call_args.kwargs["organization_id"] == "org1"
     assert search.call_args.kwargs["event_code"] == "auth.login"
     assert search.call_args.kwargs["page_size"] == 25
+
+@patch("sana_core.events_web.search_events")
+@patch("sana_core.events_web.has_permission", return_value=True)
+def test_branch_scoped_event_search_enforces_and_applies_branch(_permission, search):
+    search.return_value = {"items": [], "total": 0, "page": 1, "pages": 0}
+    status, headers, body = events_response(
+        user_id="u1", organization_id="org1", branch_id="branch-7", filters={}
+    )
+    assert status == 200
+    assert _permission.call_args.args == ("u1", "org1", "events.view", "branch-7")
+    assert search.call_args.kwargs["branch_id"] == "branch-7"

@@ -9,6 +9,20 @@ on:
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sana
+          POSTGRES_PASSWORD: sana
+          POSTGRES_DB: sana_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sana -d sana_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,7 +32,15 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         run: python -m pytest -q
-      - name: Validate complete Alembic migration chain
+      - name: Validate complete Alembic migration chain offline
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost/sana_ci
         run: alembic upgrade head --sql > /tmp/sana-schema.sql
+      - name: Apply all migrations to PostgreSQL
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
+        run: alembic upgrade head
+      - name: Verify PostgreSQL migration rollback chain
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
+        run: alembic downgrade base

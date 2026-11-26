@@ -145,6 +145,23 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             self.assertEqual(order.credit_approval_status, "approved")
             self.assertEqual(sum(Decimal(row.quantity) for row in reservations), Decimal("2.000"))
 
+    def test_disabled_credit_control_preserves_existing_order_flow(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=0,
+            credit_currency="IRR",
+            enabled=False,
+            payment_terms_days=0,
+        )
+        order_id = self._new_order(order_no="ORD-CASH")
+        confirm_sales_order(order_id=order_id)
+        with db_module.session_scope() as db:
+            order = db.get(SalesOrder, order_id)
+            reservations = list(db.scalars(select(InventoryReservation)))
+            self.assertEqual(order.status, "confirmed")
+            self.assertEqual(order.credit_approval_status, "not_required")
+            self.assertEqual(sum(Decimal(row.quantity) for row in reservations), Decimal("2.000"))
+
     def test_currency_mismatch_requires_manual_credit_approval(self):
         order_id = self._new_order(order_no="ORD-USD", currency="USD")
         position = evaluate_sales_order_credit(order_id)

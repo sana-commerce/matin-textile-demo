@@ -5,8 +5,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck
-from sana_core.purchasing import create_supplier_account
+from sana_core.models import (Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck, StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine, InventoryLot)
+from sana_core.purchasing import (create_supplier_account, create_purchase_order, receive_purchase_order, inspect_purchase_receipt, create_supplier_return, post_supplier_return)
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
     get_supplier_payables_report, pay_supplier_bills, post_supplier_bill,
@@ -28,6 +28,11 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             db.add_all([org, person])
             db.flush()
             self.org_id, self.person_id = org.id, person.id
+            stock = StockItem(organization_id=org.id, sku="AP-RETURN-FABRIC", title="Returnable fabric", base_unit="meter")
+            location = StockLocation(organization_id=org.id, code="AP-RETURN-WH", name="Return warehouse")
+            db.add_all([stock, location])
+            db.flush()
+            self.stock_item_id, self.location_id = stock.id, location.id
             self.ap = LedgerAccount(organization_id=org.id, code="2100", title="Accounts payable", account_type="liability", currency="IRR", is_active=True)
             self.expense = LedgerAccount(organization_id=org.id, code="5100", title="Purchases", account_type="expense", currency="IRR", is_active=True)
             self.cash = LedgerAccount(organization_id=org.id, code="1010", title="Cash", account_type="asset", currency="IRR", is_active=True)
@@ -249,6 +254,60 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 supplier_bill_id=bill_id, credit_note_no="CN-AP-CHECK-OVER",
                 issued_at=now, subtotal_minor=20001)
 
+
+
+    def test_return_to_supplier_credit_note_matches_exact_order_and_reduces_payable(self):
+        now = datetime.now(timezone.utc)
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-AP-RETURN-E2E",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "10", "unit_price_minor": 1000}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-AP-RETURN-E2E",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "10", "lot_code": "ROLL-AP-RETURN-E2E"}],
+        )
+        with db_module.session_scope() as db:
+            receipt_line = db.scalar(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+            receipt_line_id, lot_id = receipt_line.id, receipt_line.inventory_lot_id
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
+        return_id = create_supplier_return(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            return_no="SR-AP-RETURN-E2E",
+            lines=[{"inventory_lot_id": lot_id, "quantity": "2", "reason": "Defective fabric"}],
+        )
+        post_supplier_return(return_id)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-RETURN-E2E", invoice_date=now,
+            purchase_order_id=order_id,
+            lines=[{"description": "Returnable fabric", "quantity": "10",
+                    "unit_price_minor": 1000, "purchase_order_line_id": po_line_id}],
+        )
+        post_supplier_bill(bill_id)
+        note_id = create_supplier_credit_note(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_bill_id=bill_id, supplier_return_id=return_id,
+            credit_note_no="CN-AP-RETURN-E2E", issued_at=now,
+            subtotal_minor=2000, memo="Credit for two returned meters",
+        )
+        entry_id = post_supplier_credit_note(note_id)
+        self.assertEqual(post_supplier_credit_note(note_id), entry_id)
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, 8)
+            self.assertEqual(db.get(SupplierReturn, return_id).status, "posted")
+            self.assertEqual(db.get(SupplierCreditNote, note_id).status, "posted")
+            self.assertEqual(db.get(SupplierBill, bill_id).status, "partially_paid")
+        report = get_supplier_payables_report(self.org_id, now)
+        self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 8000)
 
     def test_credit_note_rejects_orphan_return_without_bill_purchase_order_traceability(self):
         now = datetime.now(timezone.utc)

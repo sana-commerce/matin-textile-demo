@@ -53,6 +53,11 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
         } for user, membership, role, branch in rows]
 
 
+def role_permissions_are_assignable(role_codes: set[str], actor_codes: set[str]) -> bool:
+    """A manager may only delegate permissions they already hold."""
+    return role_codes.issubset(actor_codes)
+
+
 def assignable_roles(*, actor_id: str, organization_id: str, branch_id: str | None = None) -> list[dict]:
     if not has_permission(actor_id, organization_id, "users.manage", branch_id):
         return []
@@ -68,7 +73,7 @@ def assignable_roles(*, actor_id: str, organization_id: str, branch_id: str | No
                     RolePermission, RolePermission.permission_id == Permission.id
                 ).where(RolePermission.role_id == role.id)
             ).all())
-            if codes.issubset(allowed):
+            if role_permissions_are_assignable(codes, allowed):
                 result.append({"id": role.id, "code": role.code, "title": role.title})
         return result
 
@@ -110,7 +115,7 @@ def create_or_assign_user(
                 RolePermission, RolePermission.permission_id == Permission.id
             ).where(RolePermission.role_id == role.id)
         ).all())
-        if not role_codes.issubset(allowed):
+        if not role_permissions_are_assignable(role_codes, allowed):
             raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
         user = db.scalar(select(User).where(User.username == username))
         created = user is None
@@ -118,6 +123,8 @@ def create_or_assign_user(
             if len(password or "") < 12:
                 raise UserAdminError("برای حساب جدید گذرواژه‌ای با حداقل ۱۲ نویسه تعیین کنید.")
             person = Person(person_type="employee", display_name=display_name)
+            db.add(person)
+            db.flush()
             user = User(
                 person_id=person.id, username=username,
                 password_hash=hash_password(password), is_active=True,

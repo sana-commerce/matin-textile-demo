@@ -85,6 +85,31 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 payment_no="PAY-AP-02", payment_date=now, method="cash",
                 allocations=[{"supplier_bill_id": bill_id, "amount_minor": 20001}])
 
+    def test_duplicate_bill_allocations_are_rejected_cleanly(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-DUP-ALLOC", invoice_date=now,
+            lines=[{"description": "Fabric", "quantity": "1", "unit_price_minor": 50000}])
+        post_supplier_bill(bill_id)
+        with self.assertRaises(PayablesRuleError):
+            pay_supplier_bills(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                payment_no="PAY-AP-DUP-ALLOC", payment_date=now, method="cash",
+                allocations=[
+                    {"supplier_bill_id": bill_id, "amount_minor": 10000},
+                    {"supplier_bill_id": bill_id, "amount_minor": 10000},
+                ])
+
+    def test_payable_and_expense_mappings_must_be_distinct(self):
+        with self.assertRaises(PayablesRuleError):
+            configure_supplier_accounting_rule(
+                organization_id=self.org_id,
+                accounts_payable_account_id=self.ap_id,
+                purchase_expense_account_id=self.ap_id,
+                cash_account_id=self.cash_id,
+                bank_account_id=self.bank_id)
+
     def test_bill_invoice_number_is_unique_per_supplier(self):
         now = datetime.now(timezone.utc)
         kwargs = dict(organization_id=self.org_id, supplier_account_id=self.supplier_id,

@@ -1,0 +1,33 @@
+# SANA Supplier Payables Engine — increment 0018
+
+## Scope delivered
+- Organization-level supplier accounting rule: accounts-payable, purchase/expense, optional recoverable-tax, cash and bank accounts.
+- Supplier bills with supplier invoice number, invoice date, due date, currency, lines, tax and total.
+- Optional purchase-order matching. When matched, each bill line must reference a line in that order and cumulative billed quantity cannot exceed cumulative physical received quantity.
+- Bill posting creates a balanced journal: debit purchase/expense (and tax receivable when applicable), credit accounts payable.
+- Supplier settlements support cash and bank transfer, allocate payment across one or more posted bills, prevent allocation beyond each bill's remaining balance and post Dr AP / Cr cash or bank.
+- Bills move through draft, posted, partially_paid and paid states.
+- Supplier AP aging is grouped by supplier/currency and current, 1–30, 31–60, 61–90 and over-90-day buckets.
+
+## Service entry points
+- `configure_supplier_accounting_rule(...)`
+- `create_supplier_bill(...)`
+- `post_supplier_bill(...)`
+- `pay_supplier_bills(...)`
+- `get_supplier_payables_report(...)`
+
+## Important controls
+- No hard-coded ledger account IDs; every account mapping is organization-scoped, active and currency-checked.
+- No payable is recognized when a purchase order is created or goods physically arrive. Liability is recognized only when a supplier bill is posted.
+- Purchase-order bill quantities are matched against actual received quantities, not merely ordered quantities.
+- Payment allocations are separately recorded and immutable in normal workflow; payment cannot exceed a bill's open balance.
+- Journal entries are linked back to the bill/payment for traceability and audit events are written.
+
+## Not yet delivered
+- Supplier debit/credit notes, returns to supplier and invoice price/quantity variance workflow.
+- Check-based supplier payment orchestration. Existing outgoing-check lifecycle is retained and will be connected in the next treasury integration increment; cash/bank payments are implemented here.
+- Payment cancellation/reversal, supplier advance balances, withholding tax, landed cost and FX revaluation.
+- Inventory-vs-expense account selection by stock category; current bill posting uses the configured purchase/expense account.
+- Full role/permission enforcement at API boundary.
+
+This increment is a tested foundation, not a commercial-ready AP module.

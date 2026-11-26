@@ -50,3 +50,8 @@ This increment handles financial supplier credits. Physical return-to-supplier m
 - Strong traceability is enforced at both credit-note creation and posting: the bill must reference a purchase order, and every returned lot must trace through its receipt line to a purchase-order line actually included on that bill. Returns from another order, an unbilled line, a different supplier, an uninspected receipt, or an orphan return record cannot reduce the bill.
 - The credit-note goods subtotal is capped at the value of returned quantities priced at the matched supplier-bill line's unit price. Returned quantities cannot exceed the quantity billed on that line, and duplicate purchase-order lines on one bill are rejected. Tax reversal remains separately stated.
 - The physical-return posting and financial credit-note posting remain separate controlled documents: stock leaves on the return posting; AP changes only when the matching supplier credit note is posted.
+
+
+## Subcontractor service invoices
+
+A supplier-bill line may now reference one exact production subcontractor dispatch. The dispatch and supplier account must belong to the same organization, the supplier's person must be the named subcontractor, and currencies must match. A dispatch can be linked to only one supplier-bill line. The actual invoice amount is entered on the bill line and may differ from the dispatch's recorded service-charge estimate. The bill remains draft until explicitly posted; posting uses the organization's configured supplier accounting mappings and creates the normal payable journal entry. This does not yet capitalize the charge into inventory/WIP valuation.

@@ -1,6 +1,7 @@
 """Initial shared identity, organization, session and audit data model."""
 from __future__ import annotations
 import uuid
+from sqlalchemy import BigInteger
 from datetime import datetime, timezone
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -185,7 +186,7 @@ class TreasuryCheckEvent(Base):
     to_allocation_status: Mapped[str | None] = mapped_column(String(24))
     from_custodian: Mapped[str | None] = mapped_column(String(180))
     to_custodian: Mapped[str | None] = mapped_column(String(180))
-    amount_minor: Mapped[int | None] = mapped_column()
+    amount_minor: Mapped[int | None] = mapped_column(BigInteger)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     memo: Mapped[str | None] = mapped_column(Text)

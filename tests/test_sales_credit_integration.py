@@ -8,16 +8,18 @@ from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
 from sana_core.models import (
-    Base, CustomerAccount, InventoryLot, InventoryReservation, JournalEntry,
-    JournalLine, LedgerAccount, Organization, Person, SalesInvoice, SalesOrder,
+    Base, CustomerAccount, CustomerReceipt, InventoryLot, InventoryReservation,
+    JournalEntry, JournalLine, LedgerAccount, Organization, Person, SalesInvoice,
+    SalesOrder,
     StockItem, StockLocation,
 )
 from sana_core.sales import (
     SalesRuleError, add_sales_order_line, approve_sales_order_credit,
     configure_customer_credit_terms, confirm_sales_order, create_sales_order,
-    configure_sales_invoice_accounting, evaluate_sales_order_credit,
-    get_customer_credit_summary, get_sales_invoice, issue_sales_invoice,
-    post_sales_invoice_journal, reject_sales_order_credit,
+    allocate_customer_receipt, configure_sales_invoice_accounting,
+    evaluate_sales_order_credit, get_customer_credit_summary, get_customer_receipt_summary,
+    get_sales_invoice, issue_sales_invoice, post_sales_invoice_journal,
+    record_customer_receipt, reject_sales_order_credit,
 )
 
 
@@ -222,6 +224,72 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             self.assertEqual(sum(line.debit_minor for line in lines), 16460)
             self.assertEqual(sum(line.credit_minor for line in lines), 16460)
             self.assertEqual(len(lines), 6)
+
+    def test_customer_receipt_partially_and_fully_settles_invoice(self):
+        account_ids = {}
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(select(Organization.id).where(
+                Organization.code == "CREDIT-TEST"
+            ))
+            for code, title, account_type in [
+                ("AR-R", "Receivable", "asset"),
+                ("REV-R", "Sales revenue", "revenue"),
+                ("CASH-R", "Cash", "asset"),
+            ]:
+                account = LedgerAccount(
+                    organization_id=organization_id,
+                    code=code,
+                    title=title,
+                    account_type=account_type,
+                    currency="IRR",
+                )
+                db.add(account)
+                db.flush()
+                account_ids[code] = account.id
+        configure_sales_invoice_accounting(
+            organization_id=organization_id,
+            receivable_account_id=account_ids["AR-R"],
+            sales_revenue_account_id=account_ids["REV-R"],
+            cash_account_id=account_ids["CASH-R"],
+        )
+        order_id = self._new_order(order_no="ORD-RECEIPT", qty="2", price=7500)
+        confirm_sales_order(order_id=order_id)
+        invoice_id = issue_sales_invoice(order_id=order_id)
+        receipt_one = record_customer_receipt(
+            organization_id=organization_id,
+            customer_account_id=self.customer_id,
+            amount_minor=7000,
+            currency="IRR",
+            method="cash",
+            reference="CASH-REC-1",
+        )
+        allocate_customer_receipt(
+            receipt_id=receipt_one,
+            invoice_id=invoice_id,
+            amount_minor=7000,
+        )
+        self.assertEqual(get_customer_receipt_summary(receipt_one)["unallocated_minor"], 0)
+        self.assertEqual(get_customer_credit_summary(self.customer_id)["open_order_exposure_minor"], 8000)
+        with db_module.session_scope() as db:
+            invoice = db.get(SalesInvoice, invoice_id)
+            self.assertEqual(invoice.status, "partially_paid")
+        receipt_two = record_customer_receipt(
+            organization_id=organization_id,
+            customer_account_id=self.customer_id,
+            amount_minor=8000,
+            currency="IRR",
+            method="cash",
+            reference="CASH-REC-2",
+        )
+        allocate_customer_receipt(
+            receipt_id=receipt_two,
+            invoice_id=invoice_id,
+            amount_minor=8000,
+        )
+        self.assertEqual(get_customer_credit_summary(self.customer_id)["open_order_exposure_minor"], 0)
+        with db_module.session_scope() as db:
+            invoice = db.get(SalesInvoice, invoice_id)
+            self.assertEqual(invoice.status, "paid")
 
     def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
         configure_customer_credit_terms(

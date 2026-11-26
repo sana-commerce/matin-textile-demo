@@ -285,6 +285,66 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             self.assertEqual(statement.status, "reconciled")
             self.assertEqual(line.match_status, "matched")
 
+    def test_bank_statement_matches_issued_check_as_negative_bank_movement(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            payable = LedgerAccount(
+                organization_id=organization_id, code="2101",
+                title="Supplier payable", account_type="liability", currency="IRR",
+            )
+            bank = LedgerAccount(
+                organization_id=organization_id, code="1101",
+                title="Bank", account_type="asset", currency="IRR",
+            )
+            db.add_all([payable, bank])
+            db.flush()
+            payable_id, bank_id = payable.id, bank.id
+        configure_treasury_accounting_rule(
+            organization_id=organization_id,
+            event_code="issued_clear",
+            debit_account_id=payable_id,
+            credit_account_id=bank_id,
+        )
+        check_id = create_issued_check(
+            organization_id=organization_id,
+            check_number="OUT-BANK-01",
+            amount_minor=22000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            event = db.scalar(select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.check_id == check_id,
+                TreasuryCheckEvent.event_code == "issued_clear",
+            ))
+            event_id = event.id
+        post_treasury_event_journal(event_id)
+        statement_id = create_bank_statement(
+            organization_id=organization_id,
+            ledger_account_id=bank_id,
+            statement_reference="BANK-OUT-STMT",
+            statement_date=datetime.now(timezone.utc),
+            currency="IRR",
+            opening_balance_minor=100000,
+            closing_balance_minor=78000,
+        )
+        line_id = add_bank_statement_line(
+            statement_id=statement_id,
+            line_number=1,
+            transaction_date=datetime.now(timezone.utc),
+            description="Outgoing check OUT-BANK-01 paid",
+            amount_minor=-22000,
+            currency="IRR",
+        )
+        suggestions = suggest_bank_statement_matches(statement_id)
+        self.assertEqual(suggestions[0]["candidates"][0]["event_id"], event_id)
+        confirm_bank_statement_match(line_id=line_id, treasury_event_id=event_id)
+        finalize_bank_statement(statement_id)
+
     def test_bank_statement_cannot_finalize_with_wrong_balance(self):
         with db_module.session_scope() as db:
             organization_id = db.scalar(

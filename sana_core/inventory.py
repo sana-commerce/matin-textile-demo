@@ -503,7 +503,8 @@ def create_inventory_count(
         when = started_at or datetime.now(timezone.utc)
         count = InventoryCount(
             organization_id=organization_id, location_id=location_id,
-            count_no=number, status="open", started_at=when,
+            count_no=number, scope_type="selected" if lot_ids is not None else "location",
+            status="open", started_at=when,
             created_by=created_by, memo=memo,
         )
         db.add(count)
@@ -588,6 +589,23 @@ def post_inventory_count(
         ).with_for_update()))
         if not lines or any(line.counted_quantity is None for line in lines):
             raise InventoryRuleError("A complete physical count is required before posting.")
+        if count.scope_type == "location":
+            movement_after_snapshot = db.scalar(
+                select(InventoryMovement.id)
+                .join(InventoryLot, InventoryLot.id == InventoryMovement.lot_id)
+                .where(
+                    InventoryMovement.organization_id == organization_id,
+                    InventoryLot.location_id == count.location_id,
+                    InventoryMovement.occurred_at > count.started_at,
+                ).limit(1)
+            )
+            lot_received_after_snapshot = db.scalar(select(InventoryLot.id).where(
+                InventoryLot.organization_id == organization_id,
+                InventoryLot.location_id == count.location_id,
+                InventoryLot.received_at > count.started_at,
+            ).limit(1))
+            if movement_after_snapshot or lot_received_after_snapshot:
+                raise InventoryRuleError("Stock moved into or within this location after the full-count snapshot; cancel and recount.")
         now = datetime.now(timezone.utc)
         adjustments = []
         positive_total = Decimal("0")

@@ -1121,3 +1121,189 @@ def get_production_order_actual_cost_report(
             "final_output_quantity": str(total_final_output),
             "accounting_posting_status": "report_only_wip_transfer_not_yet_posted",
         }
+
+
+def post_production_wip_to_finished_goods(
+    *, organization_id: str, production_order_id: str,
+    currency: str, actor_user_id: str | None = None,
+) -> dict:
+    """Capitalize only posted subcontractor costs already debited to production WIP.
+
+    Raw-material costs in the analytical report are deliberately excluded until
+    inventory receipt/issue accounting is implemented. The transfer is atomic,
+    currency-specific, idempotent, and allocated to accepted final rolls only.
+    """
+    from collections import defaultdict
+    from .models import (
+        JournalEntry, JournalLine, LedgerAccount, SupplierAccountingRule,
+    )
+    from decimal import ROUND_FLOOR
+
+    currency = (currency or "").strip().upper()
+    if not currency:
+        raise ProductionRuleError("A currency is required for production cost transfer.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == production_order_id,
+            ProductionOrder.organization_id == organization_id,
+        ).with_for_update())
+        if order is None:
+            raise ProductionRuleError("Production order was not found in this organization.")
+        source_id = f"{order.id}:{currency}"
+        existing = db.scalar(select(JournalEntry).where(
+            JournalEntry.organization_id == organization_id,
+            JournalEntry.source_type == "production_wip_to_finished_goods",
+            JournalEntry.source_id == source_id,
+        ))
+        if existing is not None:
+            raise ProductionRuleError("This production order and currency have already been transferred.")
+
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ))
+        if rule is None or not rule.production_wip_account_id or not rule.finished_goods_inventory_account_id:
+            raise ProductionRuleError("Configure production WIP and finished-goods asset accounts first.")
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_([
+                rule.production_wip_account_id,
+                rule.finished_goods_inventory_account_id,
+            ]),
+            LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+        ))}
+        wip = accounts.get(rule.production_wip_account_id)
+        finished = accounts.get(rule.finished_goods_inventory_account_id)
+        if (wip is None or finished is None or wip.account_type != "asset"
+                or finished.account_type != "asset" or wip.id == finished.id
+                or wip.currency != currency or finished.currency != currency):
+            raise ProductionRuleError("Mapped WIP and finished-goods accounts must be distinct active assets in the selected currency.")
+
+        # Only WIP debits from posted subcontractor bills are eligible. Draft
+        # invoices and the report's estimated/raw-material costs are excluded.
+        dispatches = list(db.scalars(select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.organization_id == organization_id,
+            ProductionSubcontractorDispatch.production_order_id == order.id,
+            ProductionSubcontractorDispatch.currency == currency,
+        )))
+        eligible_minor = 0
+        for dispatch in dispatches:
+            bill_line = db.scalar(select(SupplierBillLine).where(
+                SupplierBillLine.production_subcontractor_dispatch_id == dispatch.id,
+            ))
+            if bill_line is None:
+                continue
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == bill_line.supplier_bill_id,
+                SupplierBill.organization_id == organization_id,
+                SupplierBill.currency == currency,
+                SupplierBill.status == "posted",
+            ))
+            if bill is None or not bill.accounting_journal_entry_id:
+                continue
+            source_entry = db.scalar(select(JournalEntry).where(
+                JournalEntry.id == bill.accounting_journal_entry_id,
+                JournalEntry.organization_id == organization_id,
+                JournalEntry.status == "posted",
+            ))
+            if source_entry is None:
+                raise ProductionRuleError("A posted subcontractor bill is missing its posted accounting journal.")
+            wip_debit = int(db.scalar(select(func.coalesce(func.sum(JournalLine.debit_minor), 0)).where(
+                JournalLine.journal_entry_id == source_entry.id,
+                JournalLine.account_id == wip.id,
+                JournalLine.currency == currency,
+            )) or 0)
+            if wip_debit < int(bill_line.line_total_minor):
+                raise ProductionRuleError("Subcontractor bill line is not fully capitalized in the configured WIP account.")
+            eligible_minor += int(bill_line.line_total_minor)
+
+        if eligible_minor <= 0:
+            raise ProductionRuleError("No posted subcontractor cost is available in WIP for this order and currency.")
+
+        operations = list(db.scalars(select(ProductionOperation).where(
+            ProductionOperation.production_order_id == order.id,
+        )))
+        receipts = list(db.scalars(select(ProductionOutputReceipt).where(
+            ProductionOutputReceipt.production_order_id == order.id,
+            ProductionOutputReceipt.quality_status == "accepted",
+        ).order_by(ProductionOutputReceipt.received_at, ProductionOutputReceipt.id)))
+        final_receipts = []
+        for receipt in receipts:
+            operation = next((op for op in operations if op.id == receipt.operation_id), None)
+            if operation and not any(op.sequence_no > operation.sequence_no for op in operations):
+                final_receipts.append(receipt)
+        total_qty = sum((Decimal(str(r.quantity)) for r in final_receipts), Decimal("0"))
+        if total_qty <= 0:
+            raise ProductionRuleError("At least one accepted final output roll is required before capitalization.")
+
+        # Largest-remainder allocation guarantees that roll debits sum exactly
+        # to the WIP credit, without losing minor currency units to rounding.
+        shares = []
+        allocated = 0
+        for receipt in final_receipts:
+            exact = Decimal(eligible_minor) * Decimal(str(receipt.quantity)) / total_qty
+            base = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+            shares.append({"receipt": receipt, "amount": base, "fraction": exact - base})
+            allocated += base
+        remainder = eligible_minor - allocated
+        for share in sorted(shares, key=lambda x: (-x["fraction"], x["receipt"].id))[:remainder]:
+            share["amount"] += 1
+
+        entry = JournalEntry(
+            organization_id=organization_id,
+            branch_id=order.branch_id,
+            entry_no=f"PROD-FG-{order.id[:8]}-{currency}",
+            entry_date=now,
+            description=f"Production WIP capitalization for {order.order_no} ({currency})",
+            status="posted",
+            source_type="production_wip_to_finished_goods",
+            source_id=source_id,
+            posted_at=now,
+            created_by=actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        for share in shares:
+            if share["amount"]:
+                receipt = share["receipt"]
+                lot = db.get(InventoryLot, receipt.inventory_lot_id)
+                db.add(JournalLine(
+                    journal_entry_id=entry.id,
+                    account_id=finished.id,
+                    description=f"Finished roll {lot.lot_code if lot else receipt.inventory_lot_id}",
+                    debit_minor=share["amount"], credit_minor=0, currency=currency,
+                ))
+        db.add(JournalLine(
+            journal_entry_id=entry.id, account_id=wip.id,
+            description=f"Release production WIP for {order.order_no}",
+            debit_minor=0, credit_minor=eligible_minor, currency=currency,
+        ))
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="production.wip.capitalized",
+            entity_type="production_order", entity_id=order.id,
+            details={
+                "journal_entry_id": entry.id, "currency": currency,
+                "amount_minor": eligible_minor,
+                "cost_scope": "posted_subcontractor_services_only",
+                "excluded_costs": ["raw_materials_not_accounted_to_wip", "internal_labor", "overhead", "waste"],
+                "roll_allocations": [
+                    {"receipt_id": s["receipt"].id, "lot_id": s["receipt"].inventory_lot_id,
+                     "quantity": str(s["receipt"].quantity), "amount_minor": s["amount"]}
+                    for s in shares
+                ],
+            },
+        ))
+        return {
+            "journal_entry_id": entry.id,
+            "production_order_id": order.id,
+            "currency": currency,
+            "capitalized_minor": eligible_minor,
+            "cost_scope": "posted_subcontractor_services_only",
+            "roll_allocations": [
+                {"receipt_id": s["receipt"].id, "lot_id": s["receipt"].inventory_lot_id,
+                 "quantity": str(s["receipt"].quantity), "amount_minor": s["amount"]}
+                for s in shares
+            ],
+        }

@@ -79,3 +79,6 @@ This is the initial production domain/service layer, not yet connected to live U
 - Actual invoiced amount is entered separately from the dispatch's recorded service-charge estimate.
 - The invoice follows the existing draft-to-posted supplier-payables workflow and creates the normal AP journal entry on posting.
 - The current accounting mapping posts to the configured supplier purchase-expense account; capitalization into WIP/finished-goods valuation and production cost roll-up remain future work.
+
+
+The subcontracting cost report also resolves the linked supplier-bill line and displays the actual invoiced amount, invoice number/status and variance against the dispatch estimate. Only a non-cancelled supplier bill is treated as an active invoice match; a draft invoice is shown as draft and is not represented as a posted payable.

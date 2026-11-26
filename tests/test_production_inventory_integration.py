@@ -188,6 +188,15 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             post_production_waste_accounting(
                 disposition_id=recovered["disposition_id"], amount_minor=1250, currency="IRR",
             )
+        lost_posted = post_production_waste_accounting(
+            disposition_id=lost["disposition_id"], amount_minor=750, currency="IRR",
+        )
+        with db_module.session_scope() as db:
+            loss_lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == lost_posted["journal_entry_id"],
+            )))
+            self.assertEqual(sum(row.debit_minor for row in loss_lines), 750)
+            self.assertEqual({row.account_id for row in loss_lines}, {account_ids[2], account_ids[4]})
         report = get_production_order_actual_cost_report(
             organization_id=self.org_id, production_order_id=order_id,
         )

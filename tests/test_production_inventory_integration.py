@@ -105,6 +105,59 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             self.assertEqual(sum((Decimal(row.quantity_delta) for row in issues), Decimal("0")),
                              Decimal("-7.000"))
 
+    def test_intermediate_operation_creates_traceable_wip_and_next_stage_consumes_exact_lot(self):
+        order_id = create_production_order(
+            organization_id=self.org_id, order_no="PROD-WIP-CHAIN",
+            output_stock_item_id=self.output_id, planned_quantity="5",
+        )
+        first = add_production_operation(
+            production_order_id=order_id, sequence_no=1,
+            operation_code="WEAVE", title="Weaving", processing_type="weaving",
+        )
+        second = add_production_operation(
+            production_order_id=order_id, sequence_no=2,
+            operation_code="DYE", title="Dyeing", processing_type="dyeing",
+        )
+        release_production_order(production_order_id=order_id)
+        start_production_operation(operation_id=first)
+        first_receipt_id = complete_production_operation(
+            operation_id=first, input_quantity="5", output_quantity="4.5",
+            waste_quantity="0.5", output_location_id=self.location_id,
+            output_lot_code="WIP-WEAVE-001",
+        )
+        with db_module.session_scope() as db:
+            first_receipt = db.get(ProductionOutputReceipt, first_receipt_id)
+            wip_lot_id = first_receipt.inventory_lot_id
+            wip_lot = db.get(InventoryLot, wip_lot_id)
+            self.assertEqual(wip_lot.quality_status, "work_in_progress")
+            self.assertEqual(wip_lot.quantity_on_hand, Decimal("4.500"))
+        start_production_operation(operation_id=second)
+        with self.assertRaises(ProductionRuleError):
+            complete_production_operation(
+                operation_id=second, input_quantity="4",
+                output_quantity="3.8", waste_quantity="0.2",
+                output_location_id=self.location_id, output_lot_code="FIN-WRONG",
+            )
+        final_receipt_id = complete_production_operation(
+            operation_id=second, input_quantity="4",
+            output_quantity="3.8", waste_quantity="0.2",
+            input_lot_id=wip_lot_id, output_location_id=self.location_id,
+            output_lot_code="FIN-WIP-CHAIN",
+        )
+        with db_module.session_scope() as db:
+            source_wip = db.get(InventoryLot, wip_lot_id)
+            self.assertEqual(source_wip.quantity_on_hand, Decimal("0.500"))
+            final_receipt = db.get(ProductionOutputReceipt, final_receipt_id)
+            final_lot = db.get(InventoryLot, final_receipt.inventory_lot_id)
+            self.assertEqual(final_lot.quality_status, "pending_inspection")
+            self.assertEqual(final_lot.quantity_on_hand, Decimal("3.800"))
+            issue = db.scalar(select(InventoryMovement).where(
+                InventoryMovement.source_type == "production_operation",
+                InventoryMovement.source_id == second,
+                InventoryMovement.movement_type == "production_wip_issue",
+            ))
+            self.assertEqual(issue.quantity_delta, Decimal("-4.000"))
+
     def test_insufficient_stock_does_not_partially_reserve_materials(self):
         order_id, _, requirement_id = self._make_order("PROD-002", required_quantity="12")
         with self.assertRaises(ProductionRuleError):

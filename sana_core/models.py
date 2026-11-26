@@ -114,3 +114,71 @@ class AuditEvent(Base):
     entity_id: Mapped[str | None] = mapped_column(String(100))
     details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class LedgerAccount(Base):
+    __tablename__ = "ledger_accounts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    account_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_ledger_account_org_code"),)
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    entry_no: Mapped[str] = mapped_column(String(60), nullable=False)
+    entry_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    source_type: Mapped[str | None] = mapped_column(String(80))
+    source_id: Mapped[str | None] = mapped_column(String(80))
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "entry_no", name="uq_journal_org_entry_no"),)
+
+class JournalLine(Base):
+    __tablename__ = "journal_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    journal_entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300))
+    debit_minor: Mapped[int] = mapped_column(default=0, nullable=False)
+    credit_minor: Mapped[int] = mapped_column(default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+
+class TreasuryCheck(Base, TimestampMixin):
+    __tablename__ = "treasury_checks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    direction: Mapped[str] = mapped_column(String(12), nullable=False)  # received | issued
+    check_number: Mapped[str] = mapped_column(String(80), nullable=False)
+    bank_name: Mapped[str | None] = mapped_column(String(120))
+    amount_minor: Mapped[int] = mapped_column(nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    received_from_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    issued_to_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="in_custody", nullable=False)
+    memo: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (Index("ix_treasury_check_org_status_due", "organization_id", "status", "due_date"),)
+
+class TreasuryCheckAllocation(Base):
+    __tablename__ = "treasury_check_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    check_id: Mapped[str] = mapped_column(ForeignKey("treasury_checks.id", ondelete="RESTRICT"), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(nullable=False)
+    allocated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    allocated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)

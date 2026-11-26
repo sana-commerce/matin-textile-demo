@@ -47,3 +47,4 @@ Service entry points:
 
 This increment handles financial supplier credits. Physical return-to-supplier movements, lot/roll traceability, replacement deliveries and supplier claim evidence remain a separate inventory/purchasing workflow.
 
+- A financial credit note may optionally reference one posted physical supplier return. The link is unique, organization- and supplier-scoped, and cannot point to a draft return.

@@ -160,7 +160,7 @@ def receive_purchase_order(
             StockLocation.id == location_id,
             StockLocation.organization_id == order.organization_id,
             StockLocation.is_active.is_(True),
-        ))
+        ).with_for_update())
         if location is None:
             raise PurchasingRuleError("Receipt location must be active and belong to the purchase organization.")
         receipt = PurchaseReceipt(

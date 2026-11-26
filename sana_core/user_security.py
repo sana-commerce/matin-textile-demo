@@ -87,9 +87,7 @@ def issue_password_reset(
             Membership.organization_id == organization_id,
             Membership.is_active.is_(True),
         )
-        if branch_id is None:
-            membership_stmt = membership_stmt.where(Membership.branch_id.is_(None))
-        else:
+        if branch_id is not None:
             membership_stmt = membership_stmt.where(
                 (Membership.branch_id == branch_id) | Membership.branch_id.is_(None)
             )
@@ -156,8 +154,6 @@ def send_password_reset_code(
             membership_stmt = membership_stmt.where(
                 (Membership.branch_id == branch_id) | Membership.branch_id.is_(None)
             )
-        else:
-            membership_stmt = membership_stmt.where(Membership.branch_id.is_(None))
         membership = db.scalar(membership_stmt.order_by(Membership.branch_id.is_(None)).limit(1))
         user = db.get(User, target_user_id)
         person = db.get(Person, user.person_id) if user and user.person_id else None

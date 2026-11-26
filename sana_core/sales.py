@@ -660,6 +660,7 @@ def configure_sales_invoice_accounting(
     commission_payable_account_id: str | None = None,
     cash_account_id: str | None = None,
     bank_account_id: str | None = None,
+    recovered_scrap_cogs_expense_account_id: str | None = None,
 ) -> str:
     """Configure ledger mappings per organization; no global account codes are assumed."""
     if receivable_account_id == sales_revenue_account_id:
@@ -674,6 +675,7 @@ def configure_sales_invoice_accounting(
         *([commission_payable_account_id] if commission_payable_account_id else []),
         *([cash_account_id] if cash_account_id else []),
         *([bank_account_id] if bank_account_id else []),
+        *([recovered_scrap_cogs_expense_account_id] if recovered_scrap_cogs_expense_account_id else []),
     }
     with session_scope() as db:
         accounts = list(db.scalars(select(LedgerAccount).where(
@@ -697,6 +699,7 @@ def configure_sales_invoice_accounting(
             "commission_payable_account_id": commission_payable_account_id,
             "cash_account_id": cash_account_id,
             "bank_account_id": bank_account_id,
+            "recovered_scrap_cogs_expense_account_id": recovered_scrap_cogs_expense_account_id,
             "is_active": True,
         }
         if rule is None:

@@ -50,6 +50,9 @@ def create_users_wsgi_app():
                         branch_id=branch_id, membership_id=form.get("membership_id", ""),
                         role_id=form.get("role_id") if operation == "update" else None,
                         target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)) if operation == "update" else None,
+                        display_name=form.get("display_name") if operation == "update" else ...,
+                        phone=form.get("phone") if operation == "update" else ...,
+                        email=form.get("email") if operation == "update" else ...,
                         is_active=(False if operation == "deactivate" else True if operation == "reactivate" else None),
                     )
                     success = "تغییر عضویت با موفقیت ثبت شد."
@@ -82,6 +85,15 @@ def create_users_wsgi_app():
         elif branch_id:
             branch_options = '<p class="small">عضویت فقط در شعبه فعال شما ثبت می‌شود.</p>'
 
+        edit_branch_options = ""
+        if can_manage and branch_id is None:
+            with session_scope() as db:
+                edit_branches = db.execute(select(Branch.id, Branch.name).where(
+                    Branch.organization_id == organization_id, Branch.is_active.is_(True)
+                ).order_by(Branch.name)).all()
+            edit_branch_options = '<option value="">همه شعب سازمان</option>' + "".join(
+                f'<option value="{_e(bid)}">{_e(name)}</option>' for bid, name in edit_branches
+            )
         row_html = ""
         for row in rows:
             active_label = "فعال" if row["membership_active"] else "غیرفعال"
@@ -92,18 +104,24 @@ def create_users_wsgi_app():
                     f'<option value="{_e(role["id"])}" {"selected" if role["title"] == row["role"] else ""}>{_e(role["title"])}</option>'
                     for role in roles
                 )
-                edit_form = f'''<form method="post" action="/manage/users" class="inline-form">
+                edit_form = f'''<details class="edit-details"><summary>ویرایش مشخصات و دسترسی</summary>
+<form method="post" action="/manage/users" class="edit-form">
 <input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="update">
 <input type="hidden" name="membership_id" value="{_e(row["membership_id"])}">
-<select name="role_id" aria-label="نقش جدید">{edit_options}</select><button type="submit">ذخیره نقش</button></form>''' if edit_options else ""
+<label>نام نمایشی در این کسب‌وکار</label><input name="display_name" maxlength="240" value="{_e(row["display_name"])}">
+<label>شماره تماس این کسب‌وکار</label><input name="phone" maxlength="40" value="{_e(row["phone"] or "")}">
+<label>ایمیل این کسب‌وکار</label><input name="email" type="email" maxlength="254" value="{_e(row["email"] or "")}">
+<label>نقش</label><select name="role_id" aria-label="نقش جدید">{edit_options}</select>
+{f'<label>محدوده شعبه</label><select name="target_branch_id">{edit_branch_options}</select>' if branch_id is None else '<p class="small">محدوده شعبه قابل تغییر توسط مدیر شعبه نیست.</p>'}
+<button type="submit">ذخیره تغییرات</button></form></details>''' if edit_options else ""
                 state_op = "deactivate" if row["membership_active"] else "reactivate"
                 state_label = "غیرفعال‌سازی عضویت" if row["membership_active"] else "فعال‌سازی مجدد"
                 state_form = f'''<form method="post" action="/manage/users" class="inline-form">
 <input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="{state_op}">
 <input type="hidden" name="membership_id" value="{_e(row["membership_id"])}"><button type="submit" class="secondary">{state_label}</button></form>'''
                 actions = edit_form + state_form
-            row_html += f'<tr><td>{_e(row["username"])}</td><td>{_e(row["role"])}</td><td>{_e(row["branch"])}</td><td>{active_label} / {account_label}</td><td>{actions}</td></tr>'
-        row_html = row_html or '<tr><td colspan="5">کاربری برای نمایش وجود ندارد یا مجوز مشاهده فهرست صادر نشده است.</td></tr>'
+            row_html += f'<tr><td>{_e(row["username"])}</td><td>{_e(row["display_name"])}</td><td>{_e(row["phone"] or "—")}<br>{_e(row["email"] or "")}</td><td>{_e(row["role"])}</td><td>{_e(row["branch"])}</td><td>{active_label} / {account_label}</td><td>{actions}</td></tr>'
+        row_html = row_html or '<tr><td colspan="7">کاربری برای نمایش وجود ندارد یا مجوز مشاهده فهرست صادر نشده است.</td></tr>'
 
         form_html = ""
         if can_manage and roles:
@@ -124,9 +142,9 @@ def create_users_wsgi_app():
         content = f"""
 <header class="top card"><div><h1>مدیریت کاربران و دسترسی‌ها</h1><p class="muted">ویرایش نقش و فعال‌سازی عضویت در محدوده همین کسب‌وکار؛ سوابق حذف نمی‌شوند.</p></div><a href="/manage">بازگشت به داشبورد</a></header>
 {notice}{form_html}
-<section class="card"><h2>فهرست کاربران و عضویت‌ها</h2><div style="overflow-x:auto"><table><thead><tr><th>نام کاربری</th><th>نقش</th><th>محدوده</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>{row_html}</tbody></table></div></section>"""
+<section class="card"><h2>فهرست کاربران و عضویت‌ها</h2><div style="overflow-x:auto"><table><thead><tr><th>نام کاربری</th><th>نام نمایشی</th><th>تماس</th><th>نقش</th><th>محدوده</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>{row_html}</tbody></table></div></section>"""
         page = _page("مدیریت کاربران", content)
-        page = page.replace("</style>", ".success{background:#e8f5ef;color:#17623d;padding:10px;border-radius:9px}table{width:100%;border-collapse:collapse}th,td{text-align:right;padding:10px;border-bottom:1px solid #e3e9ed;white-space:nowrap}.inline-form{display:inline-flex;gap:6px;align-items:center;margin:3px}.inline-form select{min-width:110px}.secondary{background:#687887}</style>")
+        page = page.replace("</style>", ".success{background:#e8f5ef;color:#17623d;padding:10px;border-radius:9px}table{width:100%;border-collapse:collapse}th,td{text-align:right;padding:10px;border-bottom:1px solid #e3e9ed;white-space:nowrap}.inline-form{display:inline-flex;gap:6px;align-items:center;margin:3px}.inline-form select{min-width:110px}.secondary{background:#687887}.edit-details{min-width:230px}.edit-details summary{cursor:pointer;color:#176e69;font-weight:bold}.edit-form{padding:10px;border:1px solid #e3e9ed;border-radius:10px;min-width:240px}.edit-form button{margin-top:8px}</style>")
         return _reply(start_response, 200, page)
 
     return application

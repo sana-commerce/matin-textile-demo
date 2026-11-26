@@ -182,3 +182,80 @@ class TreasuryCheckAllocation(Base):
     allocated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     allocated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     memo: Mapped[str | None] = mapped_column(Text)
+
+
+class StockItem(Base, TimestampMixin):
+    """Sellable or consumable stock-keeping unit within one organization."""
+    __tablename__ = "stock_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    sku: Mapped[str] = mapped_column(String(80), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    item_type: Mapped[str] = mapped_column(String(30), default="product", nullable=False)
+    base_unit: Mapped[str] = mapped_column(String(20), default="meter", nullable=False)
+    tracks_lot: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    tracks_serial: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "sku", name="uq_stock_item_org_sku"),)
+
+
+class StockLocation(Base, TimestampMixin):
+    __tablename__ = "stock_locations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    code: Mapped[str] = mapped_column(String(60), nullable=False)
+    name: Mapped[str] = mapped_column(String(180), nullable=False)
+    location_type: Mapped[str] = mapped_column(String(30), default="warehouse", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_stock_location_org_code"),)
+
+
+class InventoryLot(Base, TimestampMixin):
+    """Physical lot/roll identity; quantity fields use the item's base unit."""
+    __tablename__ = "inventory_lots"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False, index=True)
+    location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    lot_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    color_code: Mapped[str | None] = mapped_column(String(80))
+    quantity_received: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    quantity_on_hand: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    quantity_reserved: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    quality_status: Mapped[str] = mapped_column(String(24), default="available", nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "lot_code", name="uq_inventory_lot_org_code"), Index("ix_inventory_lot_item_location", "stock_item_id", "location_id"))
+
+
+class InventoryMovement(Base):
+    """Append-only stock ledger; corrections use compensating movements."""
+    __tablename__ = "inventory_movements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, index=True)
+    movement_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    quantity_delta: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    from_location_id: Mapped[str | None] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"))
+    to_location_id: Mapped[str | None] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"))
+    source_type: Mapped[str | None] = mapped_column(String(60))
+    source_id: Mapped[str | None] = mapped_column(String(80))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (Index("ix_inventory_movement_org_time", "organization_id", "occurred_at"),)
+
+
+class InventoryReservation(Base, TimestampMixin):
+    __tablename__ = "inventory_reservations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, index=True)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    reserved_for_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    reserved_for_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (Index("ix_inventory_reservation_org_status", "organization_id", "status"),)

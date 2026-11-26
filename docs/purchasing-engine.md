@@ -17,6 +17,8 @@
 - `create_supplier_account(...)`
 - `create_purchase_order(...)`
 - `receive_purchase_order(...)`
+- `create_supplier_return(...)`
+- `post_supplier_return(...)`
 
 Purchase orders are currently created as approved records after complete line validation; a separate draft-edit/approval workflow and role authorization layer remain future work.
 
@@ -24,14 +26,13 @@ Purchase orders are currently created as approved records after complete line va
 
 Migration 0017 deliberately records the commercial commitment and physical arrival only. It does **not** create a supplier payable or journal entry at purchase-order creation or goods receipt. A supplier invoice/bill must be captured and validated independently before AP recognition, due-date calculation or settlement. This prevents an order or an un-invoiced delivery from silently becoming a booked liability.
 
-The next increment should introduce supplier bills, invoice matching against purchase orders and receipts, organization-specific AP account mapping, balanced journal posting, supplier aging, debit/credit adjustments and payment allocation. Cash, bank and outgoing-check settlement should reuse the existing treasury/check lifecycle rather than create a parallel payment ledger.
+Supplier bills, invoice matching against purchase orders and receipts, organization-specific AP account mapping, balanced journal posting, supplier aging, credit notes and payment allocation are now implemented in the Supplier Payables Engine. Cash, bank and outgoing-check settlement reuse the existing treasury/check lifecycle rather than creating a parallel payment ledger.
 
 ## Current limitations
 
-- No supplier invoice / AP ledger posting yet.
-- No supplier payment allocation or supplier aging yet.
-- No inspection decision service yet; lots remain on hold until that controlled service is implemented.
-- No purchase return, supplier debit note, freight/landed-cost allocation or multi-currency FX.
+- Supplier debit notes/claims, replacement deliveries, freight and landed-cost allocation, and multi-currency FX remain future work.
+- Purchase-order draft editing, approval delegation and role authorization remain future work.
+- The current return workflow is whole-lot traceable and quantity-based; partial physical roll splitting and supplier claim evidence capture are not yet delivered.
 - Role/permission checks must be enforced at the API boundary before commercial use.
 
 This is a backend foundation increment, not a production-ready purchasing module.

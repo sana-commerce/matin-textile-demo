@@ -26,6 +26,7 @@
 - `add_supplier_claim_evidence(...)` records evidence metadata, a managed-storage key or external reference, and an optional SHA-256 digest for photographs, videos, inspection reports, delivery documents and samples.
 - `record_supplier_claim_communication(...)` keeps inbound/outbound email, SMS, phone, meeting and portal correspondence with timestamps and next follow-up dates.
 - `transition_supplier_claim(...)` controls submission, acceptance, partial acceptance, rejection and closure. Approved amounts cannot exceed the requested amount.
+- `get_supplier_claim_follow_ups(...)` supplies the manager's due/overdue claim follow-up work queue.
 - `settle_supplier_claim(...)` settles an accepted claim only against a posted supplier credit note from the same supplier and organization, with matching bill/return references and an amount within the approved limit.
 
 Claims do not silently change inventory or accounts payable. Physical goods return and supplier credit-note posting remain separate controlled documents; the claim tracks the investigation, evidence, supplier response and recovery outcome.

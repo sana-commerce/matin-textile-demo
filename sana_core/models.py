@@ -89,6 +89,9 @@ class Membership(Base, TimestampMixin):
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="SET NULL"))
     role_id: Mapped[str] = mapped_column(ForeignKey("roles.id"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    display_name_override: Mapped[str | None] = mapped_column(String(240))
+    phone_override: Mapped[str | None] = mapped_column(String(40))
+    email_override: Mapped[str | None] = mapped_column(String(254))
     user: Mapped[User] = relationship(back_populates="memberships")
     __table_args__ = (UniqueConstraint("user_id", "organization_id", "branch_id", "role_id", name="uq_membership_scope_role"),)
 

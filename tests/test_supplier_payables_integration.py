@@ -119,6 +119,12 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                         "production_subcontractor_dispatch_id": dispatch_id}],
             )
 
+        with self.assertRaises(PayablesRuleError):
+            configure_supplier_accounting_rule(
+                organization_id=self.org_id, accounts_payable_account_id=self.ap_id,
+                purchase_expense_account_id=self.expense_id,
+                production_wip_account_id=self.expense_id,
+            )
         configure_supplier_accounting_rule(
             organization_id=self.org_id, accounts_payable_account_id=self.ap_id,
             purchase_expense_account_id=self.expense_id, tax_receivable_account_id=self.tax_id,

@@ -34,6 +34,7 @@ The current increment stores evidence metadata and references, not uploaded file
 - `add_supplier_claim_evidence(...)`
 - `record_supplier_claim_communication(...)`
 - `transition_supplier_claim(...)`
+- `get_supplier_claim_follow_ups(...)` — returns due and overdue follow-ups for the manager's work queue.
 - `settle_supplier_claim(...)`
 
 ## Remaining work

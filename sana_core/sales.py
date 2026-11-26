@@ -125,11 +125,12 @@ def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
     ):
         exposure = max(0, exposure - int(order.total_minor))
     same_currency = order.currency == customer.credit_currency
-    order_total = int(order.total_minor)
+    order_total = 0 if order_has_invoice else int(order.total_minor)
     projected = exposure + order_total if same_currency else None
     limit = int(customer.credit_limit_minor)
     requires_approval = bool(
         customer.credit_control_enabled
+        and not order_has_invoice
         and (not same_currency or projected is None or projected > limit)
     )
     return {
@@ -144,6 +145,7 @@ def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
         "remaining_before_order_minor": limit - exposure if same_currency else None,
         "requires_approval": requires_approval,
         "currency_mismatch": not same_currency,
+        "order_already_invoiced": order_has_invoice,
     }
 
 

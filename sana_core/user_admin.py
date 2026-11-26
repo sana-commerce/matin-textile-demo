@@ -283,6 +283,11 @@ def update_membership(
         final_role_code = new_role.code
         final_active = membership.is_active
         final_branch_id = membership.branch_id
+        changed_fields = [name for name, value in (
+            ("role", role_id), ("branch_scope", target_branch_id),
+            ("display_name", display_name), ("phone", phone), ("email", email),
+            ("active_status", is_active),
+        ) if value is not None and value is not _UNSET and value is not ...]
     record_event(
         organization_id=organization_id, branch_id=final_branch_id,
         actor_user_id=actor_id, actor_type="manager",
@@ -290,5 +295,5 @@ def update_membership(
         category="identity", source="web", outcome="success",
         entity_type="membership", entity_id=membership_id,
         details={"target_user_id": target_user_id, "role_code": final_role_code,
-                 "is_active": final_active},
+                 "is_active": final_active, "changed_fields": changed_fields},
     )

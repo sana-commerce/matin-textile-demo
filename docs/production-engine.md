@@ -258,3 +258,18 @@ The registry rejects unknown report codes and filters. All report data remains o
 PDF supports Latin text by default. For Persian/Arabic output, configure `SANA_REPORT_PDF_FONT` to a Unicode TTF font available on the deployment host. Arabic shaping and bidirectional layout are enabled through the reporting dependencies. The service raises a clear configuration error instead of silently generating unreadable Persian glyphs when no Unicode font is configured.
 
 Dependencies added: openpyxl, reportlab, arabic-reshaper and python-bidi. Automated tests cover workbook sheet structure and traceability, PDF validity, report/filter validation and missing Persian font configuration.
+
+
+## Management reports dashboard integration — increment 0025
+
+A framework-neutral Persian management screen and response adapter are now available in `sana_core/reporting_web.py`.
+
+- `render_reports_dashboard(...)` renders a responsive RTL dashboard with report selector, optional production-order filter, KPI cards, disposition detail table and Excel/PDF download links.
+- `reporting_response(...)` is the authenticated host-application adapter. The host must resolve the current user and active organization from its trusted persistent session, then pass those identifiers to this adapter. Organization scope is never accepted from the browser.
+- Viewing requires `reports.view`; downloading requires both `reports.view` and `reports.export`.
+- Migration `0038_reporting_permissions` registers these permission codes for the SANA role/permission manager. The organization owner should grant them to the appropriate manager roles; export can be granted separately from viewing.
+- Export responses include the correct MIME type and attachment filename. Invalid report/filter/format requests return a controlled 400; unauthenticated and unauthorized requests return 401/403.
+
+The legacy Matin prototype in `app.py` and `gateway.py` uses a separate SQLite database and in-memory sessions. It is intentionally not wired to this SQLAlchemy reporting service: doing so would mix unrelated data stores and bypass SANA's organization-scoped membership and permission checks. The host SANA management application should mount these adapter responses under `/manage/reports` and `/manage/reports/export/{xlsx|pdf}` after its persistent-session middleware is in place. This module is the reusable screen/controller integration layer, not a claim that the old Matin demo server has become the production SANA admin host.
+
+Tests cover RTL rendering, responsive filters, safe HTML escaping, trusted organization scope, view denial, separate export authorization and Excel response headers.

@@ -1,18 +1,13 @@
-import pytest
-from unittest.mock import patch
-from sana_core.user_admin import UserAdminError, _actor_permissions
+from sana_core.user_admin import UserAdminError, role_permissions_are_assignable
 
 
-def test_branch_actor_permissions_do_not_include_other_branch_or_global_membership():
-    class DB:
-        def scalars(self, stmt):
-            class Result:
-                def all(self):
-                    return ["inventory.view"]
-            return Result()
-    with patch("sana_core.user_admin.select") as select_mock:
-        select_mock.return_value.join.return_value.join.return_value.where.return_value.where.return_value = "stmt"
-        assert _actor_permissions(DB(), "u1", "o1", "b1") == {"inventory.view"}
+def test_role_cannot_delegate_permissions_actor_does_not_hold():
+    assert role_permissions_are_assignable({"reports.view"}, {"reports.view", "users.manage"})
+    assert not role_permissions_are_assignable({"reports.view", "finance.post"}, {"reports.view", "users.manage"})
+
+
+def test_owner_role_permissions_are_not_implicitly_granted():
+    assert not role_permissions_are_assignable({"users.manage", "system.superuser"}, {"users.manage"})
 
 
 def test_user_admin_error_is_validation_error():

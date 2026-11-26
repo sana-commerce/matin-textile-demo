@@ -714,6 +714,42 @@ class ProductionOutputReceipt(Base):
     quality_status: Mapped[str] = mapped_column(String(24), default="pending_inspection", nullable=False)
 
 
+class ProductionSubcontractorDispatch(Base, TimestampMixin):
+    """One source lot placed in a named subcontractor's physical custody."""
+    __tablename__ = "production_subcontractor_dispatches"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    production_order_id: Mapped[str] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), nullable=False, index=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("production_operations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    subcontractor_person_id: Mapped[str] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False, index=True)
+    source_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    custody_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    dispatch_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    dispatched_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    returned_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    loss_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    service_charge_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="in_custody", nullable=False)
+    dispatched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "dispatch_no", name="uq_prod_subcontract_dispatch_no"),)
+
+
+class ProductionSubcontractorReturn(Base):
+    """Append-only partial return and process-loss record."""
+    __tablename__ = "production_subcontractor_returns"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    dispatch_id: Mapped[str] = mapped_column(ForeignKey("production_subcontractor_dispatches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    returned_lot_id: Mapped[str | None] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), unique=True)
+    returned_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    loss_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    returned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    received_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+
+
 class SupplierAccount(Base, TimestampMixin):
     """Organization-scoped supplier relationship and commercial terms."""
     __tablename__ = "supplier_accounts"

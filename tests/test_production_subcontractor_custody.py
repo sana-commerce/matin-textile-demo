@@ -98,7 +98,7 @@ class SubcontractorCustodyTests(unittest.TestCase):
             self.assertEqual(db.get(InventoryLot, self.source_lot_id).quantity_on_hand, Decimal("4.000"))
             for lot_id in (first_return_lot, final_return_lot):
                 returned = db.get(InventoryLot, lot_id)
-                self.assertEqual(returned.quality_status, "pending_inspection")
+                self.assertEqual(returned.quality_status, "work_in_progress")
                 self.assertEqual(returned.location_id, self.warehouse_id)
             returns = list(db.scalars(select(ProductionSubcontractorReturn).where(
                 ProductionSubcontractorReturn.dispatch_id == dispatch_id

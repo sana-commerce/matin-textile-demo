@@ -19,6 +19,14 @@ def upgrade():
         {"id": "sana-perm-users-view", "code": "users.view", "title": "View organization users"},
         {"id": "sana-perm-users-manage", "code": "users.manage", "title": "Manage organization users"},
     ])
+    op.execute(sa.text("""
+        INSERT INTO role_permissions (role_id, permission_id)
+        SELECT r.id, p.id
+        FROM roles r CROSS JOIN permissions p
+        WHERE r.code = 'organization_owner'
+          AND p.code IN ('users.view', 'users.manage')
+        ON CONFLICT DO NOTHING
+    """))
 
 
 def downgrade():

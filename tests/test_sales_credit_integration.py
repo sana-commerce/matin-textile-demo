@@ -13,8 +13,8 @@ from sana_core.models import (
 )
 from sana_core.sales import (
     SalesRuleError, add_sales_order_line, approve_sales_order_credit,
-    confirm_sales_order, create_sales_order, evaluate_sales_order_credit,
-    reject_sales_order_credit,
+    configure_customer_credit_terms, confirm_sales_order, create_sales_order,
+    evaluate_sales_order_credit, get_customer_credit_summary, reject_sales_order_credit,
 )
 
 
@@ -95,6 +95,28 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             unit_price_minor=price,
         )
         return order_id
+
+    def test_credit_terms_configuration_and_summary(self):
+        summary = get_customer_credit_summary(self.customer_id)
+        self.assertEqual(summary["remaining_credit_minor"], 10000)
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=25000,
+            credit_currency="irr",
+            enabled=True,
+            payment_terms_days=45,
+        )
+        updated = get_customer_credit_summary(self.customer_id)
+        self.assertEqual(updated["credit_limit_minor"], 25000)
+        self.assertEqual(updated["credit_currency"], "IRR")
+        self.assertEqual(updated["payment_terms_days"], 45)
+        with self.assertRaises(SalesRuleError):
+            configure_customer_credit_terms(
+                customer_account_id=self.customer_id,
+                credit_limit_minor=-1,
+                credit_currency="IRR",
+                enabled=True,
+            )
 
     def test_over_limit_order_waits_for_approval_before_stock_reservation(self):
         order_id = self._new_order()

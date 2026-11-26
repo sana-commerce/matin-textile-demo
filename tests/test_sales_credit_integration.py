@@ -252,6 +252,12 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             sales_revenue_account_id=account_ids["REV-R"],
             cash_account_id=account_ids["CASH-R"],
         )
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=10000,
+            credit_currency="IRR",
+            enabled=False,
+        )
         order_id = self._new_order(order_no="ORD-RECEIPT", qty="2", price=7500)
         confirm_sales_order(order_id=order_id)
         invoice_id = issue_sales_invoice(order_id=order_id)

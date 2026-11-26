@@ -14,6 +14,7 @@ from .models import Base, Membership, Organization, Person, Role, User, UserSess
 from .security import hash_password, has_permission
 
 RESET_TTL_MINUTES = 30
+RESET_COOLDOWN_SECONDS = 60
 
 
 def _token_hash(value: str) -> str:
@@ -115,6 +116,12 @@ def issue_password_reset(
             ).limit(1))
             if not actor_is_owner:
                 raise PasswordRecoveryError("بازیابی حساب مشترک بین چند کسب‌وکار فقط با مجوز مالک سازمان ممکن است.")
+        recent_request = db.scalar(select(PasswordResetToken.id).where(
+            PasswordResetToken.user_id == target_user_id,
+            PasswordResetToken.created_at >= now - timedelta(seconds=RESET_COOLDOWN_SECONDS),
+        ).limit(1))
+        if recent_request:
+            raise PasswordRecoveryError("برای این حساب به‌تازگی کد بازیابی صادر شده است؛ یک دقیقه دیگر تلاش کنید.")
         raw = ""
         for _ in range(10):
             candidate = f"{secrets.randbelow(100_000_000):08d}"

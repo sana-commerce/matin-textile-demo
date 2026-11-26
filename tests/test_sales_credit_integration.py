@@ -18,6 +18,7 @@ from sana_core.sales import (
     configure_customer_credit_terms, confirm_sales_order, create_sales_order,
     allocate_customer_receipt, configure_sales_invoice_accounting,
     evaluate_sales_order_credit, get_customer_credit_summary, get_customer_receipt_summary,
+    get_customer_receivables_report,
     get_sales_invoice, issue_sales_invoice, post_sales_invoice_journal,
     record_customer_receipt, reject_sales_order_credit,
 )

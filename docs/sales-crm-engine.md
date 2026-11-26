@@ -92,3 +92,16 @@ This increment covers cash and bank transfers. Received checks are deliberately 
 Invoices now snapshot a due date from the customer's payment terms when issued. `get_customer_receivables_report(...)` returns invoice-level open balances and currency-separated totals in five aging groups: not due, 1–30, 31–60, 61–90 and over 90 days. Partial customer receipts reduce the invoice balance and aging totals; fully paid invoices are excluded. An explicit `as_of` date can be supplied for reproducible reports and tests.
 
 Aging is based on calendar dates and the invoice due date. Disputed balances, promises to pay, expected check collection and foreign-exchange revaluation are not yet modeled in this report.
+
+
+## Sales returns, quality inspection and credit notes — Migration 0016
+
+- A return is opened against a specific issued invoice and invoice line; cumulative returned quantity cannot exceed the originally invoiced quantity.
+- Returned fabric/rolls are received as distinct inventory lots with `inspection_hold` quality status. They are not available for sale or reservation while inspection is pending.
+- Inspection has three explicit outcomes: `restock` (release the lot to available stock), `quarantine` (accept the commercial return but keep stock blocked), or `reject` (record the goods leaving the business and issue no credit note).
+- Accepted returns issue a credit note with a balanced journal: debit sales revenue/returns and, where applicable, debit tax payable; credit accounts receivable.
+- Discount and tax are prorated cumulatively across partial returns to reduce rounding drift. Freight is not automatically credited in this increment.
+- Accepted credit notes reduce invoice outstanding balances, receivables aging and customer credit exposure. Rejected and inspection-pending returns do not reduce receivables.
+- Return receipt, inventory movement, inspection decision, credit note, journal and audit events are transactionally recorded at their respective stages.
+
+Sales commission reversal, freight refunds, credit balances/refunds where the original invoice was already paid, supplier recovery for defects and image/evidence attachments are still to be integrated. This increment is a controlled foundation for uncut-roll returns; the business inspection policy and authorized role checks must be enforced by the API/application layer.

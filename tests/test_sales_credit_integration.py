@@ -235,6 +235,7 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
                 ("AR-R", "Receivable", "asset"),
                 ("REV-R", "Sales revenue", "revenue"),
                 ("CASH-R", "Cash", "asset"),
+                ("BANK-R", "Bank", "asset"),
             ]:
                 account = LedgerAccount(
                     organization_id=organization_id,
@@ -251,6 +252,7 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             receivable_account_id=account_ids["AR-R"],
             sales_revenue_account_id=account_ids["REV-R"],
             cash_account_id=account_ids["CASH-R"],
+            bank_account_id=account_ids["BANK-R"],
         )
         configure_customer_credit_terms(
             customer_account_id=self.customer_id,
@@ -284,8 +286,8 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             customer_account_id=self.customer_id,
             amount_minor=8000,
             currency="IRR",
-            method="cash",
-            reference="CASH-REC-2",
+            method="bank",
+            reference="BANK-REC-2",
         )
         allocate_customer_receipt(
             receipt_id=receipt_two,

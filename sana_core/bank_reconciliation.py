@@ -209,6 +209,11 @@ def confirm_bank_statement_match(
         )
         if event is None:
             raise BankReconciliationError("Treasury event was not found.")
+        already_matched_line = db.scalar(select(BankStatementLine.id).where(
+            BankStatementLine.matched_treasury_event_id == event.id
+        ))
+        if already_matched_line is not None:
+            raise BankReconciliationError("This treasury event is already matched to another bank line.")
         check = db.get(TreasuryCheck, event.check_id)
         if check is None or check.organization_id != statement.organization_id:
             raise BankReconciliationError("Treasury event belongs to another organization.")

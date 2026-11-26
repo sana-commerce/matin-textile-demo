@@ -488,8 +488,23 @@ class SalesInvoice(Base, TimestampMixin):
     commission_rate_bps: Mapped[int] = mapped_column(default=0, nullable=False)
     commission_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     __table_args__ = (UniqueConstraint("organization_id", "invoice_no", name="uq_sales_invoice_org_no"),)
+
+
+class SalesInvoiceAccountingRule(Base, TimestampMixin):
+    """Organization-specific ledger mapping for issuing sales invoices."""
+    __tablename__ = "sales_invoice_accounting_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, unique=True)
+    receivable_account_id: Mapped[str] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
+    sales_revenue_account_id: Mapped[str] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
+    tax_payable_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    freight_revenue_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    commission_expense_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    commission_payable_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class SalesInvoiceLine(Base):

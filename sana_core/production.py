@@ -407,6 +407,13 @@ def complete_production_operation(
             ProductionOperation.production_order_id == order.id,
             ProductionOperation.sequence_no == operation.sequence_no - 1,
         )) if operation.sequence_no > 1 else None
+        if operation.is_outsourced:
+            open_dispatch = db.scalar(select(ProductionSubcontractorDispatch.id).where(
+                ProductionSubcontractorDispatch.operation_id == operation.id,
+                ProductionSubcontractorDispatch.status != "reconciled",
+            ).limit(1))
+            if open_dispatch:
+                raise ProductionRuleError("All subcontractor custody must be returned or reconciled before operation completion.")
         available_input = Decimal(previous.output_quantity) if previous else Decimal(order.planned_quantity)
         if incoming > available_input:
             raise ProductionRuleError("Operation input exceeds the quantity available from the previous stage.")

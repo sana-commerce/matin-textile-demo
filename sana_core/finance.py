@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .db import session_scope
 from .models import (
-    AuditEvent, JournalEntry, JournalLine, LedgerAccount,
+    AuditEvent, JournalEntry, JournalLine, LedgerAccount, TreasuryAccountingRule,
     TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 
@@ -234,3 +234,134 @@ def reverse_received_check_allocation(
             },
         ))
         return allocation_id
+
+
+
+def configure_treasury_accounting_rule(
+    *,
+    organization_id: str,
+    event_code: str,
+    debit_account_id: str,
+    credit_account_id: str,
+) -> str:
+    """Create or replace an organization's debit/credit mapping for a treasury event."""
+    code = event_code.strip()
+    if not code or debit_account_id == credit_account_id:
+        raise FinanceRuleError("A valid event code and two distinct ledger accounts are required.")
+    with session_scope() as db:
+        accounts = list(db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_({debit_account_id, credit_account_id}),
+            LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+        )))
+        if len(accounts) != 2:
+            raise FinanceRuleError("Both mapped accounts must be active and belong to this organization.")
+        if accounts[0].currency != accounts[1].currency:
+            raise FinanceRuleError("Treasury accounting rule accounts must use the same currency.")
+        rule = db.scalar(select(TreasuryAccountingRule).where(
+            TreasuryAccountingRule.organization_id == organization_id,
+            TreasuryAccountingRule.event_code == code,
+        ).with_for_update())
+        if rule is None:
+            rule = TreasuryAccountingRule(
+                organization_id=organization_id,
+                event_code=code,
+                debit_account_id=debit_account_id,
+                credit_account_id=credit_account_id,
+                is_active=True,
+            )
+            db.add(rule)
+        else:
+            rule.debit_account_id = debit_account_id
+            rule.credit_account_id = credit_account_id
+            rule.is_active = True
+        db.flush()
+        return rule.id
+
+
+def post_treasury_event_journal(
+    event_id: str,
+    created_by: str | None = None,
+) -> str:
+    """Post a balanced, idempotent journal entry for a mapped treasury event."""
+    with session_scope() as db:
+        event = db.scalar(
+            select(TreasuryCheckEvent)
+            .where(TreasuryCheckEvent.id == event_id)
+            .with_for_update()
+        )
+        if event is None:
+            raise FinanceRuleError("Treasury event was not found.")
+        if event.accounting_journal_entry_id:
+            return event.accounting_journal_entry_id
+        if not event.amount_minor or int(event.amount_minor) <= 0:
+            raise FinanceRuleError("This treasury event has no positive accounting amount.")
+        check = db.get(TreasuryCheck, event.check_id)
+        if check is None:
+            raise FinanceRuleError("Treasury check was not found.")
+        rule = db.scalar(select(TreasuryAccountingRule).where(
+            TreasuryAccountingRule.organization_id == check.organization_id,
+            TreasuryAccountingRule.event_code == event.event_code,
+            TreasuryAccountingRule.is_active.is_(True),
+        ))
+        if rule is None:
+            raise FinanceRuleError(
+                f"No active accounting rule is configured for event '{event.event_code}'."
+            )
+        accounts = {
+            account.id: account
+            for account in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_({rule.debit_account_id, rule.credit_account_id}),
+                LedgerAccount.organization_id == check.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))
+        }
+        if set(accounts) != {rule.debit_account_id, rule.credit_account_id}:
+            raise FinanceRuleError("Mapped ledger accounts are no longer active in this organization.")
+        if any(account.currency != check.currency for account in accounts.values()):
+            raise FinanceRuleError("Mapped ledger account currency does not match the treasury check.")
+        amount = int(event.amount_minor)
+        lines = [
+            JournalLine(
+                account_id=rule.debit_account_id,
+                description=event.memo or event.event_code,
+                debit_minor=amount,
+                credit_minor=0,
+                currency=check.currency,
+            ),
+            JournalLine(
+                account_id=rule.credit_account_id,
+                description=event.memo or event.event_code,
+                debit_minor=0,
+                credit_minor=amount,
+                currency=check.currency,
+            ),
+        ]
+        validate_journal_lines(lines)
+        entry = JournalEntry(
+            organization_id=check.organization_id,
+            branch_id=check.branch_id,
+            entry_no=f"TC-{event.id}",
+            entry_date=event.occurred_at,
+            description=f"Treasury check {check.check_number}: {event.event_code}",
+            status="posted",
+            source_type="treasury_check_event",
+            source_id=event.id,
+            posted_at=datetime.now(timezone.utc),
+            created_by=created_by or event.actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        for line in lines:
+            line.journal_entry_id = entry.id
+            db.add(line)
+        event.accounting_journal_entry_id = entry.id
+        db.add(AuditEvent(
+            organization_id=check.organization_id,
+            actor_user_id=created_by or event.actor_user_id,
+            event_code="finance.treasury_event.journal_posted",
+            entity_type="treasury_check_event",
+            entity_id=event.id,
+            details={"journal_entry_id": entry.id, "amount_minor": amount, "currency": check.currency},
+        ))
+        return entry.id

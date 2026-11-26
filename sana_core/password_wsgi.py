@@ -46,19 +46,25 @@ def create_password_change_wsgi_app():
 def create_password_reset_wsgi_app():
     from .management_wsgi import _e, _form, _page, _reply
     from .user_security import PasswordRecoveryError, consume_password_reset
+    from .security import clear_login_failures, login_is_throttled, record_failed_login
 
     def application(environ, start_response):
         method = environ.get("REQUEST_METHOD", "GET").upper()
+        ip_address = environ.get("REMOTE_ADDR", "")
         if method == "POST":
+            if login_is_throttled("password-reset-code", ip_address):
+                return _reply(start_response, 429, _page("تلاش بیش از حد", "<section class='card'>تعداد تلاش‌ها بیش از حد مجاز است؛ ۱۵ دقیقه دیگر دوباره تلاش کنید.</section>"), [("Retry-After", "900")])
             form = _form(environ)
             try:
                 consume_password_reset(
                     token=form.get("code", ""),
                     new_password=form.get("new_password", ""),
                 )
+                clear_login_failures("password-reset-code", ip_address)
                 body = '<section class="card"><h1>گذرواژه تغییر کرد</h1><p>اکنون می‌توانید با گذرواژه جدید وارد شوید.</p><a href="/manage/login">ورود به SANA</a></section>'
                 return _reply(start_response, 200, _page("بازیابی گذرواژه", body))
             except PasswordRecoveryError as exc:
+                record_failed_login("password-reset-code", ip_address, environ.get("HTTP_USER_AGENT"))
                 error = str(exc)
         elif method == "GET":
             from urllib.parse import parse_qs

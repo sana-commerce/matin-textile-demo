@@ -251,7 +251,7 @@ def pay_supplier_bills(
             paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
                 .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
                 .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status == "posted")) or 0
+                       SupplierPayment.status.in_({"posted", "pending_clear"}))) or 0
             if int(paid) + amount > int(bill.total_minor):
                 raise PayablesRuleError("Payment allocation exceeds the bill's outstanding balance.")
             db.add(SupplierPaymentAllocation(payment_id=payment.id,

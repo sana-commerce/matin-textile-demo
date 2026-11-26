@@ -8,7 +8,7 @@ from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
-    TreasuryCheck, Person,
+    SupplierCreditNote, TreasuryCheck, Person,
 )
 
 
@@ -20,6 +20,27 @@ def _money(value, label):
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise PayablesRuleError(f"{label} must be a non-negative integer minor-unit amount.")
     return value
+
+
+def _posted_supplier_credits(db, bill_id: str) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(SupplierCreditNote.total_minor), 0)).where(
+        SupplierCreditNote.supplier_bill_id == bill_id,
+        SupplierCreditNote.status == "posted",
+    )) or 0)
+
+
+def _posted_supplier_payments(db, bill_id: str) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+        .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+        .where(SupplierPaymentAllocation.supplier_bill_id == bill_id,
+               SupplierPayment.status == "posted")) or 0)
+
+
+def _reserved_supplier_payments(db, bill_id: str) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+        .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+        .where(SupplierPaymentAllocation.supplier_bill_id == bill_id,
+               SupplierPayment.status == "pending_clear")) or 0)
 
 
 def configure_supplier_accounting_rule(
@@ -248,11 +269,10 @@ def pay_supplier_bills(
             ).with_for_update())
             if bill is None or amount <= 0:
                 raise PayablesRuleError("Each allocation must target a posted open bill of this supplier.")
-            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
-                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
-                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status.in_({"posted", "pending_clear"}))) or 0
-            if int(paid) + amount > int(bill.total_minor):
+            paid = _posted_supplier_payments(db, bill.id)
+            reserved = _reserved_supplier_payments(db, bill.id)
+            credits = _posted_supplier_credits(db, bill.id)
+            if paid + reserved + credits + amount > int(bill.total_minor):
                 raise PayablesRuleError("Payment allocation exceeds the bill's outstanding balance.")
             db.add(SupplierPaymentAllocation(payment_id=payment.id,
                 supplier_bill_id=bill.id, amount_minor=amount))
@@ -279,11 +299,9 @@ def pay_supplier_bills(
         for allocation in allocations:
             bill = db.scalar(select(SupplierBill).where(
                 SupplierBill.id == allocation["supplier_bill_id"]).with_for_update())
-            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
-                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
-                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status == "posted")) or 0
-            bill.status = "paid" if int(paid) >= int(bill.total_minor) else "partially_paid"
+            paid = _posted_supplier_payments(db, bill.id)
+            credits = _posted_supplier_credits(db, bill.id)
+            bill.status = "paid" if paid + credits >= int(bill.total_minor) else "partially_paid"
         db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
             event_code="payables.supplier_payment.posted", entity_type="supplier_payment",
             entity_id=payment.id, details={"amount_minor": total, "method": method}))
@@ -335,15 +353,10 @@ def schedule_supplier_check_payment(
             ).with_for_update())
             if bill is None or amount <= 0:
                 raise PayablesRuleError("Allocation must target an open bill of this supplier.")
-            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
-                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
-                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status == "posted")) or 0
-            reserved = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
-                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
-                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status == "pending_clear")) or 0
-            if int(paid) + int(reserved) + amount > int(bill.total_minor):
+            paid = _posted_supplier_payments(db, bill.id)
+            reserved = _reserved_supplier_payments(db, bill.id)
+            credits = _posted_supplier_credits(db, bill.id)
+            if paid + reserved + credits + amount > int(bill.total_minor):
                 raise PayablesRuleError("Allocation exceeds the bill's unreserved outstanding balance.")
             locked_bills.append((bill, amount))
             total += amount
@@ -376,11 +389,9 @@ def get_supplier_payables_report(organization_id: str, as_of: datetime | None = 
             SupplierBill.status.in_({"posted", "partially_paid"}))))
         result = {}
         for bill in bills:
-            paid = int(db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
-                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
-                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
-                       SupplierPayment.status == "posted")) or 0)
-            outstanding = max(0, int(bill.total_minor) - paid)
+            paid = _posted_supplier_payments(db, bill.id)
+            credits = _posted_supplier_credits(db, bill.id)
+            outstanding = max(0, int(bill.total_minor) - paid - credits)
             if not outstanding:
                 continue
             days = max(0, (now.date() - bill.due_date.date()).days)
@@ -393,3 +404,117 @@ def get_supplier_payables_report(organization_id: str, as_of: datetime | None = 
             row[bucket] += outstanding
             row["total_outstanding_minor"] += outstanding
         return {"as_of": now.isoformat(), "suppliers": list(result.values())}
+
+def create_supplier_credit_note(
+    *, organization_id: str, supplier_account_id: str, supplier_bill_id: str,
+    credit_note_no: str, issued_at: datetime, subtotal_minor: int,
+    tax_minor: int = 0, created_by: str | None = None, memo: str | None = None,
+) -> str:
+    """Create a draft supplier credit note against the bill's still-open balance."""
+    number = (credit_note_no or "").strip()
+    subtotal = _money(subtotal_minor, "Credit subtotal")
+    tax = _money(tax_minor, "Credit tax")
+    if not number or subtotal + tax <= 0:
+        raise PayablesRuleError("Credit note number and a positive credit amount are required.")
+    with session_scope() as db:
+        bill = db.scalar(select(SupplierBill).where(
+            SupplierBill.id == supplier_bill_id,
+            SupplierBill.organization_id == organization_id,
+            SupplierBill.supplier_account_id == supplier_account_id,
+        ).with_for_update())
+        if bill is None or bill.status not in {"posted", "partially_paid"}:
+            raise PayablesRuleError("Credit note must reference an open posted bill of this supplier.")
+        if tax and not db.scalar(select(SupplierAccountingRule.id).where(
+            SupplierAccountingRule.organization_id == organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+            SupplierAccountingRule.tax_receivable_account_id.is_not(None),
+        )):
+            raise PayablesRuleError("A recoverable-tax account must be configured for tax-bearing credit notes.")
+        outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
+        if subtotal + tax > outstanding:
+            raise PayablesRuleError("Credit note exceeds the supplier bill's uncredited outstanding balance.")
+        note = SupplierCreditNote(
+            organization_id=organization_id, supplier_account_id=supplier_account_id,
+            supplier_bill_id=bill.id, credit_note_no=number, issued_at=issued_at,
+            currency=bill.currency, subtotal_minor=subtotal, tax_minor=tax,
+            total_minor=subtotal + tax, status="draft", created_by=created_by, memo=memo,
+        )
+        db.add(note)
+        db.flush()
+        db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_credit_note.created", entity_type="supplier_credit_note",
+            entity_id=note.id, details={"supplier_bill_id": bill.id, "total_minor": note.total_minor}))
+        return note.id
+
+
+def post_supplier_credit_note(credit_note_id: str, created_by: str | None = None) -> str:
+    """Post Dr AP / Cr purchase expense and recoverable tax, reducing the payable."""
+    with session_scope() as db:
+        note = db.scalar(select(SupplierCreditNote).where(
+            SupplierCreditNote.id == credit_note_id
+        ).with_for_update())
+        if note is None:
+            raise PayablesRuleError("Supplier credit note was not found.")
+        if note.accounting_journal_entry_id:
+            return note.accounting_journal_entry_id
+        if note.status != "draft":
+            raise PayablesRuleError("Only a draft supplier credit note can be posted.")
+        bill = db.scalar(select(SupplierBill).where(
+            SupplierBill.id == note.supplier_bill_id
+        ).with_for_update())
+        if bill is None or bill.status not in {"posted", "partially_paid"}:
+            raise PayablesRuleError("The referenced supplier bill is not open.")
+        outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
+        if note.total_minor > outstanding:
+            raise PayablesRuleError("Credit note now exceeds the uncredited outstanding balance.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == note.organization_id,
+            SupplierAccountingRule.is_active.is_(True)))
+        if rule is None or not rule.tax_receivable_account_id and note.tax_minor:
+            raise PayablesRuleError("Supplier accounting mappings are incomplete for this credit note.")
+        account_ids = {rule.accounts_payable_account_id, rule.purchase_expense_account_id}
+        if note.tax_minor:
+            account_ids.add(rule.tax_receivable_account_id)
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(account_ids),
+            LedgerAccount.organization_id == note.organization_id,
+            LedgerAccount.is_active.is_(True)))}
+        if set(accounts) != account_ids or any(a.currency != note.currency for a in accounts.values()):
+            raise PayablesRuleError("Credit note ledger accounts must be active and match its currency.")
+        entry = JournalEntry(
+            organization_id=note.organization_id,
+            entry_no=f"APCN-{note.id}",
+            entry_date=note.issued_at,
+            description=f"Supplier credit note {note.credit_note_no}",
+            status="draft", source_type="supplier_credit_note",
+            source_id=note.id, created_by=created_by,
+        )
+        db.add(entry)
+        db.flush()
+        db.add(JournalLine(journal_entry_id=entry.id,
+            account_id=rule.accounts_payable_account_id,
+            description="Reduce supplier payable", debit_minor=note.total_minor,
+            credit_minor=0, currency=note.currency))
+        if note.subtotal_minor:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.purchase_expense_account_id,
+                description="Supplier purchase credit", debit_minor=0,
+                credit_minor=note.subtotal_minor, currency=note.currency))
+        if note.tax_minor:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.tax_receivable_account_id,
+                description="Reverse recoverable purchase tax", debit_minor=0,
+                credit_minor=note.tax_minor, currency=note.currency))
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        note.status = "posted"
+        note.accounting_journal_entry_id = entry.id
+        paid = _posted_supplier_payments(db, bill.id)
+        credits = _posted_supplier_credits(db, bill.id) + int(note.total_minor)
+        bill.status = "paid" if paid + credits >= int(bill.total_minor) else "partially_paid"
+        db.add(AuditEvent(organization_id=note.organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_credit_note.posted", entity_type="supplier_credit_note",
+            entity_id=note.id, details={"supplier_bill_id": bill.id,
+                "journal_entry_id": entry.id, "total_minor": note.total_minor}))
+        return entry.id
+

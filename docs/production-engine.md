@@ -186,3 +186,14 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Nonrecoverable waste is recorded as a measured loss and does not increase inventory.
 - The production actual-cost report now separates recoverable, nonrecoverable and unclassified waste quantities, while preserving the total measured operation waste.
 - This increment establishes quantity disposition and inventory traceability. Monetary scrap valuation, waste-expense journal allocation and recovered-scrap cost-layer valuation remain separate accounting work; the system does not invent a scrap value.
+
+
+## Waste valuation and accounting — increment 0020
+
+- Supplier accounting configuration now supports a dedicated recoverable-waste inventory asset account, in addition to the existing production waste expense account and WIP asset account.
+- `post_production_waste_accounting(...)` posts an explicitly reviewed monetary value for a single waste disposition. It never derives a scrap price from quantity or silently estimates a cost.
+- Recoverable waste: debit recoverable-waste inventory asset; credit production WIP.
+- Nonrecoverable waste: debit production waste expense; credit production WIP.
+- Both journal lines use the same configured currency; the WIP and destination accounts must be active, distinct, organization-scoped, and of the correct account types.
+- The posting is atomic, audited, and idempotent. A disposition can have only one accounting journal entry. The reviewed amount and currency are retained on the disposition record.
+- The value must be established by the business's documented costing review before posting. This service does not yet automatically derive operation-level waste cost from exact material-consumption and process-cost layers; this avoids assigning invented or misleading values. Full automatic cost-layer allocation and reversals for scrap sale/consumption remain future work.

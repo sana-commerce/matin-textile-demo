@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from sana_core.finance import FinanceRuleError, validate_journal_lines, _allocation_status
+from sana_core.finance import FinanceRuleError, validate_journal_lines, _allocation_status, _net_allocated_total
 
 
 class JournalValidationTests(unittest.TestCase):
@@ -37,6 +37,16 @@ class JournalValidationTests(unittest.TestCase):
     def test_allocation_above_check_amount_is_rejected(self):
         with self.assertRaises(FinanceRuleError):
             _allocation_status(10000, 10001)
+
+    def test_zero_remaining_allocation_is_unallocated(self):
+        self.assertEqual(_allocation_status(10000, 0), "unallocated")
+
+    def test_net_allocations_subtract_reversals(self):
+        self.assertEqual(_net_allocated_total(8000, 3000), 5000)
+
+    def test_reversal_cannot_exceed_original_allocations(self):
+        with self.assertRaises(FinanceRuleError):
+            _net_allocated_total(3000, 4000)
 
     def test_zero_check_amount_is_rejected(self):
         with self.assertRaises(FinanceRuleError):

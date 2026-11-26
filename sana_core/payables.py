@@ -107,11 +107,12 @@ def configure_supplier_accounting_rule(
     purchase_price_variance_account_id: str | None = None,
     finished_goods_inventory_account_id: str | None = None,
     production_waste_expense_account_id: str | None = None,
+    recoverable_waste_inventory_account_id: str | None = None,
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
     ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id,
                            production_wip_account_id, raw_material_inventory_account_id,
-                           finished_goods_inventory_account_id, production_waste_expense_account_id, purchase_price_variance_account_id] if x)
+                           finished_goods_inventory_account_id, production_waste_expense_account_id, recoverable_waste_inventory_account_id, purchase_price_variance_account_id] if x)
     if accounts_payable_account_id == purchase_expense_account_id:
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
@@ -135,6 +136,7 @@ def configure_supplier_accounting_rule(
             (production_wip_account_id, "Production WIP"),
             (raw_material_inventory_account_id, "Raw-material inventory"),
             (finished_goods_inventory_account_id, "Finished-goods inventory"),
+            (recoverable_waste_inventory_account_id, "Recoverable waste inventory"),
         ):
             if account_id and account_types[account_id] != "asset":
                 raise PayablesRuleError(f"The {label} account must be an asset account.")
@@ -142,6 +144,10 @@ def configure_supplier_accounting_rule(
             raise PayablesRuleError("The purchase price variance account must be an expense account.")
         if production_waste_expense_account_id and account_types[production_waste_expense_account_id] != "expense":
             raise PayablesRuleError("The production waste account must be an expense account.")
+        if recoverable_waste_inventory_account_id and recoverable_waste_inventory_account_id == production_wip_account_id:
+            raise PayablesRuleError("Recoverable waste inventory and WIP must use distinct asset accounts.")
+        if recoverable_waste_inventory_account_id and account_types[recoverable_waste_inventory_account_id] != "asset":
+            raise PayablesRuleError("Recoverable waste inventory account must be an asset account.")
         if finished_goods_inventory_account_id and finished_goods_inventory_account_id == production_wip_account_id:
             raise PayablesRuleError("WIP and finished-goods inventory must use distinct asset accounts.")
         rule = db.scalar(select(SupplierAccountingRule).where(
@@ -155,6 +161,7 @@ def configure_supplier_accounting_rule(
                 raw_material_inventory_account_id=raw_material_inventory_account_id,
                 finished_goods_inventory_account_id=finished_goods_inventory_account_id,
                 production_waste_expense_account_id=production_waste_expense_account_id,
+                recoverable_waste_inventory_account_id=recoverable_waste_inventory_account_id,
                 purchase_price_variance_account_id=purchase_price_variance_account_id,
                 tax_receivable_account_id=tax_receivable_account_id,
                 cash_account_id=cash_account_id, bank_account_id=bank_account_id,
@@ -167,6 +174,7 @@ def configure_supplier_accounting_rule(
             rule.raw_material_inventory_account_id = raw_material_inventory_account_id
             rule.finished_goods_inventory_account_id = finished_goods_inventory_account_id
             rule.production_waste_expense_account_id = production_waste_expense_account_id
+            rule.recoverable_waste_inventory_account_id = recoverable_waste_inventory_account_id
             rule.purchase_price_variance_account_id = purchase_price_variance_account_id
             rule.tax_receivable_account_id = tax_receivable_account_id
             rule.cash_account_id = cash_account_id

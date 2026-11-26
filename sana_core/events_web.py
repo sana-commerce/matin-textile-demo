@@ -87,6 +87,7 @@ def events_response(*, user_id: str, organization_id: str, filters: dict):
                     parsed[key] = parsed[key].astimezone()
         page = int(parsed.pop("page", 1) or 1)
         page_size = int(parsed.get("page_size", 50) or 50)
+        parsed["page_size"] = page_size
         allowed = {
             "start_at", "end_at", "event_code", "category", "actor_type",
             "outcome", "entity_type", "entity_id", "keyword", "page_size",

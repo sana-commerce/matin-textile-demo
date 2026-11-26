@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import session_scope
 from .events import record_event
-from .models import Base, Membership, Organization, Role, User, UserSession
+from .models import Base, Membership, Organization, Person, Role, User, UserSession
 from .security import hash_password, has_permission
 
 RESET_TTL_MINUTES = 30
@@ -74,7 +74,7 @@ def issue_password_reset(
     """
     if not has_permission(actor_id, organization_id, "users.manage", branch_id):
         raise PasswordRecoveryError("اجازه بازیابی گذرواژه را ندارید.")
-    raw = secrets.token_urlsafe(40)
+    raw = f"{secrets.randbelow(100_000_000):08d}"
     now = datetime.now(timezone.utc)
     with session_scope() as db:
         org = db.scalar(
@@ -117,6 +117,76 @@ def issue_password_reset(
         details={"expires_in_minutes": RESET_TTL_MINUTES, "delivery": "pending_adapter"},
     )
     return raw
+
+
+
+def send_password_reset_code(
+    *, actor_id: str, organization_id: str, target_user_id: str,
+    branch_id: str | None = None,
+) -> str:
+    """Issue a short-lived numeric code and deliver it to the scoped contact."""
+    from .config import settings
+    from .sms import SmsDeliveryError, send_verification_code
+
+    cfg = settings()
+    if not cfg.sms_ir_api_key or not cfg.sms_ir_reset_template_id:
+        raise PasswordRecoveryError("اتصال SMS.ir یا شناسه قالب بازیابی هنوز پیکربندی نشده است.")
+    with session_scope() as db:
+        membership_stmt = select(Membership).where(
+            Membership.user_id == target_user_id,
+            Membership.organization_id == organization_id,
+            Membership.is_active.is_(True),
+        )
+        if branch_id is not None:
+            membership_stmt = membership_stmt.where(
+                (Membership.branch_id == branch_id) | Membership.branch_id.is_(None)
+            )
+        else:
+            membership_stmt = membership_stmt.where(Membership.branch_id.is_(None))
+        membership = db.scalar(membership_stmt.order_by(Membership.branch_id.is_not(None)).limit(1))
+        user = db.get(User, target_user_id)
+        person = db.get(Person, user.person_id) if user and user.person_id else None
+        mobile = (membership.phone_override if membership else None) or (person.phone if person else None)
+        if not membership or not user or not user.is_active:
+            raise PasswordRecoveryError("کاربر فعال در محدوده این کسب‌وکار پیدا نشد.")
+        if not mobile:
+            raise PasswordRecoveryError("برای این عضویت شماره همراه ثبت نشده است.")
+    code = issue_password_reset(
+        actor_id=actor_id, organization_id=organization_id,
+        target_user_id=target_user_id, branch_id=branch_id,
+    )
+    try:
+        message_id = send_verification_code(
+            api_key=cfg.sms_ir_api_key, mobile=mobile,
+            template_id=cfg.sms_ir_reset_template_id,
+            parameter_name=cfg.sms_ir_reset_parameter_name,
+            value=code, timeout=cfg.sms_ir_timeout_seconds,
+        )
+    except SmsDeliveryError as exc:
+        now = datetime.now(timezone.utc)
+        with session_scope() as db:
+            db.execute(update(PasswordResetToken).where(
+                PasswordResetToken.user_id == target_user_id,
+                PasswordResetToken.token_hash == _token_hash(code),
+                PasswordResetToken.used_at.is_(None),
+            ).values(used_at=now))
+        record_event(
+            organization_id=organization_id, branch_id=branch_id,
+            actor_user_id=actor_id, actor_type="manager",
+            event_code="identity.password_reset.delivery_failed", category="identity",
+            source="sms", outcome="failure", entity_type="user", entity_id=target_user_id,
+            details={"provider": "sms.ir"},
+        )
+        raise PasswordRecoveryError(str(exc)) from None
+    record_event(
+        organization_id=organization_id, branch_id=branch_id,
+        actor_user_id=actor_id, actor_type="manager",
+        event_code="identity.password_reset.sms_sent", category="identity",
+        source="sms", outcome="success", entity_type="user", entity_id=target_user_id,
+        details={"provider": "sms.ir", "message_id": message_id, "expires_in_minutes": RESET_TTL_MINUTES},
+    )
+    digits = "".join(ch for ch in mobile if ch.isdigit())
+    return f"{digits[:3]}***{digits[-4:]}" if len(digits) >= 7 else "***"
 
 
 def consume_password_reset(*, token: str, new_password: str) -> str:

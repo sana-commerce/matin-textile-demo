@@ -1,0 +1,31 @@
+"""Register organization-scoped user administration permissions."""
+from alembic import op
+import sqlalchemy as sa
+
+revision = "0042_user_admin_permissions"
+down_revision = "0041_login_throttling"
+branch_labels = None
+depends_on = None
+
+
+def upgrade():
+    permissions = sa.table(
+        "permissions",
+        sa.column("id", sa.String(36)),
+        sa.column("code", sa.String(120)),
+        sa.column("title", sa.String(180)),
+    )
+    op.bulk_insert(permissions, [
+        {"id": "sana-perm-users-view", "code": "users.view", "title": "View organization users"},
+        {"id": "sana-perm-users-manage", "code": "users.manage", "title": "Manage organization users"},
+    ])
+
+
+def downgrade():
+    op.execute(sa.text(
+        "DELETE FROM role_permissions WHERE permission_id IN "
+        "(SELECT id FROM permissions WHERE code IN ('users.view', 'users.manage'))"
+    ))
+    op.execute(sa.text(
+        "DELETE FROM permissions WHERE code IN ('users.view', 'users.manage')"
+    ))

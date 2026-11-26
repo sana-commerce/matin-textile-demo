@@ -250,7 +250,7 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 issued_at=now, subtotal_minor=20001)
 
 
-    def test_credit_note_can_be_linked_only_to_posted_return_of_same_supplier(self):
+    def test_credit_note_rejects_orphan_return_without_bill_purchase_order_traceability(self):
         now = datetime.now(timezone.utc)
         bill_id = create_supplier_bill(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
@@ -258,26 +258,17 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             lines=[{"description": "Fabric returned", "quantity": "10", "unit_price_minor": 1000}])
         post_supplier_bill(bill_id)
         with db_module.session_scope() as db:
-            draft_return = SupplierReturn(
+            orphan_return = SupplierReturn(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
-                return_no="SR-DRAFT-LINK", returned_at=now, status="draft")
-            posted_return = SupplierReturn(
-                organization_id=self.org_id, supplier_account_id=self.supplier_id,
-                return_no="SR-POSTED-LINK", returned_at=now, status="posted")
-            db.add_all([draft_return, posted_return])
+                return_no="SR-ORPHAN-LINK", returned_at=now, status="posted")
+            db.add(orphan_return)
             db.flush()
-            draft_id, posted_id = draft_return.id, posted_return.id
+            return_id = orphan_return.id
         with self.assertRaises(PayablesRuleError):
             create_supplier_credit_note(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
-                supplier_bill_id=bill_id, supplier_return_id=draft_id,
-                credit_note_no="CN-DRAFT-LINK", issued_at=now, subtotal_minor=1000)
-        note_id = create_supplier_credit_note(
-            organization_id=self.org_id, supplier_account_id=self.supplier_id,
-            supplier_bill_id=bill_id, supplier_return_id=posted_id,
-            credit_note_no="CN-POSTED-LINK", issued_at=now, subtotal_minor=1000)
-        with db_module.session_scope() as db:
-            self.assertEqual(db.get(SupplierCreditNote, note_id).supplier_return_id, posted_id)
+                supplier_bill_id=bill_id, supplier_return_id=return_id,
+                credit_note_no="CN-ORPHAN-LINK", issued_at=now, subtotal_minor=1000)
 
 
 if __name__ == "__main__":

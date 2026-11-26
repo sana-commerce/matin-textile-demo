@@ -685,6 +685,10 @@ def configure_sales_invoice_accounting(
         )))
         if {account.id for account in accounts} != ids:
             raise SalesRuleError("Every invoice ledger account must be active and belong to this organization.")
+        if recovered_scrap_cogs_expense_account_id:
+            cogs_account = next(account for account in accounts if account.id == recovered_scrap_cogs_expense_account_id)
+            if cogs_account.account_type != "expense":
+                raise SalesRuleError("Recovered-scrap cost of sales must map to an expense account.")
         if len({account.currency for account in accounts}) != 1:
             raise SalesRuleError("All invoice ledger accounts must use the same currency.")
         rule = db.scalar(select(SalesInvoiceAccountingRule).where(

@@ -387,6 +387,7 @@ def complete_production_operation(
     waste_quantity="0",
     output_location_id: str | None = None,
     output_lot_code: str | None = None,
+    input_lot_id: str | None = None,
     actor_user_id: str | None = None,
     notes: str | None = None,
 ) -> str | None:
@@ -423,6 +424,65 @@ def complete_production_operation(
         ).limit(1))
         is_final = later is None
 
+        consumed_lot_ids = []
+        if operation.is_outsourced:
+            dispatches = list(db.scalars(select(ProductionSubcontractorDispatch).where(
+                ProductionSubcontractorDispatch.operation_id == operation.id
+            ).with_for_update()))
+            returned_rows = []
+            for dispatch in dispatches:
+                returned_rows.extend(list(db.scalars(select(ProductionSubcontractorReturn).where(
+                    ProductionSubcontractorReturn.dispatch_id == dispatch.id,
+                    ProductionSubcontractorReturn.returned_lot_id.is_not(None),
+                ))))
+            returned_total = sum((Decimal(str(row.returned_quantity)) for row in returned_rows), Decimal("0"))
+            if returned_total < incoming:
+                raise ProductionRuleError("Returned subcontractor output is insufficient for the recorded operation input.")
+            remaining_to_consume = incoming
+            for return_row in returned_rows:
+                if remaining_to_consume <= 0:
+                    break
+                returned_lot = db.scalar(select(InventoryLot).where(
+                    InventoryLot.id == return_row.returned_lot_id
+                ).with_for_update())
+                if returned_lot is None or returned_lot.quality_status != "work_in_progress":
+                    raise ProductionRuleError("Subcontractor return lot is not available as production work-in-progress.")
+                take = min(remaining_to_consume, Decimal(str(returned_lot.quantity_on_hand)))
+                if take <= 0:
+                    continue
+                returned_lot.quantity_on_hand = Decimal(str(returned_lot.quantity_on_hand)) - take
+                consumed_lot_ids.append((returned_lot.id, take, returned_lot.location_id))
+                remaining_to_consume -= take
+            if remaining_to_consume > 0:
+                raise ProductionRuleError("Returned work-in-progress lots do not contain the recorded input quantity.")
+        elif operation.sequence_no > 1:
+            if not input_lot_id:
+                raise ProductionRuleError("A later internal operation must identify its exact previous-stage input lot.")
+            prior_receipt = db.scalar(select(ProductionOutputReceipt).where(
+                ProductionOutputReceipt.operation_id == previous.id,
+                ProductionOutputReceipt.inventory_lot_id == input_lot_id,
+            ))
+            input_lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == input_lot_id,
+                InventoryLot.organization_id == order.organization_id,
+            ).with_for_update())
+            if prior_receipt is None or input_lot is None or input_lot.quality_status != "work_in_progress":
+                raise ProductionRuleError("Input lot must be an open work-in-progress lot produced by the immediately preceding operation.")
+            available_lot = Decimal(str(input_lot.quantity_on_hand)) - Decimal(str(input_lot.quantity_reserved))
+            if incoming > available_lot:
+                raise ProductionRuleError("Operation input exceeds the selected work-in-progress lot balance.")
+            input_lot.quantity_on_hand = Decimal(str(input_lot.quantity_on_hand)) - incoming
+            consumed_lot_ids.append((input_lot.id, incoming, input_lot.location_id))
+
+        for consumed_id, consumed_qty, consumed_location in consumed_lot_ids:
+            db.add(InventoryMovement(
+                organization_id=order.organization_id, lot_id=consumed_id,
+                movement_type="production_wip_issue", quantity_delta=-consumed_qty,
+                from_location_id=consumed_location, source_type="production_operation",
+                source_id=operation.id, occurred_at=now, actor_user_id=actor_user_id,
+                memo=f"Input consumed by {operation.operation_code}",
+            ))
+
         operation.actual_input_quantity = incoming
         operation.output_quantity = output
         operation.waste_quantity = waste
@@ -432,16 +492,20 @@ def complete_production_operation(
             operation.notes = notes
 
         receipt_id = None
-        if is_final:
+        if is_final and (not output_location_id or not output_lot_code or not output_lot_code.strip()):
+            raise ProductionRuleError("Final operation requires an output warehouse location and lot code.")
+        if output_location_id or output_lot_code:
             if not output_location_id or not output_lot_code or not output_lot_code.strip():
-                raise ProductionRuleError("Final operation requires an output warehouse location and lot code.")
+                raise ProductionRuleError("Both output location and lot code are required when recording a stage output.")
             location = db.scalar(select(StockLocation).where(
                 StockLocation.id == output_location_id,
                 StockLocation.organization_id == order.organization_id,
                 StockLocation.is_active.is_(True),
+                StockLocation.location_type != "subcontractor",
             ).with_for_update())
             if location is None:
-                raise ProductionRuleError("Output location must be active and belong to this organization.")
+                raise ProductionRuleError("Output location must be an active internal location belonging to this organization.")
+            output_quality = "pending_inspection" if is_final else "work_in_progress"
             lot = InventoryLot(
                 organization_id=order.organization_id,
                 stock_item_id=order.output_stock_item_id,
@@ -450,20 +514,20 @@ def complete_production_operation(
                 quantity_received=output,
                 quantity_on_hand=output,
                 quantity_reserved=Decimal("0"),
-                quality_status="pending_inspection",
+                quality_status=output_quality,
                 received_at=now,
-                memo=f"Production output for {order.order_no}",
+                memo=f"{'Final production output' if is_final else 'Production WIP'} for {order.order_no}, operation {operation.operation_code}",
             )
             db.add(lot)
             db.flush()
             db.add(InventoryMovement(
                 organization_id=order.organization_id,
                 lot_id=lot.id,
-                movement_type="production_receipt",
+                movement_type="production_receipt" if is_final else "production_wip_receipt",
                 quantity_delta=output,
                 to_location_id=output_location_id,
-                source_type="production_order",
-                source_id=order.id,
+                source_type="production_operation",
+                source_id=operation.id,
                 occurred_at=now,
                 actor_user_id=actor_user_id,
                 memo=notes,
@@ -474,11 +538,12 @@ def complete_production_operation(
                 inventory_lot_id=lot.id,
                 quantity=output,
                 received_at=now,
-                quality_status="pending_inspection",
+                quality_status=output_quality,
             )
             db.add(receipt)
             db.flush()
             receipt_id = receipt.id
+        if is_final:
             order.completed_quantity = output
             order.status = "completed"
         db.add(AuditEvent(
@@ -636,7 +701,7 @@ def receive_outsourced_material(
                 organization_id=dispatch.organization_id, stock_item_id=custody.stock_item_id,
                 location_id=location.id, lot_code=return_lot_code.strip(),
                 color_code=custody.color_code, quantity_received=returned, quantity_on_hand=returned,
-                quantity_reserved=Decimal("0"), quality_status="pending_inspection",
+                quantity_reserved=Decimal("0"), quality_status="work_in_progress",
                 received_at=now, memo=f"Returned from subcontractor dispatch {dispatch.dispatch_no}",
             )
             db.add(lot)

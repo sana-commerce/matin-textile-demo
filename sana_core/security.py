@@ -2,7 +2,7 @@
 from __future__ import annotations
 import hashlib, hmac, secrets
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from .config import settings
 from .db import session_scope
 from .models import User, UserSession, Membership, Role, RolePermission, Permission
@@ -164,3 +164,69 @@ def set_session_context(
         session.active_organization_id = organization_id
         session.active_branch_id = branch_id
         return True
+
+# Brute-force protection is deliberately independent of user existence. This avoids
+# disclosing whether a username is registered and limits both account/IP pairs and
+# noisy source addresses.
+LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
+LOGIN_FAILURE_IDENTITY_LIMIT = 8
+LOGIN_FAILURE_IP_LIMIT = 40
+
+
+def _login_identity_hash(username: str) -> str:
+    normalized = (username or "").strip().casefold()
+    return _digest(normalized)
+
+
+def login_is_throttled(username: str, ip_address: str | None) -> bool:
+    from sqlalchemy import func
+    from .models import LoginAttempt
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(seconds=LOGIN_FAILURE_WINDOW_SECONDS)
+    identity_hash = _login_identity_hash(username)
+    ip = (ip_address or "unknown")[:64]
+    with session_scope() as db:
+        identity_count = db.scalar(select(func.count()).select_from(LoginAttempt).where(
+            LoginAttempt.identity_hash == identity_hash,
+            LoginAttempt.ip_address == ip,
+            LoginAttempt.attempted_at >= since,
+        )) or 0
+        ip_count = db.scalar(select(func.count()).select_from(LoginAttempt).where(
+            LoginAttempt.ip_address == ip,
+            LoginAttempt.attempted_at >= since,
+        )) or 0
+    return identity_count >= LOGIN_FAILURE_IDENTITY_LIMIT or ip_count >= LOGIN_FAILURE_IP_LIMIT
+
+
+def record_failed_login(username: str, ip_address: str | None, user_agent: str | None = None) -> None:
+    from .models import LoginAttempt
+    now = datetime.now(timezone.utc)
+    ip = (ip_address or "unknown")[:64]
+    with session_scope() as db:
+        db.add(LoginAttempt(
+            identity_hash=_login_identity_hash(username),
+            ip_address=ip,
+            attempted_at=now,
+        ))
+        # Attempt counters are operational data, not the audit history. Keep this
+        # table compact; the immutable event stream retains the security record.
+        db.execute(
+            delete(LoginAttempt).where(
+                LoginAttempt.attempted_at < now - timedelta(days=1)
+            )
+        )
+    record_event(
+        event_code="auth.login.failure", category="security", severity="warning",
+        outcome="failure", source="web", ip_address=ip, user_agent=user_agent,
+        details={"reason": "invalid_credentials"},
+    )
+
+
+def clear_login_failures(username: str, ip_address: str | None) -> None:
+    from .models import LoginAttempt
+    with session_scope() as db:
+        db.execute(delete(LoginAttempt).where(
+            LoginAttempt.identity_hash == _login_identity_hash(username),
+            LoginAttempt.ip_address == (ip_address or "unknown")[:64],
+        ))
+

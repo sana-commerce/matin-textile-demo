@@ -31,3 +31,19 @@
 - Full role/permission enforcement at API boundary.
 
 This increment is a tested foundation, not a commercial-ready AP module.
+
+## Supplier credit notes — increment 0020
+
+- Draft supplier credit notes reference one posted/partially settled supplier bill and record the credit subtotal plus any recoverable-tax reversal.
+- Posting creates a balanced journal: debit accounts payable; credit purchase expense and, when present, recoverable purchase tax.
+- Credit notes reduce supplier AP aging and the amount available for future cash, bank or outgoing-check settlement.
+- The combined posted payments, pending outgoing-check reservations and posted credit notes may never exceed the original bill total. A credit note is revalidated at posting time so it cannot consume a balance already reserved by a pending check.
+- Posting is idempotent; a posted note returns its existing journal entry rather than posting twice.
+- Automated tests cover partial settlement plus credit, balanced journal posting, AP aging, over-credit prevention and pending-check reservation protection.
+
+Service entry points:
+- `create_supplier_credit_note(...)`
+- `post_supplier_credit_note(...)`
+
+This increment handles financial supplier credits. Physical return-to-supplier movements, lot/roll traceability, replacement deliveries and supplier claim evidence remain a separate inventory/purchasing workflow.
+

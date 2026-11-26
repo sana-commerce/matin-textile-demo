@@ -14,7 +14,7 @@ from sana_core.payables import (
     schedule_supplier_check_payment, create_supplier_credit_note, post_supplier_credit_note,
 )
 from sana_core.treasury import create_issued_check, transition_issued_check
-from sana_core.production import get_production_subcontracting_cost_summary
+from sana_core.production import get_production_subcontracting_cost_summary, get_production_order_subcontracting_cost_summary
 
 
 class SupplierPayablesIntegrationTests(unittest.TestCase):
@@ -172,6 +172,16 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         self.assertEqual(matched["actual_bill_status"], "posted")
         self.assertEqual(matched["actual_bill_invoice_no"], "SUB-INV-001")
         self.assertEqual(matched["actual_vs_recorded_variance_minor"], 2000)
+        order_cost = get_production_order_subcontracting_cost_summary(
+            organization_id=self.org_id, production_order_id=matched["production_order_id"],
+        )[0]
+        self.assertEqual(order_cost["dispatch_count"], 1)
+        self.assertEqual(order_cost["recorded_service_charge_minor"], 50000)
+        self.assertEqual(order_cost["actual_invoiced_minor"], 52000)
+        self.assertEqual(order_cost["posted_invoice_minor"], 52000)
+        self.assertEqual(order_cost["draft_invoice_minor"], 0)
+        self.assertEqual(order_cost["estimate_to_invoice_variance_minor"], 2000)
+        self.assertEqual(order_cost["unbilled_dispatch_count"], 0)
         with self.assertRaises(PayablesRuleError):
             create_supplier_bill(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,

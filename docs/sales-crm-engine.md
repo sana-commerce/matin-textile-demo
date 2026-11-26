@@ -41,6 +41,7 @@ Credit enforcement is opt-in per customer account to preserve existing cash-sale
 
 - If projected exposure is within the limit, confirmation proceeds normally.
 - If the limit would be exceeded, or the order currency differs from the account's credit currency, the order moves to `pending_credit_approval` and no stock is reserved.
+- Credit terms can be configured through `configure_customer_credit_terms(...)`; the current exposure and remaining credit are available through `get_customer_credit_summary(...)`.
 - A manager can approve or reject the request only with a recorded reason; the actor, time and decision are audited.
 - An approved exception can then be confirmed and reserve stock; a rejected order cannot be confirmed.
 

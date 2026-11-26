@@ -203,6 +203,17 @@ class TreasuryCheckAllocation(Base):
     memo: Mapped[str | None] = mapped_column(Text)
 
 
+class TreasuryCheckAllocationReversal(Base):
+    """Append-only record of an allocation released after a bounced or returned check."""
+    __tablename__ = "treasury_check_allocation_reversals"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    allocation_id: Mapped[str] = mapped_column(ForeignKey("treasury_check_allocations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    reversed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    reversed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+
+
 class StockItem(Base, TimestampMixin):
     """Sellable or consumable stock-keeping unit within one organization."""
     __tablename__ = "stock_items"

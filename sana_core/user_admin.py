@@ -15,6 +15,9 @@ class UserAdminError(ValueError):
     pass
 
 
+_UNSET = object()
+
+
 def _actor_permissions(db, actor_id: str, organization_id: str, branch_id: str | None) -> set[str]:
     stmt = select(Permission.code).join(
         RolePermission, RolePermission.permission_id == Permission.id
@@ -38,7 +41,7 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
             Membership, Membership.user_id == User.id
         ).join(Role, Role.id == Membership.role_id).outerjoin(
             Branch, Branch.id == Membership.branch_id
-        ).where(
+        ).outerjoin(Person, Person.id == User.person_id).where(
             Membership.organization_id == organization_id,
         )
         if branch_id:
@@ -49,7 +52,10 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
             "active": user.is_active, "membership_active": membership.is_active, "role": role.title,
             "branch": branch.name if branch else "همه شعب",
             "scope_branch_id": membership.branch_id,
-        } for user, membership, role, branch in rows]
+            "display_name": membership.display_name_override or (person.display_name if person else user.username),
+            "phone": membership.phone_override or (person.phone if person else None),
+            "email": membership.email_override or (person.email if person else None),
+        } for user, membership, role, branch, person in rows]
 
 
 def role_permissions_are_assignable(role_codes: set[str], actor_codes: set[str]) -> bool:
@@ -188,7 +194,10 @@ def _assert_not_last_owner(db, organization_id: str, membership: Membership) -> 
 def update_membership(
     *, actor_id: str, organization_id: str, branch_id: str | None,
     membership_id: str, role_id: str | None = None,
-    target_branch_id: str | None = None, is_active: bool | None = None,
+    target_branch_id: str | None | object = _UNSET, is_active: bool | None = None,
+    display_name: str | None | object = _UNSET,
+    phone: str | None | object = _UNSET,
+    email: str | None | object = _UNSET,
 ) -> None:
     """Edit, deactivate or reactivate one membership without deleting history."""
     if not has_permission(actor_id, organization_id, "users.manage", branch_id):
@@ -203,9 +212,9 @@ def update_membership(
         if branch_id is not None:
             if membership.branch_id != branch_id:
                 raise UserAdminError("مدیر شعبه فقط می‌تواند عضویت‌های همان شعبه را تغییر دهد.")
-            if target_branch_id is not None and target_branch_id != branch_id:
+            if target_branch_id is not _UNSET and target_branch_id != branch_id:
                 raise UserAdminError("انتقال عضویت به شعبه دیگر مجاز نیست.")
-        elif target_branch_id is not None:
+        elif target_branch_id is not _UNSET and target_branch_id is not None:
             valid_branch = db.scalar(select(Branch.id).where(
                 Branch.id == target_branch_id,
                 Branch.organization_id == organization_id,
@@ -232,12 +241,37 @@ def update_membership(
         )
         if changing_owner:
             _assert_not_last_owner(db, organization_id, membership)
+        final_branch = membership.branch_id if target_branch_id is _UNSET else target_branch_id
+        duplicate = db.scalar(select(Membership.id).where(
+            Membership.user_id == membership.user_id,
+            Membership.organization_id == organization_id,
+            Membership.branch_id == final_branch,
+            Membership.role_id == new_role.id,
+            Membership.id != membership.id,
+        ).limit(1))
+        if duplicate:
+            raise UserAdminError("عضویت دیگری با همین نقش و محدوده وجود دارد؛ ابتدا همان عضویت را ویرایش کنید.")
         if is_active is not None:
             membership.is_active = is_active
         if role_id:
             membership.role_id = new_role.id
-        if branch_id is None and target_branch_id is not None:
+        if target_branch_id is not _UNSET:
             membership.branch_id = target_branch_id
+        if display_name is not _UNSET:
+            value = (display_name or "").strip()
+            if value and len(value) > 240:
+                raise UserAdminError("نام نمایشی حداکثر باید ۲۴۰ نویسه باشد.")
+            membership.display_name_override = value or None
+        if phone is not _UNSET:
+            value = (phone or "").strip()
+            if value and len(value) > 40:
+                raise UserAdminError("شماره تماس معتبر نیست.")
+            membership.phone_override = value or None
+        if email is not _UNSET:
+            value = (email or "").strip()
+            if value and (len(value) > 254 or "@" not in value):
+                raise UserAdminError("نشانی ایمیل معتبر نیست.")
+            membership.email_override = value or None
         if is_active is False:
             from datetime import datetime, timezone
             db.execute(update(UserSession).where(

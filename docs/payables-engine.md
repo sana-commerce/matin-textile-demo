@@ -55,3 +55,8 @@ This increment handles financial supplier credits. Physical return-to-supplier m
 ## Subcontractor service invoices
 
 A supplier-bill line may now reference one exact production subcontractor dispatch. The dispatch and supplier account must belong to the same organization, the supplier's person must be the named subcontractor, and currencies must match. A dispatch can be linked to only one supplier-bill line. The actual invoice amount is entered on the bill line and may differ from the dispatch's recorded service-charge estimate. The bill remains draft until explicitly posted; posting uses the organization's configured supplier accounting mappings and creates the normal payable journal entry. This does not yet capitalize the charge into inventory/WIP valuation.
+
+
+## Optional production WIP capitalization
+
+Organizations may configure an optional production WIP asset ledger account in the supplier accounting rule. When enabled, posting a supplier bill moves the value of lines linked to production subcontractor dispatches to this WIP asset account; all other supplier-bill lines continue to debit the configured purchase-expense account. Accounts payable remains credited for the full invoice total, and tax is handled by the existing tax-receivable mapping. The WIP account must be a separate active asset account in the organization's bill currency. If no WIP account is configured, existing expense posting behavior is unchanged.

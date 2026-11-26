@@ -16,6 +16,7 @@ os.environ.setdefault('MATIN_PORTAL_PORT', '5102')
 import app
 import portal
 import landing
+from sana_storage import database_health
 
 PUBLIC_PORT = int(os.environ.get('PORT', os.environ.get('MATIN_GATEWAY_PORT', '8000')))
 GATE_SESSIONS: dict[str, dict] = {}
@@ -187,7 +188,18 @@ class Gateway(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == '/': self.landing(); return
-        if path == '/healthz': self.send_bytes(b'ok', 200, 'text/plain; charset=utf-8'); return
+        if path == '/healthz':
+            try:
+                conn = app.connect()
+                health = database_health(conn)
+                conn.close()
+                if not health["ok"]:
+                    raise RuntimeError("database integrity check failed")
+                self.send_bytes(b'ok', 200, 'text/plain; charset=utf-8')
+            except Exception as exc:
+                print('[healthz] database check failed:', repr(exc))
+                self.send_bytes(b'database unavailable', 503, 'text/plain; charset=utf-8')
+            return
         if path == '/knowledge': self.send_bytes(landing.render_knowledge().encode('utf-8'), 200); return
         if path == '/manage/login': self.send_response(303); self.send_header('Location','/'); self.end_headers(); return
         if path == '/manage' or path.startswith('/manage/'): self.proxy('/manage',5101); return

@@ -28,6 +28,12 @@
 - Quantities use Decimal values, never binary floating-point values.
 - Database constraints also reject negative balances and zero-quantity movements.
 
+## Service entry points
+
+- `create_inventory_transfer(...)`, `dispatch_inventory_transfer(...)`, `receive_inventory_transfer(...)`, `cancel_inventory_transfer(...)`
+- `create_inventory_count(...)`, `record_inventory_count(...)`, `submit_inventory_count(...)`, `post_inventory_count(...)`, `cancel_inventory_count(...)`
+- `get_inventory_balance_report(...)` returns lot-level on-hand, reserved and sellable balances, location totals and quantities still in transit.
+
 ## Not yet delivered
 
 - Cycle counting and controlled stock adjustments.

@@ -1,0 +1,155 @@
+"""Organization-scoped user and membership administration."""
+from __future__ import annotations
+
+from sqlalchemy import select
+
+from .db import session_scope
+from .events import record_event
+from .models import (
+    Branch, Membership, Organization, Person, Permission, Role, RolePermission, User,
+)
+from .security import has_permission, hash_password
+
+
+class UserAdminError(ValueError):
+    pass
+
+
+def _actor_permissions(db, actor_id: str, organization_id: str, branch_id: str | None) -> set[str]:
+    stmt = select(Permission.code).join(
+        RolePermission, RolePermission.permission_id == Permission.id
+    ).join(Membership, Membership.role_id == RolePermission.role_id).where(
+        Membership.user_id == actor_id,
+        Membership.organization_id == organization_id,
+        Membership.is_active.is_(True),
+    )
+    if branch_id:
+        stmt = stmt.where((Membership.branch_id == branch_id) | Membership.branch_id.is_(None))
+    else:
+        stmt = stmt.where(Membership.branch_id.is_(None))
+    return set(db.scalars(stmt).all())
+
+
+def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = None) -> list[dict]:
+    if not has_permission(actor_id, organization_id, "users.view", branch_id):
+        raise UserAdminError("اجازه مشاهده کاربران را ندارید.")
+    with session_scope() as db:
+        stmt = select(User, Membership, Role, Branch).join(
+            Membership, Membership.user_id == User.id
+        ).join(Role, Role.id == Membership.role_id).outerjoin(
+            Branch, Branch.id == Membership.branch_id
+        ).where(
+            Membership.organization_id == organization_id,
+            Membership.is_active.is_(True),
+        )
+        if branch_id:
+            stmt = stmt.where((Membership.branch_id == branch_id) | Membership.branch_id.is_(None))
+        rows = db.execute(stmt.order_by(User.username, Role.title)).all()
+        return [{
+            "user_id": user.id, "username": user.username,
+            "active": user.is_active, "role": role.title,
+            "branch": branch.name if branch else "همه شعب",
+            "scope_branch_id": membership.branch_id,
+        } for user, membership, role, branch in rows]
+
+
+def assignable_roles(*, actor_id: str, organization_id: str, branch_id: str | None = None) -> list[dict]:
+    if not has_permission(actor_id, organization_id, "users.manage", branch_id):
+        return []
+    with session_scope() as db:
+        allowed = _actor_permissions(db, actor_id, organization_id, branch_id)
+        roles = db.scalars(select(Role).order_by(Role.title)).all()
+        result = []
+        for role in roles:
+            if role.code == "organization_owner":
+                continue
+            codes = set(db.scalars(
+                select(Permission.code).join(
+                    RolePermission, RolePermission.permission_id == Permission.id
+                ).where(RolePermission.role_id == role.id)
+            ).all())
+            if codes.issubset(allowed):
+                result.append({"id": role.id, "code": role.code, "title": role.title})
+        return result
+
+
+def create_or_assign_user(
+    *, actor_id: str, organization_id: str, branch_id: str | None,
+    username: str, display_name: str, password: str, role_id: str,
+    target_branch_id: str | None,
+) -> str:
+    username = (username or "").strip()
+    display_name = (display_name or "").strip()
+    if len(username) < 3 or len(username) > 100 or any(c.isspace() for c in username):
+        raise UserAdminError("نام کاربری باید ۳ تا ۱۰۰ نویسه و بدون فاصله باشد.")
+    if len(display_name) < 2 or len(display_name) > 180:
+        raise UserAdminError("نام نمایشی معتبر نیست.")
+    if not has_permission(actor_id, organization_id, "users.manage", branch_id):
+        raise UserAdminError("اجازه مدیریت کاربران را ندارید.")
+    if branch_id is None and target_branch_id is not None:
+        # Organization-wide managers may assign a branch-specific membership.
+        pass
+    elif branch_id is not None and target_branch_id != branch_id:
+        raise UserAdminError("مدیر شعبه فقط می‌تواند کاربر همان شعبه را مدیریت کند.")
+    if target_branch_id:
+        with session_scope() as db:
+            valid_branch = db.scalar(select(Branch.id).where(
+                Branch.id == target_branch_id,
+                Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
+            ))
+        if not valid_branch:
+            raise UserAdminError("شعبه انتخاب‌شده معتبر یا فعال نیست.")
+    with session_scope() as db:
+        allowed = _actor_permissions(db, actor_id, organization_id, branch_id)
+        role = db.get(Role, role_id)
+        if not role or role.code == "organization_owner":
+            raise UserAdminError("نقش انتخاب‌شده قابل واگذاری نیست.")
+        role_codes = set(db.scalars(
+            select(Permission.code).join(
+                RolePermission, RolePermission.permission_id == Permission.id
+            ).where(RolePermission.role_id == role.id)
+        ).all())
+        if not role_codes.issubset(allowed):
+            raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
+        user = db.scalar(select(User).where(User.username == username))
+        created = user is None
+        if created:
+            if len(password or "") < 12:
+                raise UserAdminError("برای حساب جدید گذرواژه‌ای با حداقل ۱۲ نویسه تعیین کنید.")
+            person = Person(person_type="employee", display_name=display_name)
+            user = User(
+                person_id=person.id, username=username,
+                password_hash=hash_password(password), is_active=True,
+                is_superuser=False,
+            )
+            db.add_all([person, user])
+            db.flush()
+        elif not user.is_active:
+            raise UserAdminError("این حساب کاربری غیرفعال است؛ ابتدا باید از مسیر امن فعال‌سازی شود.")
+        elif password:
+            raise UserAdminError("برای حساب موجود، گذرواژه از این فرم تغییر نمی‌کند.")
+        existing = db.scalar(select(Membership.id).where(
+            Membership.user_id == user.id,
+            Membership.organization_id == organization_id,
+            Membership.branch_id == target_branch_id,
+            Membership.role_id == role_id,
+            Membership.is_active.is_(True),
+        ))
+        if existing:
+            raise UserAdminError("این کاربر از قبل همین نقش و محدوده دسترسی را دارد.")
+        db.add(Membership(
+            user_id=user.id, organization_id=organization_id,
+            branch_id=target_branch_id, role_id=role_id, is_active=True,
+        ))
+        user_id = user.id
+    record_event(
+        organization_id=organization_id, branch_id=target_branch_id,
+        actor_user_id=actor_id, actor_type="manager",
+        event_code="identity.user.created" if created else "identity.membership.assigned",
+        category="identity", source="web", outcome="success",
+        entity_type="user", entity_id=user_id,
+        details={"username": username, "role_code": role.code,
+                 "scope": "branch" if target_branch_id else "organization"},
+    )
+    return user_id

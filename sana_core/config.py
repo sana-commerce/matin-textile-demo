@@ -11,6 +11,10 @@ class Settings:
     session_cookie_secure: bool
     password_iterations: int
     deployment_mode: str
+    sms_ir_api_key: str
+    sms_ir_reset_template_id: int | None
+    sms_ir_reset_parameter_name: str
+    sms_ir_timeout_seconds: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -28,6 +32,10 @@ class Settings:
             session_cookie_secure=os.environ.get("SANA_COOKIE_SECURE", "true").lower() in {"1", "true", "yes"},
             password_iterations=max(300_000, int(os.environ.get("SANA_PASSWORD_ITERATIONS", "600000"))),
             deployment_mode=os.environ.get("SANA_DEPLOYMENT_MODE", "cloud").lower(),
+            sms_ir_api_key=os.environ.get("SANA_SMSIR_API_KEY", "").strip(),
+            sms_ir_reset_template_id=(int(os.environ["SANA_SMSIR_RESET_TEMPLATE_ID"]) if os.environ.get("SANA_SMSIR_RESET_TEMPLATE_ID", "").strip().isdigit() else None),
+            sms_ir_reset_parameter_name=os.environ.get("SANA_SMSIR_RESET_PARAMETER_NAME", "CODE").strip() or "CODE",
+            sms_ir_timeout_seconds=max(3, min(30, int(os.environ.get("SANA_SMSIR_TIMEOUT", "10")))),
         )
 
 settings = Settings.from_env

@@ -896,6 +896,7 @@ class SupplierReturn(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     memo: Mapped[str | None] = mapped_column(Text)
+    landed_cost_reversal_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
     __table_args__ = (UniqueConstraint("organization_id", "return_no", name="uq_supplier_return_org_no"),)
 
 

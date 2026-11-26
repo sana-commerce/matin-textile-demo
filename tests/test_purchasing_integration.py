@@ -172,5 +172,73 @@ class PurchasingIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_quality_inspection_requires_complete_decisions_and_is_atomic(self):
+        supplier_id = create_supplier_account(
+            organization_id=self.organization_id, person_id=self.person_id,
+            account_code="SUP-QA-ATOMIC",
+        )
+        with db_module.session_scope() as db:
+            extra = StockItem(
+                organization_id=self.organization_id, sku="QA-ATOMIC-2",
+                title="Second fabric", base_unit="meter",
+            )
+            db.add(extra)
+            db.flush()
+            stock_ids = [self.item_id, extra.id]
+        order_id = create_purchase_order(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            order_no="PO-QA-ATOMIC",
+            lines=[{"stock_item_id": sid, "quantity": "5", "unit_price_minor": 100} for sid in stock_ids],
+        )
+        with db_module.session_scope() as db:
+            order_lines = list(db.scalars(select(PurchaseOrderLine).where(
+                PurchaseOrderLine.purchase_order_id == order_id
+            )))
+            line_by_stock = {line.stock_item_id: line.id for line in order_lines}
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-QA-ATOMIC",
+            lines=[
+                {"purchase_order_line_id": line_by_stock[sid], "quantity": "5",
+                 "lot_code": f"QA-ATOMIC-{index}"}
+                for index, sid in enumerate(stock_ids, start=1)
+            ],
+        )
+        with db_module.session_scope() as db:
+            receipt_lines = list(db.scalars(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == receipt_id
+            )))
+            line_ids = [line.id for line in receipt_lines]
+            lot_ids = [line.inventory_lot_id for line in receipt_lines]
+
+        with self.assertRaises(PurchasingRuleError):
+            inspect_purchase_receipt(
+                receipt_id=receipt_id,
+                decisions=[{"receipt_line_id": line_ids[0], "outcome": "accepted"}],
+            )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(PurchaseReceipt, receipt_id).status, "inspection_pending")
+            self.assertTrue(all(
+                db.get(InventoryLot, lot_id).quality_status == "inspection_hold"
+                for lot_id in lot_ids
+            ))
+
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[
+                {"receipt_line_id": line_ids[0], "outcome": "accepted"},
+                {"receipt_line_id": line_ids[1], "outcome": "quarantined"},
+            ],
+        )
+        with self.assertRaises(PurchasingRuleError):
+            inspect_purchase_receipt(
+                receipt_id=receipt_id,
+                decisions=[
+                    {"receipt_line_id": line_ids[0], "outcome": "accepted"},
+                    {"receipt_line_id": line_ids[1], "outcome": "quarantined"},
+                ],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

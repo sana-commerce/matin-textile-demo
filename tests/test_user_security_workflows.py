@@ -235,6 +235,11 @@ def test_password_reset_code_is_sent_to_membership_contact_without_exposing_it(m
     assert masked.endswith("6789")
     assert len(sent["value"]) == 8 and sent["value"].isdigit()
     assert sent["mobile"] == "09123456789"
+    with pytest.raises(PasswordRecoveryError, match="یک دقیقه"):
+        user_security.send_password_reset_code(
+            actor_id=ids["owner"], organization_id=ids["org_a"],
+            target_user_id=ids["shared"],
+        )
     with pytest.raises(PasswordRecoveryError):
         consume_password_reset(token="wrong-code", new_password="new-password-12345")
     consume_password_reset(token=sent["value"], new_password="new-password-12345")

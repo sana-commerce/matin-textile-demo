@@ -91,3 +91,8 @@ The subcontracting cost report also resolves the linked supplier-bill line and d
 - The supplier payable is credited for the full bill total and tax treatment remains unchanged.
 - This creates the accounting-side WIP cost entry and preserves the dispatch-to-production-order reference through the bill line.
 - It is not yet a full per-roll valuation or finished-goods cost transfer: material costs, labor/overhead allocation, WIP-to-finished-goods release and production variance settlement remain future work.
+
+
+## Production-order subcontracting cost summary — increment 0010
+
+A grouped report now aggregates subcontractor dispatches by production order and currency. It separates recorded service-charge estimates, actual invoiced amounts, posted invoice amounts and draft invoice amounts, and shows estimate-to-invoice variance, unbilled dispatch count, process loss and quantity still held in subcontractor custody. Different currencies are never added together. This is a subcontracting-cost view, not yet a complete production-cost valuation: raw-material cost allocation, internal labor/overhead, WIP-to-finished-goods capitalization and per-lot cost roll-forward remain separate work.

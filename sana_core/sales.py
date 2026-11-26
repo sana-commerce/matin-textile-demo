@@ -1156,3 +1156,362 @@ def get_customer_receivables_report(
             "rows": rows,
             "totals_by_currency": totals,
         }
+
+
+def receive_sales_return(
+    *,
+    invoice_id: str,
+    location_id: str,
+    reason: str,
+    lines: list[dict],
+    created_by: str | None = None,
+) -> str:
+    """Receive returned goods into inspection hold; do not release stock or credit the invoice yet."""
+    explanation = reason.strip()
+    if not explanation or not lines:
+        raise SalesRuleError("A return reason and at least one returned line are required.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        invoice = db.scalar(select(SalesInvoice).where(
+            SalesInvoice.id == invoice_id
+        ).with_for_update())
+        if invoice is None or invoice.status not in {
+            "issued", "partially_paid", "partially_credited", "paid",
+        }:
+            raise SalesRuleError("Only an issued invoice can be returned.")
+        if not invoice.accounting_journal_entry_id:
+            raise SalesRuleError("The original invoice accounting must be posted before a return.")
+        invoice_journal = db.get(JournalEntry, invoice.accounting_journal_entry_id)
+        if invoice_journal is None or invoice_journal.status != "posted":
+            raise SalesRuleError("The original invoice journal must be posted before a return.")
+        location = db.scalar(select(StockLocation).where(
+            StockLocation.id == location_id,
+            StockLocation.organization_id == invoice.organization_id,
+            StockLocation.is_active.is_(True),
+        ))
+        if location is None:
+            raise SalesRuleError("Return inspection location must be active and belong to the invoice organization.")
+        unique_line_ids = [str(item.get("invoice_line_id", "")) for item in lines]
+        if len(set(unique_line_ids)) != len(unique_line_ids) or any(not value for value in unique_line_ids):
+            raise SalesRuleError("Each invoice line can appear only once in a return request.")
+        previous_returns = list(db.scalars(select(SalesReturn).where(
+            SalesReturn.invoice_id == invoice.id,
+            SalesReturn.status.in_({"inspection_pending", "accepted_restock", "accepted_quarantine"}),
+        )))
+        previous_subtotal = sum(int(row.subtotal_minor) for row in previous_returns)
+        previous_discount = sum(int(row.discount_minor) for row in previous_returns)
+        previous_tax = sum(int(row.tax_minor) for row in previous_returns)
+        return_lines = []
+        subtotal = 0
+        for index, item in enumerate(lines, start=1):
+            invoice_line_id = str(item["invoice_line_id"])
+            quantity = _qty(item["quantity"])
+            invoice_line = db.scalar(select(SalesInvoiceLine).where(
+                SalesInvoiceLine.id == invoice_line_id,
+                SalesInvoiceLine.invoice_id == invoice.id,
+            ).with_for_update())
+            if invoice_line is None:
+                raise SalesRuleError("Returned line does not belong to the selected invoice.")
+            prior_qty = sum(
+                (Decimal(row.quantity) for row in db.scalars(
+                    select(SalesReturnLine).join(
+                        SalesReturn, SalesReturn.id == SalesReturnLine.sales_return_id
+                    ).where(
+                        SalesReturnLine.invoice_line_id == invoice_line.id,
+                        SalesReturn.status.in_({"inspection_pending", "accepted_restock", "accepted_quarantine"}),
+                    )
+                )),
+                Decimal("0"),
+            )
+            remaining_qty = Decimal(invoice_line.quantity) - prior_qty
+            if quantity > remaining_qty:
+                raise SalesRuleError("Return quantity exceeds the invoiced quantity not previously returned.")
+            gross_credit = int(
+                (Decimal(int(invoice_line.line_total_minor)) * quantity / Decimal(invoice_line.quantity))
+                .quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            )
+            subtotal += gross_credit
+            return_lines.append((invoice_line, quantity, gross_credit, index))
+        if subtotal <= 0:
+            raise SalesRuleError("Returned goods must have a positive invoice value.")
+        cumulative_subtotal = previous_subtotal + subtotal
+        if int(invoice.subtotal_minor) > 0:
+            target_discount = int((
+                Decimal(int(invoice.discount_minor)) * Decimal(cumulative_subtotal) /
+                Decimal(int(invoice.subtotal_minor))
+            ).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        else:
+            target_discount = previous_discount
+        target_discount = min(int(invoice.discount_minor), max(previous_discount, target_discount))
+        discount = target_discount - previous_discount
+        cumulative_taxable = cumulative_subtotal - target_discount
+        target_tax = int((
+            Decimal(cumulative_taxable) * Decimal(int(invoice.tax_rate_bps)) / Decimal(10000)
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        target_tax = min(int(invoice.tax_minor), max(previous_tax, target_tax))
+        tax = target_tax - previous_tax
+        taxable = subtotal - discount
+        total = taxable + tax
+        if total <= 0:
+            raise SalesRuleError("Calculated return credit must be positive.")
+        organization = db.get(Organization, invoice.organization_id)
+        sequence = db.scalar(select(SalesDocumentSequence).where(
+            SalesDocumentSequence.organization_id == invoice.organization_id,
+            SalesDocumentSequence.document_type == "return",
+            SalesDocumentSequence.fiscal_year == now.year,
+            SalesDocumentSequence.branch_key == (invoice.branch_id or "GLOBAL"),
+        ).with_for_update())
+        if sequence is None:
+            sequence = SalesDocumentSequence(
+                organization_id=invoice.organization_id,
+                document_type="return",
+                fiscal_year=now.year,
+                branch_key=invoice.branch_id or "GLOBAL",
+                next_number=1,
+            )
+            db.add(sequence)
+            db.flush()
+        number = int(sequence.next_number)
+        sequence.next_number = number + 1
+        return_record = SalesReturn(
+            organization_id=invoice.organization_id,
+            branch_id=invoice.branch_id,
+            invoice_id=invoice.id,
+            location_id=location_id,
+            return_no=f"{organization.code.upper()}-RET-{now.year}-{number:06d}",
+            return_date=now,
+            reason=explanation,
+            status="inspection_pending",
+            subtotal_minor=subtotal,
+            discount_minor=discount,
+            taxable_minor=taxable,
+            tax_minor=tax,
+            total_minor=total,
+            created_by=created_by,
+        )
+        db.add(return_record)
+        db.flush()
+        for invoice_line, quantity, gross_credit, index in return_lines:
+            lot = InventoryLot(
+                organization_id=invoice.organization_id,
+                stock_item_id=invoice_line.stock_item_id,
+                location_id=location_id,
+                lot_code=f"RET-{return_record.id[:8]}-{index:03d}",
+                quantity_received=quantity,
+                quantity_on_hand=quantity,
+                quantity_reserved=Decimal("0"),
+                quality_status="inspection_hold",
+                received_at=now,
+                memo=f"Customer return {return_record.return_no}; awaiting inspection",
+            )
+            db.add(lot)
+            db.flush()
+            db.add(SalesReturnLine(
+                sales_return_id=return_record.id,
+                invoice_line_id=invoice_line.id,
+                stock_item_id=invoice_line.stock_item_id,
+                inventory_lot_id=lot.id,
+                quantity=quantity,
+                gross_credit_minor=gross_credit,
+            ))
+            db.add(InventoryMovement(
+                organization_id=invoice.organization_id,
+                lot_id=lot.id,
+                movement_type="sales_return_receipt",
+                quantity_delta=quantity,
+                to_location_id=location_id,
+                source_type="sales_return",
+                source_id=return_record.id,
+                occurred_at=now,
+                actor_user_id=created_by,
+                memo=explanation,
+            ))
+        db.add(AuditEvent(
+            organization_id=invoice.organization_id,
+            actor_user_id=created_by,
+            event_code="sales.return.received_for_inspection",
+            entity_type="sales_return",
+            entity_id=return_record.id,
+            details={
+                "return_no": return_record.return_no,
+                "invoice_id": invoice.id,
+                "subtotal_minor": subtotal,
+                "discount_minor": discount,
+                "tax_minor": tax,
+                "credit_minor": total,
+                "line_count": len(return_lines),
+            },
+        ))
+        return return_record.id
+
+
+def complete_sales_return_inspection(
+    *,
+    return_id: str,
+    decision: str,
+    reason: str,
+    inspected_by: str | None = None,
+) -> str | None:
+    """Accept a return as restock/quarantine and issue a credit note, or reject it."""
+    from .finance import validate_journal_lines
+
+    outcome = decision.strip().lower()
+    explanation = reason.strip()
+    if outcome not in {"restock", "quarantine", "reject"} or not explanation:
+        raise SalesRuleError("Inspection decision and reason are required.")
+    with session_scope() as db:
+        returned = db.scalar(select(SalesReturn).where(
+            SalesReturn.id == return_id
+        ).with_for_update())
+        if returned is None or returned.status != "inspection_pending":
+            raise SalesRuleError("Only a return awaiting inspection can be decided.")
+        invoice = db.scalar(select(SalesInvoice).where(
+            SalesInvoice.id == returned.invoice_id
+        ).with_for_update())
+        if invoice is None:
+            raise SalesRuleError("Original invoice was not found.")
+        return_lines = list(db.scalars(select(SalesReturnLine).where(
+            SalesReturnLine.sales_return_id == returned.id
+        )))
+        for line in return_lines:
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.inventory_lot_id
+            ).with_for_update())
+            if lot is None:
+                raise SalesRuleError("Returned inventory lot was not found.")
+            if outcome == "reject":
+                amount = Decimal(line.quantity)
+                lot.quantity_on_hand = Decimal(lot.quantity_on_hand) - amount
+                db.add(InventoryMovement(
+                    organization_id=returned.organization_id,
+                    lot_id=lot.id,
+                    movement_type="sales_return_rejected",
+                    quantity_delta=-amount,
+                    from_location_id=lot.location_id,
+                    source_type="sales_return",
+                    source_id=returned.id,
+                    occurred_at=datetime.now(timezone.utc),
+                    actor_user_id=inspected_by,
+                    memo=explanation,
+                ))
+            elif outcome == "restock":
+                lot.quality_status = "available"
+            else:
+                lot.quality_status = "inspection_hold"
+        returned.inspection_decision = outcome
+        returned.inspection_reason = explanation
+        returned.inspected_by = inspected_by
+        returned.inspected_at = datetime.now(timezone.utc)
+        if outcome == "reject":
+            returned.status = "rejected"
+            db.add(AuditEvent(
+                organization_id=returned.organization_id,
+                actor_user_id=inspected_by,
+                event_code="sales.return.rejected_after_inspection",
+                entity_type="sales_return",
+                entity_id=returned.id,
+                details={"reason": explanation},
+            ))
+            return None
+        rule = db.scalar(select(SalesInvoiceAccountingRule).where(
+            SalesInvoiceAccountingRule.organization_id == returned.organization_id,
+            SalesInvoiceAccountingRule.is_active.is_(True),
+        ))
+        if rule is None or not invoice.accounting_journal_entry_id:
+            raise SalesRuleError("Invoice accounting must be configured and posted before issuing a credit note.")
+        original_journal = db.get(JournalEntry, invoice.accounting_journal_entry_id)
+        original_receivable_line = db.scalar(select(JournalLine.id).where(
+            JournalLine.journal_entry_id == invoice.accounting_journal_entry_id,
+            JournalLine.account_id == rule.receivable_account_id,
+            JournalLine.debit_minor > 0,
+        ))
+        if original_journal is None or original_journal.status != "posted" or original_receivable_line is None:
+            raise SalesRuleError("Original invoice journal does not use the configured receivable account.")
+        required = {rule.receivable_account_id, rule.sales_revenue_account_id}
+        if returned.tax_minor:
+            if not rule.tax_payable_account_id:
+                raise SalesRuleError("A tax payable account is required to issue this credit note.")
+            required.add(rule.tax_payable_account_id)
+        accounts = {
+            account.id: account
+            for account in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_(required),
+                LedgerAccount.organization_id == returned.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))
+        }
+        if set(accounts) != required or any(account.currency != invoice.currency for account in accounts.values()):
+            raise SalesRuleError("Credit note accounts must be active, organization-scoped and in the invoice currency.")
+        journal_lines = [
+            JournalLine(
+                account_id=rule.sales_revenue_account_id,
+                description=f"Sales return {returned.return_no}",
+                debit_minor=int(returned.taxable_minor),
+                credit_minor=0,
+                currency=invoice.currency,
+            ),
+            JournalLine(
+                account_id=rule.receivable_account_id,
+                description=f"Credit note for {invoice.invoice_no}",
+                debit_minor=0,
+                credit_minor=int(returned.total_minor),
+                currency=invoice.currency,
+            ),
+        ]
+        if returned.tax_minor:
+            journal_lines.append(JournalLine(
+                account_id=rule.tax_payable_account_id,
+                description=f"Tax reversal for {returned.return_no}",
+                debit_minor=int(returned.tax_minor),
+                credit_minor=0,
+                currency=invoice.currency,
+            ))
+        validate_journal_lines(journal_lines)
+        entry = JournalEntry(
+            organization_id=returned.organization_id,
+            branch_id=returned.branch_id,
+            entry_no=f"SR-{returned.id[:28]}",
+            entry_date=returned.return_date,
+            description=f"Sales return credit note {returned.return_no}",
+            status="draft",
+            source_type="sales_return",
+            source_id=returned.id,
+            created_by=inspected_by,
+        )
+        db.add(entry)
+        db.flush()
+        for line in journal_lines:
+            line.journal_entry_id = entry.id
+            db.add(line)
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        returned.credit_journal_entry_id = entry.id
+        returned.status = "accepted_restock" if outcome == "restock" else "accepted_quarantine"
+        paid = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        credited = int(db.scalar(select(
+            func.coalesce(func.sum(SalesReturn.total_minor), 0)
+        ).where(
+            SalesReturn.invoice_id == invoice.id,
+            SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"}),
+        )) or 0) + int(returned.total_minor)
+        if paid + credited >= int(invoice.total_minor):
+            invoice.status = "credited" if credited >= int(invoice.total_minor) else "paid"
+        else:
+            invoice.status = "partially_credited"
+        db.add(AuditEvent(
+            organization_id=returned.organization_id,
+            actor_user_id=inspected_by,
+            event_code="sales.return.credit_note_issued",
+            entity_type="sales_return",
+            entity_id=returned.id,
+            details={
+                "return_no": returned.return_no,
+                "invoice_id": invoice.id,
+                "credit_minor": int(returned.total_minor),
+                "journal_entry_id": entry.id,
+                "inspection_decision": outcome,
+            },
+        ))
+        return entry.id

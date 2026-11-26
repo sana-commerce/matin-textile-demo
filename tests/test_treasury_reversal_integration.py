@@ -110,6 +110,8 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         with db_module.session_scope() as db:
             check = db.get(TreasuryCheck, check_id)
             self.assertEqual(check.direction, "issued")
+            self.assertIsNone(check.received_at)
+            self.assertIsNotNone(check.issued_at)
             self.assertEqual(check.status, "cleared")
             self.assertEqual(check.current_custodian, "bank")
         codes = [event["event_code"] for event in get_check_history(check_id)]

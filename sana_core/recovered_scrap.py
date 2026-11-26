@@ -277,5 +277,6 @@ def post_recovered_scrap_non_sale_exit(
                      "currency": asset.currency, "exit_type": kind, "reason": memo,
                      "journal_entry_id": entry.id},
         ))
+        db.flush()
         return {"exit_id": record.id, "journal_entry_id": entry.id,
                 "quantity": str(qty), "amount_minor": amount, "currency": asset.currency}

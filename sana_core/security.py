@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 from .config import settings
 from .db import session_scope
 from .models import User, UserSession, Membership, Role, RolePermission, Permission
+from .events import record_event
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -28,7 +29,10 @@ def verify_password(password: str, encoded: str) -> bool:
     except (ValueError, TypeError):
         return False
 
-def create_session(user_id: str, ip_address: str | None = None, user_agent: str | None = None) -> tuple[str, str]:
+def create_session(
+    user_id: str, ip_address: str | None = None, user_agent: str | None = None,
+    organization_id: str | None = None, actor_type: str = "employee",
+) -> tuple[str, str]:
     raw_token = secrets.token_urlsafe(48)
     csrf_token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
@@ -36,6 +40,12 @@ def create_session(user_id: str, ip_address: str | None = None, user_agent: str 
         db.add(UserSession(user_id=user_id, token_hash=_digest(raw_token), csrf_hash=_digest(csrf_token),
                            created_at=now, expires_at=now + timedelta(seconds=settings().session_ttl_seconds),
                            ip_address=ip_address, user_agent=(user_agent or "")[:500] or None))
+    record_event(
+        organization_id=organization_id, actor_user_id=user_id, actor_type=actor_type,
+        event_code="auth.login.success", category="security", source="web",
+        outcome="success", ip_address=ip_address, user_agent=user_agent,
+        details={"session_action": "created"},
+    )
     return raw_token, csrf_token
 
 def resolve_session(raw_token: str) -> str | None:
@@ -48,12 +58,30 @@ def resolve_session(raw_token: str) -> str | None:
             UserSession.expires_at > now, User.is_active.is_(True)))
         return row.user_id if row else None
 
-def revoke_session(raw_token: str) -> None:
+def revoke_session(
+    raw_token: str, organization_id: str | None = None,
+    ip_address: str | None = None, user_agent: str | None = None,
+) -> None:
     if not raw_token:
         return
+    user_id = None
     with session_scope() as db:
-        db.execute(update(UserSession).where(UserSession.token_hash == _digest(raw_token),
-                     UserSession.revoked_at.is_(None)).values(revoked_at=datetime.now(timezone.utc)))
+        user_id = db.scalar(select(UserSession.user_id).where(
+            UserSession.token_hash == _digest(raw_token),
+            UserSession.revoked_at.is_(None),
+        ))
+        if user_id:
+            db.execute(update(UserSession).where(
+                UserSession.token_hash == _digest(raw_token),
+                UserSession.revoked_at.is_(None),
+            ).values(revoked_at=datetime.now(timezone.utc)))
+    if user_id:
+        record_event(
+            organization_id=organization_id, actor_user_id=user_id,
+            actor_type="employee", event_code="auth.logout", category="security",
+            source="web", outcome="success", ip_address=ip_address,
+            user_agent=user_agent, details={"session_action": "revoked"},
+        )
 
 def verify_csrf(raw_token: str, csrf_token: str) -> bool:
     if not raw_token or not csrf_token:

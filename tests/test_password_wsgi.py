@@ -7,7 +7,6 @@ from sana_core.user_security import PasswordRecoveryError
 
 
 def test_invalid_sms_recovery_code_renders_validation_error_without_crashing():
-    app = create_password_reset_wsgi_app()
     body = urlencode({"code": "12345678", "new_password": "a-new-secure-password-123"})
     environ = {
         "REQUEST_METHOD": "POST",
@@ -27,6 +26,7 @@ def test_invalid_sms_recovery_code_renders_validation_error_without_crashing():
          patch("sana_core.security.record_failed_login"), \
          patch("sana_core.user_security.consume_password_reset",
                side_effect=PasswordRecoveryError("کد بازیابی نامعتبر است.")):
+        app = create_password_reset_wsgi_app()
         response = b"".join(app(environ, start_response)).decode("utf-8")
 
     assert captured["status"].startswith("200")

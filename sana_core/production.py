@@ -1186,6 +1186,7 @@ def record_production_waste_disposition(
             details={"reference": ref, "quantity": str(amount),
                      "recovered_lot_id": recovered_lot_id, "reason": reason},
         ))
+        db.flush()
         return {"disposition_id": record.id, "reference": ref,
                 "disposition": kind, "quantity": str(amount),
                 "recovered_lot_id": recovered_lot_id,

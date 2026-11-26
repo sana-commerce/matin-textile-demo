@@ -801,6 +801,59 @@ class SupplierCreditNote(Base, TimestampMixin):
     __table_args__ = (UniqueConstraint("organization_id", "supplier_account_id", "credit_note_no", name="uq_supplier_credit_note_no"),)
 
 
+class SupplierClaim(Base, TimestampMixin):
+    """Track supplier quality, shortage, damage and commercial claims."""
+    __tablename__ = "supplier_claims"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    purchase_order_id: Mapped[str] = mapped_column(ForeignKey("purchase_orders.id", ondelete="RESTRICT"), nullable=False, index=True)
+    purchase_receipt_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_receipts.id", ondelete="RESTRICT"), index=True)
+    supplier_return_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_returns.id", ondelete="RESTRICT"), index=True)
+    supplier_bill_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), index=True)
+    supplier_credit_note_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_credit_notes.id", ondelete="RESTRICT"), unique=True)
+    claim_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    claim_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)
+    reported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    requested_amount_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    approved_amount_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    resolution: Mapped[str | None] = mapped_column(Text)
+    follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "supplier_account_id", "claim_no", name="uq_supplier_claim_no"),)
+
+
+class SupplierClaimEvidence(Base):
+    __tablename__ = "supplier_claim_evidence"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    supplier_claim_id: Mapped[str] = mapped_column(ForeignKey("supplier_claims.id", ondelete="CASCADE"), nullable=False, index=True)
+    evidence_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    storage_key: Mapped[str | None] = mapped_column(String(500))
+    external_reference: Mapped[str | None] = mapped_column(String(1000))
+    content_sha256: Mapped[str | None] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class SupplierClaimActivity(Base):
+    __tablename__ = "supplier_claim_activities"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    supplier_claim_id: Mapped[str] = mapped_column(ForeignKey("supplier_claims.id", ondelete="CASCADE"), nullable=False, index=True)
+    activity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    direction: Mapped[str | None] = mapped_column(String(12))
+    channel: Mapped[str | None] = mapped_column(String(24))
+    subject: Mapped[str | None] = mapped_column(String(240))
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class SupplierPayment(Base, TimestampMixin):
     __tablename__ = "supplier_payments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

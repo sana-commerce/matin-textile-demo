@@ -459,6 +459,110 @@ def cancel_inventory_transfer(
 
 
 
+
+def get_inventory_balance_report(
+    organization_id: str, *, location_id: str | None = None,
+    stock_item_id: str | None = None,
+) -> dict:
+    """Return lot-level physical, reserved, available and in-transit balances."""
+    with session_scope() as db:
+        if location_id and db.scalar(select(StockLocation.id).where(
+            StockLocation.id == location_id,
+            StockLocation.organization_id == organization_id,
+        )) is None:
+            raise InventoryRuleError("Report location does not belong to this organization.")
+        if stock_item_id and db.scalar(select(StockItem.id).where(
+            StockItem.id == stock_item_id,
+            StockItem.organization_id == organization_id,
+        )) is None:
+            raise InventoryRuleError("Report stock item does not belong to this organization.")
+        query = select(InventoryLot, StockItem, StockLocation).join(
+            StockItem, StockItem.id == InventoryLot.stock_item_id
+        ).join(
+            StockLocation, StockLocation.id == InventoryLot.location_id
+        ).where(InventoryLot.organization_id == organization_id)
+        if location_id:
+            query = query.where(InventoryLot.location_id == location_id)
+        if stock_item_id:
+            query = query.where(InventoryLot.stock_item_id == stock_item_id)
+        rows = list(db.execute(query.order_by(StockLocation.code, StockItem.sku, InventoryLot.lot_code)))
+        balances, location_totals = [], {}
+        total_on_hand = Decimal("0")
+        total_reserved = Decimal("0")
+        total_available = Decimal("0")
+        for lot, item, location in rows:
+            on_hand = Decimal(str(lot.quantity_on_hand))
+            reserved = Decimal(str(lot.quantity_reserved))
+            available = max(Decimal("0"), on_hand - reserved) if lot.quality_status == "available" else Decimal("0")
+            balances.append({
+                "lot_id": lot.id, "sku": item.sku, "item_title": item.title,
+                "lot_code": lot.lot_code, "color_code": lot.color_code,
+                "location_id": location.id, "location_code": location.code,
+                "location_name": location.name, "quality_status": lot.quality_status,
+                "on_hand": str(on_hand), "reserved": str(reserved),
+                "available": str(available),
+            })
+            summary = location_totals.setdefault(location.id, {
+                "location_id": location.id, "location_code": location.code,
+                "location_name": location.name, "on_hand": Decimal("0"),
+                "reserved": Decimal("0"), "available": Decimal("0"),
+            })
+            summary["on_hand"] += on_hand
+            summary["reserved"] += reserved
+            summary["available"] += available
+            total_on_hand += on_hand
+            total_reserved += reserved
+            total_available += available
+
+        transit_query = select(
+            InventoryTransfer, InventoryTransferLine, InventoryLot
+        ).join(
+            InventoryTransferLine, InventoryTransferLine.transfer_id == InventoryTransfer.id
+        ).join(
+            InventoryLot, InventoryLot.id == InventoryTransferLine.source_lot_id
+        ).where(
+            InventoryTransfer.organization_id == organization_id,
+            InventoryTransfer.status.in_({"dispatched", "partially_received"}),
+        )
+        if stock_item_id:
+            transit_query = transit_query.where(InventoryLot.stock_item_id == stock_item_id)
+        transit_rows = list(db.execute(transit_query))
+        in_transit, transit_total = [], Decimal("0")
+        for transfer, line, source_lot in transit_rows:
+            remaining = Decimal(str(line.quantity)) - Decimal(str(line.received_quantity))
+            if remaining <= 0:
+                continue
+            if location_id and location_id not in {
+                transfer.source_location_id, transfer.destination_location_id
+            }:
+                continue
+            source = db.get(StockLocation, transfer.source_location_id)
+            destination = db.get(StockLocation, transfer.destination_location_id)
+            item = db.get(StockItem, source_lot.stock_item_id)
+            in_transit.append({
+                "transfer_id": transfer.id, "transfer_no": transfer.transfer_no,
+                "source_location_code": source.code if source else None,
+                "destination_location_code": destination.code if destination else None,
+                "sku": item.sku if item else None, "lot_code": source_lot.lot_code,
+                "quantity": str(remaining),
+            })
+            transit_total += remaining
+        return {
+            "organization_id": organization_id,
+            "balances": balances,
+            "location_totals": [
+                {**row, "on_hand": str(row["on_hand"]), "reserved": str(row["reserved"]),
+                 "available": str(row["available"])}
+                for row in location_totals.values()
+            ],
+            "in_transit": in_transit,
+            "totals": {
+                "on_hand": str(total_on_hand), "reserved": str(total_reserved),
+                "available": str(total_available), "in_transit": str(transit_total),
+            },
+        }
+
+
 def _count_quantity(value) -> Decimal:
     try:
         quantity = Decimal(str(value))

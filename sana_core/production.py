@@ -1191,6 +1191,36 @@ def record_production_waste_disposition(
                 "inventory_quality_status": "pending_inspection" if recovered_lot_id else None}
 
 
+def inspect_recovered_scrap_lot(
+    *, lot_id: str, outcome: str, actor_user_id: str | None = None,
+    memo: str | None = None,
+) -> dict:
+    """Release, quarantine or reject a recovered scrap lot after quality review."""
+    if outcome not in {"accepted", "quarantined", "rejected"}:
+        raise ProductionRuleError("Scrap inspection outcome must be accepted, quarantined or rejected.")
+    quality = {"accepted": "available", "quarantined": "quarantine", "rejected": "rejected"}[outcome]
+    with session_scope() as db:
+        record = db.scalar(select(ProductionWasteDisposition).where(
+            ProductionWasteDisposition.recovered_lot_id == lot_id,
+        ))
+        if record is None:
+            raise ProductionRuleError("The lot is not a recovered production scrap lot.")
+        lot = db.scalar(select(InventoryLot).where(
+            InventoryLot.id == lot_id,
+            InventoryLot.organization_id == record.organization_id,
+        ).with_for_update())
+        if lot is None or lot.quality_status != "pending_inspection":
+            raise ProductionRuleError("Only pending recovered scrap lots can be inspected once.")
+        lot.quality_status = quality
+        db.add(AuditEvent(
+            organization_id=record.organization_id, actor_user_id=actor_user_id,
+            event_code=f"production.scrap_quality.{outcome}",
+            entity_type="inventory_lot", entity_id=lot.id,
+            details={"disposition_id": record.id, "memo": memo},
+        ))
+        return {"lot_id": lot.id, "outcome": outcome, "inventory_quality_status": quality}
+
+
 def get_production_order_actual_cost_report(
     *, organization_id: str, production_order_id: str,
 ) -> dict:
@@ -1295,6 +1325,13 @@ def get_production_order_actual_cost_report(
             ProductionOperation.production_order_id == order.id
         )))
         total_waste = sum((Decimal(str(op.waste_quantity or 0)) for op in operations), Decimal("0"))
+        waste_records = list(db.scalars(select(ProductionWasteDisposition).where(
+            ProductionWasteDisposition.organization_id == organization_id,
+            ProductionWasteDisposition.operation_id.in_([op.id for op in operations] or [""]),
+        )))
+        recoverable_waste = sum((Decimal(str(row.quantity)) for row in waste_records if row.disposition == "recoverable"), Decimal("0"))
+        nonrecoverable_waste = sum((Decimal(str(row.quantity)) for row in waste_records if row.disposition == "nonrecoverable"), Decimal("0"))
+        unclassified_waste = total_waste - recoverable_waste - nonrecoverable_waste
         receipts = list(db.scalars(select(ProductionOutputReceipt).where(
             ProductionOutputReceipt.production_order_id == order.id
         ).order_by(ProductionOutputReceipt.received_at, ProductionOutputReceipt.id)))
@@ -1382,6 +1419,12 @@ def get_production_order_actual_cost_report(
             } for r in nonaccepted_final_receipts],
             "nonaccepted_final_output_quantity": str(nonaccepted_output_quantity),
             "waste_quantity_across_operations": str(total_waste),
+            "waste_disposition_summary": {
+                "recoverable_quantity": str(recoverable_waste),
+                "nonrecoverable_quantity": str(nonrecoverable_waste),
+                "unclassified_quantity": str(unclassified_waste),
+                "record_count": len(waste_records),
+            },
             "final_output_quantity": str(total_final_output),
             "accounting_posting_status": "report_only_wip_transfer_not_yet_posted",
         }

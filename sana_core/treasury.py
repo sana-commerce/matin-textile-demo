@@ -27,7 +27,8 @@ def receive_check(*, organization_id: str, check_number: str, amount_minor: int,
         db.flush()
         db.add(TreasuryCheckEvent(
             check_id=row.id, event_code="received", to_status="in_custody",
-            to_custodian="business_custody", occurred_at=now, actor_user_id=created_by, memo=memo,
+            to_allocation_status="unallocated", to_custodian="business_custody",
+            occurred_at=now, actor_user_id=created_by, memo=memo,
         ))
         db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
             event_code="treasury.check.received", entity_type="treasury_check", entity_id=row.id,
@@ -121,6 +122,8 @@ def transition_received_check(*, check_id: str, action: str,
         db.add(TreasuryCheckEvent(
             check_id=check.id, event_code=action,
             from_status=previous_status, to_status=next_status,
+            from_allocation_status=check.allocation_status,
+            to_allocation_status=check.allocation_status,
             from_custodian=check.current_custodian, to_custodian=check.current_custodian,
             occurred_at=datetime.now(timezone.utc), actor_user_id=actor_user_id, memo=memo,
         ))
@@ -152,6 +155,8 @@ def transfer_check_custody(*, check_id: str, new_custodian: str,
         db.add(TreasuryCheckEvent(
             check_id=check.id, event_code="custody_transferred",
             from_status=check.status, to_status=check.status,
+            from_allocation_status=check.allocation_status,
+            to_allocation_status=check.allocation_status,
             from_custodian=previous_holder, to_custodian=holder,
             occurred_at=datetime.now(timezone.utc), actor_user_id=actor_user_id, memo=memo,
         ))

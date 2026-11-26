@@ -44,6 +44,20 @@ def upgrade():
         "ix_audit_events_org_time", "audit_events",
         ["organization_id", "occurred_at"]
     )
+    # Activity history is append-only: corrections are new events, never edits.
+    op.execute("""
+        CREATE OR REPLACE FUNCTION sana_prevent_audit_event_mutation()
+        RETURNS trigger AS $
+        BEGIN
+            RAISE EXCEPTION 'audit_events is append-only';
+        END;
+        $ LANGUAGE plpgsql
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_audit_events_append_only
+        BEFORE UPDATE OR DELETE ON audit_events
+        FOR EACH ROW EXECUTE FUNCTION sana_prevent_audit_event_mutation()
+    """)
     permissions = sa.table(
         "permissions",
         sa.column("id", sa.String(36)),
@@ -57,6 +71,8 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("DROP TRIGGER IF EXISTS trg_audit_events_append_only ON audit_events")
+    op.execute("DROP FUNCTION IF EXISTS sana_prevent_audit_event_mutation()")
     op.execute(sa.text(
         "DELETE FROM role_permissions WHERE permission_id IN "
         "(SELECT id FROM permissions WHERE code IN ('events.view', 'events.export'))"

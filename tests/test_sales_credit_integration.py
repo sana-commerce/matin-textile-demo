@@ -150,6 +150,12 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         with self.assertRaises(SalesRuleError):
             issue_sales_invoice(order_id=order_id)
 
+        second_order = self._new_order(order_no="ORD-INVOICE-2", qty="1", price=3000)
+        confirm_sales_order(order_id=second_order)
+        second_invoice_id = issue_sales_invoice(order_id=second_order)
+        second_invoice = get_sales_invoice(second_invoice_id)
+        self.assertTrue(second_invoice["invoice_no"].endswith("000002"))
+
     def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
         configure_customer_credit_terms(
             customer_account_id=self.customer_id,

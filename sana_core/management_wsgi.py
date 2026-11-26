@@ -75,8 +75,30 @@ label{{display:block;font-weight:bold;margin:8px 0 4px}}.wrap{{max-width:1440px;
 .menu .disabled{{color:#8a98a5;background:#f7f8f9}}.top{{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}}
 .error{{background:#fff0ee;color:#9f2e26;padding:10px;border-radius:9px}}
 .metric{{font-size:22px;font-weight:bold;color:var(--teal)}}.small{{font-size:12px;color:var(--muted)}}
-@media(max-width:600px){{.wrap{{padding:10px}}.card{{padding:13px}}}}
-</style></head><body><main class="wrap">{content}</main></body></html>"""
+:focus-visible{{outline:3px solid var(--gold);outline-offset:3px}}
+.skip{{position:absolute;top:-80px;right:12px;background:#fff;padding:8px 12px;border-radius:8px;z-index:20}}
+.skip:focus{{top:8px}}
+.mobile-nav{{display:none}}
+.menu a{{transition:transform .15s ease,border-color .15s ease,box-shadow .15s ease}}
+.menu a:hover{{transform:translateY(-2px);border-color:var(--teal);box-shadow:0 5px 18px #173b4512}}
+@media(max-width:760px){{
+ .wrap{{padding:10px 10px calc(82px + env(safe-area-inset-bottom))}}
+ .card{{padding:13px;border-radius:12px}}
+ .top{{align-items:flex-start}}
+ .top form{{width:100%}}.top form button{{width:100%}}
+ .grid{{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}
+ .metric{{font-size:18px}}
+ .menu{{grid-template-columns:1fr}}
+ .menu a{{padding:15px;min-height:64px}}
+ .mobile-nav{{position:fixed;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;bottom:0;right:0;left:0;z-index:15;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:#ffffffed;backdrop-filter:blur(12px);border-top:1px solid var(--line)}}
+ .mobile-nav a{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;border-radius:9px;font-size:11px;color:var(--ink)}}
+ .mobile-nav a span:first-child{{font-size:18px;line-height:1.2}}
+}}
+@media(min-width:761px) and (max-width:1024px){{
+ .wrap{{padding:14px}}.menu{{grid-template-columns:repeat(2,minmax(0,1fr))}}
+}}
+@media(prefers-reduced-motion:reduce){{*,*::before,*::after{{scroll-behavior:auto!important;transition:none!important}}}}
+</style></head><body><a class="skip" href="#main-content">رفتن به محتوای اصلی</a><main id="main-content" class="wrap">{content}</main></body></html>"""
 
 
 def _csrf_token():
@@ -210,7 +232,13 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
 <section class="card"><div class="top"><div><div class="small">محیط فعال</div><h2 style="margin:2px 0">{_e(org_name)}</h2><div class="muted">شعبه: {_e(branch_label)}</div></div><a class="button" href="/manage/select">تغییر کسب‌وکار / شعبه</a></div></section>
 <section class="grid"><div class="card"><div class="small">وضعیت نشست</div><div class="metric">فعال</div><div class="small">ورود پایدار SANA</div></div><div class="card"><div class="small">محدوده دسترسی</div><div class="metric">محدود و کنترل‌شده</div><div class="small">بر اساس عضویت و نقش</div></div></section>
 <section class="card"><h2>ماژول‌های در دسترس</h2><nav class="menu">{''.join(cards)}</nav></section>
-<section class="card"><h2>ساختار پنل در حال توسعه</h2><p class="muted">ماژول‌های فروش، مشتریان، خرید، انبار، تولید، مالی و خزانه‌داری در همین پوسته یکپارچه قرار خواهند گرفت. تا زمان اتصال هر ماژول، مسیر عملیاتی آن فعال نمایش داده نمی‌شود.</p></section>"""
+<section class="card"><h2>ساختار پنل در حال توسعه</h2><p class="muted">ماژول‌های فروش، مشتریان، خرید، انبار، تولید، مالی و خزانه‌داری در همین پوسته یکپارچه قرار خواهند گرفت. تا زمان اتصال هر ماژول، مسیر عملیاتی آن فعال نمایش داده نمی‌شود.</p></section>
+<nav class="mobile-nav" aria-label="میانبرهای پنل">
+<a href="/manage" aria-label="داشبورد"><span>⌂</span><span>خانه</span></a>
+<a href="/manage/users" aria-label="مدیریت کاربران"><span>♙</span><span>کاربران</span></a>
+<a href="/manage/events" aria-label="رویدادها"><span>◷</span><span>رویدادها</span></a>
+<a href="/manage/select" aria-label="تغییر محیط"><span>⇄</span><span>محیط</span></a>
+</nav>"""
     return _page("داشبورد مدیریت", content)
 
 

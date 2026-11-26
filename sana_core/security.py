@@ -67,8 +67,8 @@ def verify_csrf(raw_token: str, csrf_token: str) -> bool:
 def has_permission(user_id: str, organization_id: str, permission_code: str, branch_id: str | None = None) -> bool:
     with session_scope() as db:
         stmt = select(Permission.id).join(RolePermission, RolePermission.permission_id == Permission.id).join(
-            Role, Role.id == RolePermission.role_id).join(Membership, Membership.role_id == Role.id).where(
-            Membership.user_id == user_id, Membership.organization_id == organization_id,
+            Role, Role.id == RolePermission.role_id).join(Membership, Membership.role_id == Role.id).join(User, User.id == Membership.user_id).where(
+            User.is_active.is_(True), Membership.user_id == user_id, Membership.organization_id == organization_id,
             Membership.is_active.is_(True), Permission.code == permission_code)
         if branch_id is not None:
             stmt = stmt.where((Membership.branch_id == branch_id) | (Membership.branch_id.is_(None)))

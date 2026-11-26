@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from sana_core.finance import FinanceRuleError, validate_journal_lines
+from sana_core.finance import FinanceRuleError, validate_journal_lines, _allocation_status
 
 
 class JournalValidationTests(unittest.TestCase):
@@ -27,6 +27,20 @@ class JournalValidationTests(unittest.TestCase):
         with self.assertRaises(FinanceRuleError):
             validate_journal_lines([self.line(1000, 0, "IRR"), self.line(0, 1000, "USD")])
 
+
+    def test_partial_check_allocation_keeps_remaining_balance_open(self):
+        self.assertEqual(_allocation_status(10000, 2500), "partially_allocated")
+
+    def test_fully_allocated_check_is_closed(self):
+        self.assertEqual(_allocation_status(10000, 10000), "allocated")
+
+    def test_allocation_above_check_amount_is_rejected(self):
+        with self.assertRaises(FinanceRuleError):
+            _allocation_status(10000, 10001)
+
+    def test_zero_check_amount_is_rejected(self):
+        with self.assertRaises(FinanceRuleError):
+            _allocation_status(0, 0)
 
 if __name__ == "__main__":
     unittest.main()

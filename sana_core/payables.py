@@ -103,9 +103,13 @@ def configure_supplier_accounting_rule(
     purchase_expense_account_id: str, tax_receivable_account_id: str | None = None,
     cash_account_id: str | None = None, bank_account_id: str | None = None,
     production_wip_account_id: str | None = None,
+    finished_goods_inventory_account_id: str | None = None,
+    production_waste_expense_account_id: str | None = None,
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
-    ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id, production_wip_account_id] if x)
+    ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id,
+                           production_wip_account_id, finished_goods_inventory_account_id,
+                           production_waste_expense_account_id] if x)
     if accounts_payable_account_id == purchase_expense_account_id:
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
@@ -120,8 +124,17 @@ def configure_supplier_accounting_rule(
         currencies = {a.currency for a in accounts}
         if len(currencies) != 1:
             raise PayablesRuleError("All supplier accounting mappings must use one currency.")
-        if production_wip_account_id and next(a for a in accounts if a.id == production_wip_account_id).account_type != "asset":
-            raise PayablesRuleError("The production WIP account must be an asset account.")
+        account_types = {a.id: a.account_type for a in accounts}
+        for account_id, label in (
+            (production_wip_account_id, "Production WIP"),
+            (finished_goods_inventory_account_id, "Finished-goods inventory"),
+        ):
+            if account_id and account_types[account_id] != "asset":
+                raise PayablesRuleError(f"The {label} account must be an asset account.")
+        if production_waste_expense_account_id and account_types[production_waste_expense_account_id] != "expense":
+            raise PayablesRuleError("The production waste account must be an expense account.")
+        if finished_goods_inventory_account_id and finished_goods_inventory_account_id == production_wip_account_id:
+            raise PayablesRuleError("WIP and finished-goods inventory must use distinct asset accounts.")
         rule = db.scalar(select(SupplierAccountingRule).where(
             SupplierAccountingRule.organization_id == organization_id
         ).with_for_update())
@@ -130,6 +143,8 @@ def configure_supplier_accounting_rule(
                 accounts_payable_account_id=accounts_payable_account_id,
                 purchase_expense_account_id=purchase_expense_account_id,
                 production_wip_account_id=production_wip_account_id,
+                finished_goods_inventory_account_id=finished_goods_inventory_account_id,
+                production_waste_expense_account_id=production_waste_expense_account_id,
                 tax_receivable_account_id=tax_receivable_account_id,
                 cash_account_id=cash_account_id, bank_account_id=bank_account_id,
                 is_active=True)
@@ -138,6 +153,8 @@ def configure_supplier_accounting_rule(
             rule.accounts_payable_account_id = accounts_payable_account_id
             rule.purchase_expense_account_id = purchase_expense_account_id
             rule.production_wip_account_id = production_wip_account_id
+            rule.finished_goods_inventory_account_id = finished_goods_inventory_account_id
+            rule.production_waste_expense_account_id = production_waste_expense_account_id
             rule.tax_receivable_account_id = tax_receivable_account_id
             rule.cash_account_id = cash_account_id
             rule.bank_account_id = bank_account_id

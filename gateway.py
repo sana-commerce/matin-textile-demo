@@ -15,6 +15,7 @@ os.environ.setdefault('MATIN_PORT', '5101')
 os.environ.setdefault('MATIN_PORTAL_PORT', '5102')
 import app
 import portal
+import landing
 
 PUBLIC_PORT = int(os.environ.get('PORT', os.environ.get('MATIN_GATEWAY_PORT', '8000')))
 GATE_SESSIONS: dict[str, dict] = {}
@@ -78,15 +79,12 @@ class Gateway(BaseHTTPRequestHandler):
         return {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
 
     def landing(self, error=''):
-        sid, s = self.gate_session()
-        err = f'<div class="error">{html.escape(error)}</div>' if error else ''
-        body = f'''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14263d"><title>MATIN TEXTILE | قماش متین</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:linear-gradient(135deg,#eef2f2,#f7f3ea);font:15px/1.9 Tahoma,Arial,sans-serif;color:#203044;min-height:100vh;display:grid;place-items:center;padding:22px}}.wrap{{width:min(100%,980px)}}.brand{{text-align:center;margin-bottom:24px;color:#14263d}}.brand b{{display:block;font-size:clamp(27px,5vw,42px);letter-spacing:1px}}.brand strong{{display:block;color:#9a7639;font-size:22px}}.brand p{{color:#667386;margin:4px}}.grid{{display:grid;grid-template-columns:1fr 1fr;gap:18px}}.card{{background:white;border:1px solid #e1e6e9;border-radius:20px;padding:24px;box-shadow:0 14px 40px #15283b12}}h2{{margin:0 0 6px;color:#14263d}}.muted{{color:#667386;font-size:13px;margin:0 0 16px}}label{{display:block;font-size:13px;margin:10px 0 4px}}input{{width:100%;padding:12px;border:1px solid #d5dce3;border-radius:10px;font:inherit}}button,.link{{display:inline-flex;align-items:center;justify-content:center;width:100%;padding:11px 15px;border:0;border-radius:10px;background:#177e79;color:white;text-decoration:none;font:inherit;font-weight:bold;cursor:pointer;margin-top:13px}}.manager button{{background:#bd9550;color:#192b40}}.links{{display:flex;gap:10px;margin-top:12px}}.links .link{{margin:0;background:#edf4f3;color:#176e69;font-size:13px}}.manager{{border-top:4px solid #bd9550}}.customer{{border-top:4px solid #177e79}}.error{{background:#fff0ee;color:#a52a22;border-radius:10px;padding:10px;margin-bottom:14px}}.foot{{text-align:center;color:#758194;font-size:11px;margin-top:18px}}@media(max-width:680px){{.grid{{grid-template-columns:1fr}}.card{{padding:20px}}}}
-</style></head><body><main class="wrap"><header class="brand"><b>MATIN TEXTILE</b><strong>قماش متین</strong><p>سامانه فروش، سفارش و مدیریت پارچه</p></header>{err}<section class="grid"><article class="card customer"><h2>ورود مشتریان</h2><p class="muted">برای مشاهده کاتالوگ، ایجاد سفارش و پیگیری فاکتورها وارد حساب خود شوید.</p><a class="link" href="/shop/login">ورود به حساب مشتری</a><div class="links"><a class="link" href="/shop/register">ایجاد حساب جدید</a><a class="link" href="/shop/products">مشاهده کاتالوگ</a></div></article><article class="card manager"><h2>ورود مدیریت فروشگاه</h2><p class="muted">ورود مدیر با نام کاربری و گذرواژه اختصاصی مدیریت.</p><form method="post" action="/manager-login"><input type="hidden" name="csrf" value="{html.escape(s['csrf'])}"><label>نام کاربری مدیر</label><input name="username" autocomplete="username" required><label>گذرواژه</label><input name="password" type="password" autocomplete="current-password" required><button type="submit">ورود به پنل مدیریت</button></form></article></section><div class="foot">MATIN TEXTILE — قماش متین | نسخه آزمایشی یکپارچه</div></main></body></html>'''
-        headers=[]
-        if getattr(self, '_gate_cookie', None): headers.append(('Set-Cookie', self._gate_cookie))
-        self.send_bytes(body.encode(), 200, headers=headers)
+        sid, session = self.gate_session()
+        body = landing.render_landing(session['csrf'], error)
+        headers = []
+        if getattr(self, '_gate_cookie', None):
+            headers.append(('Set-Cookie', self._gate_cookie))
+        self.send_bytes(body.encode('utf-8'), 200, headers=headers)
 
     def manager_login(self):
         _, s = self.gate_session()
@@ -190,6 +188,7 @@ class Gateway(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == '/': self.landing(); return
         if path == '/healthz': self.send_bytes(b'ok', 200, 'text/plain; charset=utf-8'); return
+        if path == '/knowledge': self.send_bytes(landing.render_knowledge().encode('utf-8'), 200); return
         if path == '/manage/login': self.send_response(303); self.send_header('Location','/'); self.end_headers(); return
         if path == '/manage' or path.startswith('/manage/'): self.proxy('/manage',5101); return
         if path == '/shop' or path.startswith('/shop/'): self.proxy('/shop',5102); return

@@ -334,3 +334,63 @@ class SalesOrderLineReservation(Base):
     __tablename__ = "sales_order_line_reservations"
     sales_order_line_id: Mapped[str] = mapped_column(ForeignKey("sales_order_lines.id", ondelete="CASCADE"), primary_key=True)
     inventory_reservation_id: Mapped[str] = mapped_column(ForeignKey("inventory_reservations.id", ondelete="RESTRICT"), primary_key=True)
+
+
+class ProductionOrder(Base, TimestampMixin):
+    __tablename__ = "production_orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    order_no: Mapped[str] = mapped_column(String(80), nullable=False)
+    output_stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    sales_order_id: Mapped[str | None] = mapped_column(ForeignKey("sales_orders.id", ondelete="SET NULL"))
+    planned_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    completed_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    base_unit: Mapped[str] = mapped_column(String(20), default="meter", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    planned_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "order_no", name="uq_production_order_org_no"),)
+
+
+class ProductionOperation(Base):
+    __tablename__ = "production_operations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    production_order_id: Mapped[str] = mapped_column(ForeignKey("production_orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    sequence_no: Mapped[int] = mapped_column(nullable=False)
+    operation_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    processing_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    processor_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    is_outsourced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    actual_input_quantity: Mapped[object | None] = mapped_column(__import__("sqlalchemy").Numeric(18, 3))
+    output_quantity: Mapped[object | None] = mapped_column(__import__("sqlalchemy").Numeric(18, 3))
+    waste_quantity: Mapped[object | None] = mapped_column(__import__("sqlalchemy").Numeric(18, 3))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("production_order_id", "sequence_no", name="uq_production_operation_sequence"),)
+
+
+class ProductionMaterialRequirement(Base):
+    __tablename__ = "production_material_requirements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    production_order_id: Mapped[str] = mapped_column(ForeignKey("production_orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    required_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    issued_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    base_unit: Mapped[str] = mapped_column(String(20), default="meter", nullable=False)
+
+
+class ProductionOutputReceipt(Base):
+    __tablename__ = "production_output_receipts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    production_order_id: Mapped[str] = mapped_column(ForeignKey("production_orders.id", ondelete="RESTRICT"), nullable=False, index=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("production_operations.id", ondelete="RESTRICT"), nullable=False)
+    inventory_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    quality_status: Mapped[str] = mapped_column(String(24), default="pending_inspection", nullable=False)

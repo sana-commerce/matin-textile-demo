@@ -209,3 +209,16 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Physical quantity movement, reservation fulfillment, production requirement issued quantity, journal and audit allocation are committed atomically. The audit record retains the recovered lot and original waste disposition references.
 - Currency must match the configured WIP and recovered-scrap asset accounts. If the required mapping or source valuation is missing, the material issue is rejected rather than silently expensed or assigned an estimated value.
 - This increment completes the production-reuse route. Sale of recovered scrap through the standard sales order, delivery, invoice and cost-of-goods-sold workflow, plus controlled non-sale stock write-off, remain subsequent integrations.
+
+
+## Recovered scrap sale and controlled non-sale exits — increment 0022
+
+- Recovered scrap is sold through the existing sales engine: create a normal sales order, add the recovered-scrap stock item, reserve its quality-accepted lot, issue the customer invoice and post the normal receivable/revenue journal.
+- A separate cost-of-sales posting then relieves the scrap inventory asset and debits the configured recovered-scrap COGS expense account. This separation prevents duplicate revenue and keeps invoice revenue, tax and receivable logic in the standard sales module.
+- The cost-of-sales service accepts only invoices whose stock reservations resolve entirely to quality-accepted, valued recovered-scrap lots. It requires the invoice's standard accounting journal to be posted first and requires matching invoice/scrap valuation currency.
+- Dispatch consumes the reserved quantities, fulfills reservations, posts append-only inventory movements and records each lot's quantity and carrying-value exit against the invoice and COGS journal. Repeated posting is idempotent.
+- Carrying value is relieved cumulatively in integer minor units across partial exits, so the final exit reconciles exactly to the original recovered-scrap capitalization.
+- Non-sale exits support controlled internal use, disposal and donation. They require a unique reference and reason, consume only unreserved available quantity, debit the configured stock-exit/waste expense and credit recovered-scrap inventory, and create an auditable stock-exit record.
+- The recovered_scrap_stock_exits ledger is the common traceability layer for sold and non-sale exits. It links the original waste disposition, recovered lot, quantity, currency, carrying value and accounting journal.
+- Configure SalesInvoiceAccountingRule.recovered_scrap_cogs_expense_account_id as an expense account in the invoice currency. Configure SupplierAccountingRule.recoverable_waste_inventory_account_id as the scrap asset and production_waste_expense_account_id as the non-sale exit expense.
+- These services deliberately do not silently create a sales order or invoice: commercial pricing, customer credit approval, tax, freight and receivable terms remain governed by the existing sales workflow.

@@ -351,6 +351,39 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 9600)
 
 
+
+    def test_supplier_bill_rejects_duplicate_purchase_order_line(self):
+        now = datetime.now(timezone.utc)
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-AP-DUP-BILL-LINE",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "5", "unit_price_minor": 1000}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-AP-DUP-BILL-LINE",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "5",
+                    "lot_code": "ROLL-AP-DUP-BILL-LINE"}],
+        )
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_bill(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_invoice_no="INV-AP-DUP-BILL-LINE", invoice_date=now,
+                purchase_order_id=order_id,
+                lines=[
+                    {"description": "First fragment", "quantity": "1",
+                     "unit_price_minor": 1000, "purchase_order_line_id": po_line_id},
+                    {"description": "Duplicate fragment", "quantity": "1",
+                     "unit_price_minor": 1000, "purchase_order_line_id": po_line_id},
+                ],
+            )
+        with db_module.session_scope() as db:
+            self.assertIsNone(db.scalar(select(SupplierBill.id).where(
+                SupplierBill.supplier_invoice_no == "INV-AP-DUP-BILL-LINE")))
+
     def test_return_from_unbilled_line_of_same_order_cannot_credit_bill(self):
         now = datetime.now(timezone.utc)
         with db_module.session_scope() as db:

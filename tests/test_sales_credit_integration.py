@@ -9,12 +9,13 @@ from sqlalchemy.pool import StaticPool
 import sana_core.db as db_module
 from sana_core.models import (
     Base, CustomerAccount, InventoryLot, InventoryReservation, Organization,
-    Person, SalesOrder, StockItem, StockLocation,
+    Person, SalesInvoice, SalesOrder, StockItem, StockLocation,
 )
 from sana_core.sales import (
     SalesRuleError, add_sales_order_line, approve_sales_order_credit,
     configure_customer_credit_terms, confirm_sales_order, create_sales_order,
-    evaluate_sales_order_credit, get_customer_credit_summary, reject_sales_order_credit,
+    evaluate_sales_order_credit, get_customer_credit_summary, get_sales_invoice,
+    issue_sales_invoice, reject_sales_order_credit,
 )
 
 
@@ -117,6 +118,51 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
                 credit_currency="IRR",
                 enabled=True,
             )
+
+    def test_invoice_numbering_and_tax_discount_freight_commission(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=0,
+            credit_currency="IRR",
+            enabled=False,
+        )
+        order_id = self._new_order(order_no="ORD-INVOICE", qty="2", price=7500)
+        confirm_sales_order(order_id=order_id)
+        invoice_id = issue_sales_invoice(
+            order_id=order_id,
+            discount_minor=1000,
+            tax_rate_bps=900,
+            freight_minor=500,
+            salesperson_person_id=self.person_id,
+            commission_rate_bps=500,
+            created_by=None,
+        )
+        invoice = get_sales_invoice(invoice_id)
+        self.assertTrue(invoice["invoice_no"].startswith("CREDIT-TEST-INV-"))
+        self.assertEqual(invoice["subtotal_minor"], 15000)
+        self.assertEqual(invoice["discount_minor"], 1000)
+        self.assertEqual(invoice["taxable_minor"], 14000)
+        self.assertEqual(invoice["tax_minor"], 1260)
+        self.assertEqual(invoice["freight_minor"], 500)
+        self.assertEqual(invoice["total_minor"], 15760)
+        self.assertEqual(invoice["commission_minor"], 700)
+        self.assertEqual(len(invoice["lines"]), 1)
+        with self.assertRaises(SalesRuleError):
+            issue_sales_invoice(order_id=order_id)
+
+    def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=0,
+            credit_currency="IRR",
+            enabled=False,
+        )
+        order_id = self._new_order(order_no="ORD-BAD-INVOICE", qty="1", price=5000)
+        confirm_sales_order(order_id=order_id)
+        with self.assertRaises(SalesRuleError):
+            issue_sales_invoice(order_id=order_id, discount_minor=5001)
+        with self.assertRaises(SalesRuleError):
+            issue_sales_invoice(order_id=order_id, tax_rate_bps=10001)
 
     def test_over_limit_order_waits_for_approval_before_stock_reservation(self):
         order_id = self._new_order()

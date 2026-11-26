@@ -41,9 +41,10 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.bank = LedgerAccount(organization_id=org.id, code="1020", title="Bank", account_type="asset", currency="IRR", is_active=True)
             self.tax = LedgerAccount(organization_id=org.id, code="1405", title="Recoverable purchase tax", account_type="asset", currency="IRR", is_active=True)
             self.wip = LedgerAccount(organization_id=org.id, code="1305", title="Production work in progress", account_type="asset", currency="IRR", is_active=True)
-            db.add_all([self.ap, self.expense, self.cash, self.bank, self.tax, self.wip])
+            self.raw_inventory = LedgerAccount(organization_id=org.id, code="1300", title="Raw material inventory", account_type="asset", currency="IRR", is_active=True)
+            db.add_all([self.ap, self.expense, self.cash, self.bank, self.tax, self.wip, self.raw_inventory])
             db.flush()
-            self.ap_id, self.expense_id, self.cash_id, self.bank_id, self.tax_id, self.wip_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id, self.tax.id, self.wip.id
+            self.ap_id, self.expense_id, self.cash_id, self.bank_id, self.tax_id, self.wip_id, self.raw_inventory_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id, self.tax.id, self.wip.id, self.raw_inventory.id
         self.supplier_id = create_supplier_account(
             organization_id=self.org_id, person_id=self.person_id,
             account_code="SUP-AP", payment_terms_days=30, currency="IRR")
@@ -650,6 +651,84 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 production_wip_account_id=self.wip_id,
                 finished_goods_inventory_account_id=self.expense_id,
             )
+
+
+    def test_received_accepted_goods_bill_posts_to_raw_material_inventory(self):
+        now = datetime.now(timezone.utc)
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id,
+            accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id,
+            raw_material_inventory_account_id=self.raw_inventory_id,
+            production_wip_account_id=self.wip_id,
+        )
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-RAW-ASSET-01",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "5", "unit_price_minor": 1200}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-RAW-ASSET-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "5", "lot_code": "RAW-ASSET-ROLL-01"}],
+        )
+        with db_module.session_scope() as db:
+            receipt_line = db.scalar(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+            receipt_line_id = receipt_line.id
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-RAW-ASSET-01", invoice_date=now,
+            purchase_order_id=order_id,
+            lines=[{"description": "Accepted fabric", "quantity": "5",
+                    "unit_price_minor": 1200, "purchase_order_line_id": po_line_id}],
+        )
+        journal_id = post_supplier_bill(bill_id)
+        with db_module.session_scope() as db:
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal_id)))
+            self.assertEqual(sum(x.debit_minor for x in lines if x.account_id == self.raw_inventory_id), 6000)
+            self.assertEqual(sum(x.debit_minor for x in lines if x.account_id == self.expense_id), 0)
+            self.assertEqual(sum(x.credit_minor for x in lines if x.account_id == self.ap_id), 6000)
+
+    def test_raw_material_capitalization_rejects_unaccepted_receipt(self):
+        now = datetime.now(timezone.utc)
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id,
+            accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id,
+            raw_material_inventory_account_id=self.raw_inventory_id,
+            production_wip_account_id=self.wip_id,
+        )
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-RAW-HOLD-01",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "2", "unit_price_minor": 900}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-RAW-HOLD-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "2", "lot_code": "RAW-HOLD-ROLL-01"}],
+        )
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-RAW-HOLD-01", invoice_date=now,
+            purchase_order_id=order_id,
+            lines=[{"description": "Uninspected fabric", "quantity": "2",
+                    "unit_price_minor": 900, "purchase_order_line_id": po_line_id}],
+        )
+        with self.assertRaises(PayablesRuleError):
+            post_supplier_bill(bill_id)
 
 
 if __name__ == "__main__":

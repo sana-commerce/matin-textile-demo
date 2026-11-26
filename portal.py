@@ -6,6 +6,7 @@ from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, quote
+from sana_storage import connect_database
 
 BASE = Path(__file__).resolve().parent
 DB = Path(os.environ.get('MATIN_DB_PATH', str(BASE / 'data' / 'matin_textile.sqlite3')))
@@ -28,11 +29,7 @@ def auth_succeeded(ip, kind):
 
 
 def db():
-    c = sqlite3.connect(DB, timeout=20)
-    c.row_factory = sqlite3.Row
-    c.execute('PRAGMA foreign_keys=ON')
-    c.execute('PRAGMA busy_timeout=20000')
-    return c
+    return connect_database(DB, timeout=20)
 
 
 def esc(x):

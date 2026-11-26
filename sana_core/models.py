@@ -693,6 +693,26 @@ class ProductionOperation(Base):
     __table_args__ = (UniqueConstraint("production_order_id", "sequence_no", name="uq_production_operation_sequence"),)
 
 
+class ProductionWasteDisposition(Base):
+    """Append-only classification of measured production process waste."""
+    __tablename__ = "production_waste_dispositions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    operation_id: Mapped[str] = mapped_column(ForeignKey("production_operations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reference: Mapped[str] = mapped_column(String(100), nullable=False)
+    disposition: Mapped[str] = mapped_column(String(24), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    recovered_stock_item_id: Mapped[str | None] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"))
+    recovered_lot_id: Mapped[str | None] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), unique=True)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "reference", name="uq_production_waste_org_reference"),
+        Index("ix_production_waste_operation", "operation_id"),
+    )
+
+
 class ProductionMaterialRequirement(Base):
     __tablename__ = "production_material_requirements"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

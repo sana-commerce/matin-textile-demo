@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
-    AuditEvent, CustomerAccount, InventoryLot, InventoryReservation, Organization, Person,
-    PriceList, PriceListItem, SalesDocumentSequence, SalesInvoice, SalesInvoiceLine,
-    SalesOrder, SalesOrderLine, SalesOrderLineReservation, StockItem,
+    AuditEvent, CustomerAccount, InventoryLot, InventoryReservation, JournalEntry, JournalLine,
+    LedgerAccount, Organization, Person, PriceList, PriceListItem, SalesDocumentSequence,
+    SalesInvoice, SalesInvoiceAccountingRule, SalesInvoiceLine, SalesOrder, SalesOrderLine,
+    SalesOrderLineReservation, StockItem,
 )
 
 
@@ -600,3 +601,189 @@ def get_sales_invoice(invoice_id: str) -> dict:
                 "currency": line.currency,
             } for line in lines],
         }
+
+
+def configure_sales_invoice_accounting(
+    *,
+    organization_id: str,
+    receivable_account_id: str,
+    sales_revenue_account_id: str,
+    tax_payable_account_id: str | None = None,
+    freight_revenue_account_id: str | None = None,
+    commission_expense_account_id: str | None = None,
+    commission_payable_account_id: str | None = None,
+) -> str:
+    """Configure ledger mappings per organization; no global account codes are assumed."""
+    if receivable_account_id == sales_revenue_account_id:
+        raise SalesRuleError("Receivable and revenue accounts must be different.")
+    if bool(commission_expense_account_id) != bool(commission_payable_account_id):
+        raise SalesRuleError("Both commission expense and commission payable accounts must be configured together.")
+    ids = {
+        receivable_account_id, sales_revenue_account_id,
+        *([tax_payable_account_id] if tax_payable_account_id else []),
+        *([freight_revenue_account_id] if freight_revenue_account_id else []),
+        *([commission_expense_account_id] if commission_expense_account_id else []),
+        *([commission_payable_account_id] if commission_payable_account_id else []),
+    }
+    with session_scope() as db:
+        accounts = list(db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(ids),
+            LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+        )))
+        if {account.id for account in accounts} != ids:
+            raise SalesRuleError("Every invoice ledger account must be active and belong to this organization.")
+        if len({account.currency for account in accounts}) != 1:
+            raise SalesRuleError("All invoice ledger accounts must use the same currency.")
+        rule = db.scalar(select(SalesInvoiceAccountingRule).where(
+            SalesInvoiceAccountingRule.organization_id == organization_id
+        ).with_for_update())
+        values = {
+            "receivable_account_id": receivable_account_id,
+            "sales_revenue_account_id": sales_revenue_account_id,
+            "tax_payable_account_id": tax_payable_account_id,
+            "freight_revenue_account_id": freight_revenue_account_id,
+            "commission_expense_account_id": commission_expense_account_id,
+            "commission_payable_account_id": commission_payable_account_id,
+            "is_active": True,
+        }
+        if rule is None:
+            rule = SalesInvoiceAccountingRule(organization_id=organization_id, **values)
+            db.add(rule)
+        else:
+            for key, value in values.items():
+                setattr(rule, key, value)
+        db.flush()
+        return rule.id
+
+
+def post_sales_invoice_journal(
+    *,
+    invoice_id: str,
+    created_by: str | None = None,
+) -> str:
+    """Post an invoice and its receivable/revenue/tax/freight/commission journal atomically."""
+    from .finance import validate_journal_lines
+
+    with session_scope() as db:
+        invoice = db.scalar(select(SalesInvoice).where(
+            SalesInvoice.id == invoice_id
+        ).with_for_update())
+        if invoice is None or invoice.status != "issued":
+            raise SalesRuleError("Only an issued sales invoice can be posted.")
+        if invoice.accounting_journal_entry_id:
+            return invoice.accounting_journal_entry_id
+        rule = db.scalar(select(SalesInvoiceAccountingRule).where(
+            SalesInvoiceAccountingRule.organization_id == invoice.organization_id,
+            SalesInvoiceAccountingRule.is_active.is_(True),
+        ))
+        if rule is None:
+            raise SalesRuleError("Sales invoice accounting is not configured for this organization.")
+        required = {rule.receivable_account_id, rule.sales_revenue_account_id}
+        if invoice.tax_minor:
+            if not rule.tax_payable_account_id:
+                raise SalesRuleError("A tax payable account is required for invoices with tax.")
+            required.add(rule.tax_payable_account_id)
+        if invoice.freight_minor:
+            if not rule.freight_revenue_account_id:
+                raise SalesRuleError("A freight revenue account is required for invoices with freight.")
+            required.add(rule.freight_revenue_account_id)
+        if invoice.commission_minor:
+            if not rule.commission_expense_account_id or not rule.commission_payable_account_id:
+                raise SalesRuleError("Commission expense and payable accounts are required for this invoice.")
+            required.update({rule.commission_expense_account_id, rule.commission_payable_account_id})
+        accounts = {
+            account.id: account
+            for account in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_(required),
+                LedgerAccount.organization_id == invoice.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))
+        }
+        if set(accounts) != required:
+            raise SalesRuleError("An invoice ledger account is inactive or belongs to another organization.")
+        if any(account.currency != invoice.currency for account in accounts.values()):
+            raise SalesRuleError("Invoice ledger account currency does not match the invoice.")
+        lines = [
+            JournalLine(
+                account_id=rule.receivable_account_id,
+                description=f"Accounts receivable — {invoice.invoice_no}",
+                debit_minor=int(invoice.total_minor),
+                credit_minor=0,
+                currency=invoice.currency,
+            ),
+            JournalLine(
+                account_id=rule.sales_revenue_account_id,
+                description=f"Sales revenue — {invoice.invoice_no}",
+                debit_minor=0,
+                credit_minor=int(invoice.taxable_minor),
+                currency=invoice.currency,
+            ),
+        ]
+        if invoice.tax_minor:
+            lines.append(JournalLine(
+                account_id=rule.tax_payable_account_id,
+                description=f"Sales tax — {invoice.invoice_no}",
+                debit_minor=0,
+                credit_minor=int(invoice.tax_minor),
+                currency=invoice.currency,
+            ))
+        if invoice.freight_minor:
+            lines.append(JournalLine(
+                account_id=rule.freight_revenue_account_id,
+                description=f"Freight revenue — {invoice.invoice_no}",
+                debit_minor=0,
+                credit_minor=int(invoice.freight_minor),
+                currency=invoice.currency,
+            ))
+        if invoice.commission_minor:
+            lines.extend([
+                JournalLine(
+                    account_id=rule.commission_expense_account_id,
+                    description=f"Sales commission expense — {invoice.invoice_no}",
+                    debit_minor=int(invoice.commission_minor),
+                    credit_minor=0,
+                    currency=invoice.currency,
+                ),
+                JournalLine(
+                    account_id=rule.commission_payable_account_id,
+                    description=f"Sales commission payable — {invoice.invoice_no}",
+                    debit_minor=0,
+                    credit_minor=int(invoice.commission_minor),
+                    currency=invoice.currency,
+                ),
+            ])
+        validate_journal_lines(lines)
+        entry = JournalEntry(
+            organization_id=invoice.organization_id,
+            branch_id=invoice.branch_id,
+            entry_no=f"SI-{invoice.id[:28]}",
+            entry_date=invoice.invoice_date,
+            description=f"Sales invoice {invoice.invoice_no}",
+            status="draft",
+            source_type="sales_invoice",
+            source_id=invoice.id,
+            created_by=created_by,
+        )
+        db.add(entry)
+        db.flush()
+        for line in lines:
+            line.journal_entry_id = entry.id
+            db.add(line)
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        invoice.accounting_journal_entry_id = entry.id
+        db.add(AuditEvent(
+            organization_id=invoice.organization_id,
+            actor_user_id=created_by,
+            event_code="sales.invoice.accounting_posted",
+            entity_type="sales_invoice",
+            entity_id=invoice.id,
+            details={
+                "invoice_no": invoice.invoice_no,
+                "journal_entry_id": entry.id,
+                "total_minor": int(invoice.total_minor),
+                "commission_minor": int(invoice.commission_minor),
+            },
+        ))
+        return entry.id

@@ -6,10 +6,19 @@
 - Configurable ordered production operations.
 - Internal or outsourced operations with a named processor/subcontractor.
 - Material requirement records linked to stock items.
+- FIFO reservation of quality-approved inventory lots against production material requirements.
+- Atomic issue of reserved materials into production, with source-lot movements and issued-quantity reconciliation.
+- The first production operation is blocked until all planned material requirements have been issued.
 - Sequential operation release and execution controls.
 - Per-operation input, output and waste quantities.
 - Final-stage output receipt creates a new inventory lot and stock movement.
 - Production output is received in a pending-inspection quality state and is not immediately available for sale.
+
+## Service entry points
+
+- `reserve_production_materials(...)` allocates FIFO lots and reserves all remaining material requirements atomically.
+- `issue_production_materials(...)` consumes the reserved lots, creates issue movements and updates issued quantities.
+- `start_production_operation(...)` blocks the first operation until planned materials are issued.
 
 ## Invariants
 
@@ -25,7 +34,6 @@
 
 ## Not yet delivered
 
-- Material reservation and issue from inventory against production requirements.
 - Work-in-progress stock tracking and inter-stage locations.
 - Subcontractor dispatch, custody, service charges, delivery and reconciliation.
 - Partial batch processing and multiple output lots per operation.

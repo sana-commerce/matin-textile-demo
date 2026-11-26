@@ -148,6 +148,12 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             ))
             self.assertEqual(bill_line.production_subcontractor_dispatch_id, dispatch_id)
             self.assertEqual(bill_line.line_total_minor, 52000)
+        draft_cost_rows = get_production_subcontracting_cost_summary(
+            organization_id=self.org_id,
+        )
+        draft_match = next(row for row in draft_cost_rows if row["dispatch_id"] == dispatch_id)
+        self.assertEqual(draft_match["actual_bill_status"], "draft")
+        self.assertEqual(draft_match["accounting_status"], "draft")
         journal_id = post_supplier_bill(bill_id)
         with db_module.session_scope() as db:
             bill = db.get(SupplierBill, bill_id)

@@ -474,6 +474,7 @@ class SalesInvoice(Base, TimestampMixin):
     invoice_no: Mapped[str] = mapped_column(String(100), nullable=False)
     invoice_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="issued", nullable=False)
     currency: Mapped[str] = mapped_column(String(12), nullable=False)
     customer_name_snapshot: Mapped[str] = mapped_column(String(240), nullable=False)

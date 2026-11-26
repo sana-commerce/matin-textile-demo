@@ -823,7 +823,10 @@ class SupplierClaim(Base, TimestampMixin):
     resolution: Mapped[str | None] = mapped_column(Text)
     follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    __table_args__ = (\n        UniqueConstraint("organization_id", "supplier_account_id", "claim_no", name="uq_supplier_claim_no"),\n        UniqueConstraint("supplier_credit_note_id", name="uq_supplier_claim_credit_note"),\n    )
+    __table_args__ = (
+        UniqueConstraint("organization_id", "supplier_account_id", "claim_no", name="uq_supplier_claim_no"),
+        UniqueConstraint("supplier_credit_note_id", name="uq_supplier_claim_credit_note"),
+    )
 
 
 class SupplierClaimEvidence(Base):

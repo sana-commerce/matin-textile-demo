@@ -23,12 +23,6 @@ services:
         value: "43200"
       - key: SANA_PASSWORD_ITERATIONS
         value: "600000"
-      - key: SANA_SMSIR_API_KEY
-        sync: false
-      - key: SANA_SMSIR_RESET_TEMPLATE_ID
-        sync: false
-      - key: SANA_SMSIR_RESET_PARAMETER_NAME
-        value: CODE
 
 databases:
   - name: sana-foundation-db-test

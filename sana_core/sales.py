@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
@@ -534,6 +534,7 @@ def issue_sales_invoice(
             invoice_no=invoice_no,
             invoice_date=now,
             issued_at=now,
+            due_date=now + timedelta(days=max(0, int(customer.payment_terms_days))),
             status="issued",
             currency=order.currency,
             customer_name_snapshot=person.display_name,
@@ -591,11 +592,15 @@ def get_sales_invoice(invoice_id: str) -> dict:
         lines = list(db.scalars(select(SalesInvoiceLine).where(
             SalesInvoiceLine.invoice_id == invoice.id
         ).order_by(SalesInvoiceLine.id)))
+        paid_minor = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
         return {
             "id": invoice.id,
             "invoice_no": invoice.invoice_no,
             "status": invoice.status,
             "invoice_date": invoice.invoice_date,
+            "due_date": invoice.due_date,
             "customer_name": invoice.customer_name_snapshot,
             "currency": invoice.currency,
             "subtotal_minor": int(invoice.subtotal_minor),
@@ -605,6 +610,8 @@ def get_sales_invoice(invoice_id: str) -> dict:
             "tax_minor": int(invoice.tax_minor),
             "freight_minor": int(invoice.freight_minor),
             "total_minor": int(invoice.total_minor),
+            "paid_minor": paid_minor,
+            "outstanding_minor": max(0, int(invoice.total_minor) - paid_minor),
             "salesperson_person_id": invoice.salesperson_person_id,
             "commission_rate_bps": int(invoice.commission_rate_bps),
             "commission_minor": int(invoice.commission_minor),
@@ -1052,4 +1059,72 @@ def get_customer_receipt_summary(receipt_id: str) -> dict:
             "unallocated_minor": int(receipt.amount_minor) - allocated,
             "currency": receipt.currency,
             "method": receipt.method,
+        }
+
+
+def get_customer_receivables_report(
+    *,
+    organization_id: str,
+    customer_account_id: str | None = None,
+    as_of: datetime | None = None,
+) -> dict:
+    """Return invoice-level open receivables and aging buckets without mixing currencies."""
+    cutoff = as_of or datetime.now(timezone.utc)
+    statement = select(SalesInvoice).where(
+        SalesInvoice.organization_id == organization_id,
+        SalesInvoice.status.in_({"issued", "partially_paid"}),
+    )
+    if customer_account_id:
+        statement = statement.where(SalesInvoice.customer_account_id == customer_account_id)
+    with session_scope() as db:
+        invoices = list(db.scalars(statement.order_by(SalesInvoice.due_date, SalesInvoice.invoice_no)))
+        totals: dict[str, dict[str, int]] = {}
+        rows = []
+        for invoice in invoices:
+            paid = int(db.scalar(select(
+                func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+            ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+            outstanding = max(0, int(invoice.total_minor) - paid)
+            if outstanding == 0:
+                continue
+            overdue_days = max(0, (cutoff.date() - invoice.due_date.date()).days)
+            if overdue_days == 0:
+                bucket = "not_due"
+            elif overdue_days <= 30:
+                bucket = "days_1_30"
+            elif overdue_days <= 60:
+                bucket = "days_31_60"
+            elif overdue_days <= 90:
+                bucket = "days_61_90"
+            else:
+                bucket = "over_90_days"
+            currency_totals = totals.setdefault(invoice.currency, {
+                "outstanding_minor": 0,
+                "not_due": 0,
+                "days_1_30": 0,
+                "days_31_60": 0,
+                "days_61_90": 0,
+                "over_90_days": 0,
+            })
+            currency_totals["outstanding_minor"] += outstanding
+            currency_totals[bucket] += outstanding
+            rows.append({
+                "invoice_id": invoice.id,
+                "invoice_no": invoice.invoice_no,
+                "customer_account_id": invoice.customer_account_id,
+                "customer_name": invoice.customer_name_snapshot,
+                "invoice_date": invoice.invoice_date,
+                "due_date": invoice.due_date,
+                "currency": invoice.currency,
+                "total_minor": int(invoice.total_minor),
+                "paid_minor": paid,
+                "outstanding_minor": outstanding,
+                "overdue_days": overdue_days,
+                "aging_bucket": bucket,
+            })
+        return {
+            "as_of": cutoff.date().isoformat(),
+            "organization_id": organization_id,
+            "rows": rows,
+            "totals_by_currency": totals,
         }

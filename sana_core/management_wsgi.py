@@ -253,6 +253,22 @@ def create_management_wsgi_app():
         path = environ.get("PATH_INFO", "/")
         if path == "/manage/":
             path = "/manage"
+        if path == "/healthz":
+            try:
+                from .db import database_health
+                database_health()
+            except Exception:
+                start_response("503 Service Unavailable", [
+                    ("Content-Type", "text/plain; charset=utf-8"),
+                    ("Cache-Control", "no-store"),
+                ])
+                return [b"unhealthy"]
+            start_response("200 OK", [
+                ("Content-Type", "text/plain; charset=utf-8"),
+                ("Cache-Control", "no-store"),
+            ])
+            return [b"ok"]
+
         cfg = settings()
         raw = _cookie(environ, cfg.session_cookie_name)
         csrf_cookie = _cookie(environ, cfg.session_cookie_name + "_csrf")

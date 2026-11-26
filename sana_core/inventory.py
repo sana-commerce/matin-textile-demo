@@ -26,7 +26,10 @@ def _quantity(value) -> Decimal:
         raise InventoryRuleError("Quantity must be a valid decimal number.")
     if not quantity.is_finite() or quantity <= 0:
         raise InventoryRuleError("Quantity must be greater than zero.")
-    rounded = quantity.quantize(Decimal("0.001"))\n    if rounded <= 0:\n        raise InventoryRuleError("Quantity is below the supported precision of 0.001.")\n    return rounded
+    rounded = quantity.quantize(Decimal("0.001"))
+    if rounded <= 0:
+        raise InventoryRuleError("Quantity is below the supported precision of 0.001.")
+    return rounded
 
 
 def receive_lot(

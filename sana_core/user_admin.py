@@ -136,19 +136,21 @@ def create_or_assign_user(
             raise UserAdminError("این حساب کاربری غیرفعال است؛ ابتدا باید از مسیر امن فعال‌سازی شود.")
         elif password:
             raise UserAdminError("برای حساب موجود، گذرواژه از این فرم تغییر نمی‌کند.")
-        existing = db.scalar(select(Membership.id).where(
+        existing = db.scalar(select(Membership).where(
             Membership.user_id == user.id,
             Membership.organization_id == organization_id,
             Membership.branch_id == target_branch_id,
             Membership.role_id == role_id,
-            Membership.is_active.is_(True),
         ))
-        if existing:
+        if existing and existing.is_active:
             raise UserAdminError("این کاربر از قبل همین نقش و محدوده دسترسی را دارد.")
-        db.add(Membership(
-            user_id=user.id, organization_id=organization_id,
-            branch_id=target_branch_id, role_id=role_id, is_active=True,
-        ))
+        if existing:
+            existing.is_active = True
+        else:
+            db.add(Membership(
+                user_id=user.id, organization_id=organization_id,
+                branch_id=target_branch_id, role_id=role_id, is_active=True,
+            ))
         user_id = user.id
     record_event(
         organization_id=organization_id, branch_id=target_branch_id,

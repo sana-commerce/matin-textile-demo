@@ -11,11 +11,12 @@ from sana_core.models import (
     Base, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, StockItem,
     StockLocation, SupplierAccount, PurchaseReceiptLine, SupplierReturn,
+    LedgerAccount, SupplierAccountingRule, JournalEntry, JournalLine,
 )
 from sana_core.purchasing import (
     PurchasingRuleError, create_purchase_order, create_supplier_account,
     receive_purchase_order, inspect_purchase_receipt,
-    create_supplier_return, post_supplier_return,
+    create_supplier_return, post_supplier_return, allocate_purchase_landed_cost,
 )
 
 
@@ -330,6 +331,77 @@ class PurchasingIntegrationTests(unittest.TestCase):
             post_supplier_return(return_id)
         with db_module.session_scope() as db:
             self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, Decimal("5.000"))
+
+
+    def test_landed_cost_is_allocated_by_accepted_quantity_and_capitalized(self):
+        supplier_id = create_supplier_account(
+            organization_id=self.organization_id, person_id=self.person_id,
+            account_code="SUP-LANDED",
+        )
+        with db_module.session_scope() as db:
+            inventory = LedgerAccount(
+                organization_id=self.organization_id, code="1300", title="Raw materials",
+                account_type="asset", currency="IRR", is_active=True,
+            )
+            payable = LedgerAccount(
+                organization_id=self.organization_id, code="2100", title="Payables",
+                account_type="liability", currency="IRR", is_active=True,
+            )
+            expense = LedgerAccount(
+                organization_id=self.organization_id, code="5100", title="Purchases",
+                account_type="expense", currency="IRR", is_active=True,
+            )
+            db.add_all([inventory, payable, expense])
+            db.flush()
+            inventory_id, payable_id, expense_id = inventory.id, payable.id, expense.id
+        from sana_core.payables import configure_supplier_accounting_rule
+        configure_supplier_accounting_rule(
+            organization_id=self.organization_id,
+            accounts_payable_account_id=payable_id,
+            purchase_expense_account_id=expense_id,
+            raw_material_inventory_account_id=inventory_id,
+        )
+        order_id = create_purchase_order(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            order_no="PO-LANDED-01",
+            lines=[{"stock_item_id": self.item_id, "quantity": "40", "unit_price_minor": 500}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-LANDED-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "40", "lot_code": "LANDED-ROLL-01"}],
+        )
+        with db_module.session_scope() as db:
+            receipt_line_id = db.scalar(select(PurchaseReceiptLine.id).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
+        landed_id = allocate_purchase_landed_cost(
+            receipt_id=receipt_id, reference="FREIGHT-INV-001",
+            amount_minor=4000,
+        )
+        with db_module.session_scope() as db:
+            line = db.get(PurchaseReceiptLine, receipt_line_id)
+            self.assertEqual(Decimal(str(line.landed_cost_minor_per_unit)), Decimal("100.000000"))
+            landed_entry = db.scalar(select(JournalEntry).where(
+                JournalEntry.source_type == "purchase_landed_cost",
+                JournalEntry.source_id == receipt_id,
+            ))
+            self.assertIsNotNone(landed_entry)
+            ledger = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == landed_entry.id)))
+            self.assertEqual(sum(x.debit_minor for x in ledger if x.account_id == inventory_id), 4000)
+            self.assertEqual(sum(x.credit_minor for x in ledger if x.account_id == expense_id), 4000)
+        with self.assertRaises(PurchasingRuleError):
+            allocate_purchase_landed_cost(
+                receipt_id=receipt_id, reference="FREIGHT-INV-001",
+                amount_minor=4000,
+            )
 
 
 if __name__ == "__main__":

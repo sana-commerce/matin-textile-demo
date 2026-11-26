@@ -320,6 +320,7 @@ def transition_issued_check(
                 linked_payment.status = "posted"
                 linked_payment.accounting_journal_entry_id = entry.id
                 linked_payment.payment_date = datetime.now(timezone.utc)
+                db.flush()
                 for allocation in allocations:
                     bill = db.scalar(select(SupplierBill).where(
                         SupplierBill.id == allocation.supplier_bill_id).with_for_update())

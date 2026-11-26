@@ -19,7 +19,7 @@ from .db import session_scope
 from .models import Branch, Membership, Organization, User
 from .security import (
     create_session, get_session_context, has_permission, revoke_session,
-    set_session_context, verify_csrf, verify_password,
+    set_session_context, verify_csrf, verify_password,\n    login_is_throttled, record_failed_login, clear_login_failures,
 )
 from .reporting_wsgi import create_reports_wsgi_app
 
@@ -231,13 +231,23 @@ def create_management_wsgi_app():
                     fresh = _csrf_token()
                     return _reply(start_response, 400, _login_page(fresh, "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."), [("Set-Cookie", _csrf_cookie(fresh))])
                 username, password = form.get("username", "").strip(), form.get("password", "")
+                ip_address = environ.get("REMOTE_ADDR")
+                if login_is_throttled(username, ip_address):
+                    fresh = _csrf_token()
+                    return _reply(
+                        start_response, 429,
+                        _login_page(fresh, "تعداد تلاش‌های ورود بیش از حد مجاز است. ۱۵ دقیقه دیگر دوباره تلاش کنید."),
+                        [("Set-Cookie", _csrf_cookie(fresh)), ("Retry-After", "900")],
+                    )
                 with session_scope() as db:
                     user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
                     valid = bool(user and verify_password(password, user.password_hash))
                     uid = user.id if valid else None
                 if not valid:
+                    record_failed_login(username, ip_address, environ.get("HTTP_USER_AGENT"))
                     fresh = _csrf_token()
                     return _reply(start_response, 401, _login_page(fresh, "نام کاربری یا گذرواژه صحیح نیست."), [("Set-Cookie", _csrf_cookie(fresh))])
+                clear_login_failures(username, ip_address)
                 raw_token, csrf_token = create_session(
                     uid, ip_address=environ.get("REMOTE_ADDR"),
                     user_agent=environ.get("HTTP_USER_AGENT"),

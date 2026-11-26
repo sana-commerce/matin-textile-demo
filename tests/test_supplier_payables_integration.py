@@ -731,5 +731,62 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             post_supplier_bill(bill_id)
 
 
+    def test_purchase_price_variance_is_separate_from_inventory_value(self):
+        now = datetime.now(timezone.utc)
+        with db_module.session_scope() as db:
+            variance = LedgerAccount(
+                organization_id=self.org_id, code="5190",
+                title="Purchase price variance", account_type="expense",
+                currency="IRR", is_active=True,
+            )
+            db.add(variance)
+            db.flush()
+            variance_id = variance.id
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id,
+            accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id,
+            raw_material_inventory_account_id=self.raw_inventory_id,
+            purchase_price_variance_account_id=variance_id,
+            production_wip_account_id=self.wip_id,
+        )
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-PRICE-VAR-01",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "5", "unit_price_minor": 1200}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-PRICE-VAR-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "5", "lot_code": "PRICE-VAR-ROLL-01"}],
+        )
+        with db_module.session_scope() as db:
+            receipt_line_id = db.scalar(select(PurchaseReceiptLine.id).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-PRICE-VAR-01", invoice_date=now,
+            purchase_order_id=order_id,
+            lines=[{"description": "Fabric with supplier price increase",
+                    "quantity": "5", "unit_price_minor": 1300,
+                    "purchase_order_line_id": po_line_id}],
+        )
+        journal_id = post_supplier_bill(bill_id)
+        self.assertEqual(post_supplier_bill(bill_id), journal_id)
+        with db_module.session_scope() as db:
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal_id)))
+            self.assertEqual(sum(x.debit_minor for x in lines if x.account_id == self.raw_inventory_id), 6000)
+            self.assertEqual(sum(x.debit_minor for x in lines if x.account_id == variance_id), 500)
+            self.assertEqual(sum(x.credit_minor for x in lines if x.account_id == self.ap_id), 6500)
+
+
 if __name__ == "__main__":
     unittest.main()

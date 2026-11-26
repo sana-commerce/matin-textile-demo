@@ -156,7 +156,7 @@ def set_session_context(
             Membership.organization_id == organization_id,
             Membership.is_active.is_(True),
             Organization.is_active.is_(True),
-            ((Membership.branch_id == branch_id) if branch_id else Membership.branch_id.is_(None)),
+            (((Membership.branch_id == branch_id) | Membership.branch_id.is_(None)) if branch_id else Membership.branch_id.is_(None)),
         ).limit(1))
         if not membership:
             return False

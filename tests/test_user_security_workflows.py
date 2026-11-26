@@ -261,3 +261,14 @@ def test_branch_manager_cannot_reset_a_shared_account_across_businesses(monkeypa
             target_user_id=ids["shared"],
         )
     engine.dispose()
+
+
+def test_non_owner_manager_cannot_reset_organization_owner_password(monkeypatch):
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    with pytest.raises(PasswordRecoveryError, match="مالک سازمان"):
+        issue_password_reset(
+            actor_id=ids["manager"], organization_id=ids["org_a"],
+            target_user_id=ids["owner"],
+        )
+    engine.dispose()

@@ -439,3 +439,110 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_accounted_recovered_scrap_can_be_reused_as_material_with_cost_trace(self):
+        # First production run creates a recoverable scrap lot.
+        source_order = create_production_order(
+            organization_id=self.org_id, order_no="PROD-SCRAP-SOURCE",
+            output_stock_item_id=self.output_id, planned_quantity="1",
+        )
+        source_operation = add_production_operation(
+            production_order_id=source_order, sequence_no=1,
+            operation_code="CUT-SCRAP", title="Cutting", processing_type="cutting",
+        )
+        release_production_order(production_order_id=source_order)
+        start_production_operation(operation_id=source_operation)
+        complete_production_operation(
+            operation_id=source_operation, input_quantity="1",
+            output_quantity="0.5", waste_quantity="0.5",
+            output_location_id=self.location_id, output_lot_code="SCRAP-SOURCE-OUTPUT",
+        )
+        with db_module.session_scope() as db:
+            scrap_item = StockItem(
+                organization_id=self.org_id, sku="SCRAP-REUSE",
+                title="Recovered textile offcuts", base_unit="meter",
+                item_type="raw_material",
+            )
+            ap = LedgerAccount(organization_id=self.org_id, code="2100", title="Payables", account_type="liability", currency="IRR")
+            expense = LedgerAccount(organization_id=self.org_id, code="5100", title="Purchases", account_type="expense", currency="IRR")
+            wip = LedgerAccount(organization_id=self.org_id, code="1305", title="Production WIP", account_type="asset", currency="IRR")
+            scrap_asset = LedgerAccount(organization_id=self.org_id, code="1310", title="Recoverable scrap", account_type="asset", currency="IRR")
+            waste_expense = LedgerAccount(organization_id=self.org_id, code="5205", title="Production waste", account_type="expense", currency="IRR")
+            db.add_all([scrap_item, ap, expense, wip, scrap_asset, waste_expense])
+            db.flush()
+            scrap_item_id = scrap_item.id
+            account_ids = (ap.id, expense.id, wip.id, scrap_asset.id, waste_expense.id)
+        from sana_core.payables import configure_supplier_accounting_rule
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id,
+            accounts_payable_account_id=account_ids[0],
+            purchase_expense_account_id=account_ids[1],
+            production_wip_account_id=account_ids[2],
+            production_waste_expense_account_id=account_ids[4],
+            recoverable_waste_inventory_account_id=account_ids[3],
+        )
+        disposition = record_production_waste_disposition(
+            operation_id=source_operation, reference="SCRAP-TO-REUSE-001",
+            disposition="recoverable", quantity="0.5",
+            recovered_stock_item_id=scrap_item_id,
+            recovery_location_id=self.location_id,
+        )
+        inspect_recovered_scrap_lot(
+            lot_id=disposition["recovered_lot_id"], outcome="accepted",
+        )
+        waste_post = post_production_waste_accounting(
+            disposition_id=disposition["disposition_id"],
+            amount_minor=1000, currency="IRR",
+        )
+
+        # A second production order consumes the recovered lot. Its exact
+        # carrying value moves from scrap inventory to the new order's WIP.
+        reuse_order = create_production_order(
+            organization_id=self.org_id, order_no="PROD-SCRAP-REUSE",
+            output_stock_item_id=self.output_id, planned_quantity="0.5",
+        )
+        reuse_operation = add_production_operation(
+            production_order_id=reuse_order, sequence_no=1,
+            operation_code="REUSE-CUT", title="Reuse recovered offcuts",
+            processing_type="cutting",
+        )
+        requirement = add_material_requirement(
+            production_order_id=reuse_order, stock_item_id=scrap_item_id,
+            required_quantity="0.5", base_unit="meter",
+        )
+        release_production_order(production_order_id=reuse_order)
+        reserved = reserve_production_materials(production_order_id=reuse_order)
+        self.assertEqual(reserved["reserved_by_requirement"][requirement], "0.500")
+        issued = issue_production_materials(production_order_id=reuse_order)
+        self.assertEqual(issued[requirement], "0.500")
+
+        with db_module.session_scope() as db:
+            lot = db.get(InventoryLot, disposition["recovered_lot_id"])
+            self.assertEqual(lot.quantity_on_hand, Decimal("0.000"))
+            movement = db.scalar(select(InventoryMovement).where(
+                InventoryMovement.lot_id == lot.id,
+                InventoryMovement.movement_type == "production_issue",
+            ))
+            self.assertEqual(movement.quantity_delta, Decimal("-0.500"))
+            journal = db.scalar(select(JournalEntry).where(
+                JournalEntry.source_type == "production_material_issue",
+                JournalEntry.source_id == reuse_order,
+            ))
+            self.assertIsNotNone(journal)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal.id,
+            )))
+            self.assertEqual(sum(line.debit_minor for line in lines), 1000)
+            self.assertEqual(sum(line.credit_minor for line in lines), 1000)
+            self.assertEqual(
+                {line.account_id for line in lines},
+                {account_ids[2], account_ids[3]},
+            )
+            audit = db.scalar(select(AuditEvent).where(
+                AuditEvent.event_code == "production.materials.accounted_issue",
+                AuditEvent.entity_id == reuse_order,
+            ))
+            self.assertEqual(audit.details["lot_allocations"][0]["source"], "recovered_scrap")
+            self.assertEqual(audit.details["lot_allocations"][0]["waste_disposition_id"], disposition["disposition_id"])
+            self.assertIsNotNone(db.get(JournalEntry, waste_post["journal_entry_id"]))

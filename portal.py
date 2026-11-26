@@ -261,11 +261,12 @@ class H(BaseHTTPRequestHandler):
         products = c.execute(sql, args).fetchall()
         cards = []
         for p in products:
-            variants = c.execute('''SELECT MIN(d.id) dye_lot_id, COALESCE(d.color,p.color,'رنگ ثبت‌نشده') color,
-                    COALESCE(SUM(r.length_m),0) stock, GROUP_CONCAT(DISTINCT d.code) lot_codes
+            variants = c.execute('''SELECT d.id dye_lot_id, COALESCE(d.color,p.color,'رنگ ثبت‌نشده') color,
+                    COALESCE(SUM(r.length_m),0) stock, d.code lot_codes
                 FROM dye_lots d JOIN rolls r ON r.dye_lot_id=d.id JOIN products p ON p.id=d.product_id
                 WHERE d.product_id=? AND r.product_id=? AND r.status='available'
-                GROUP BY COALESCE(d.color,p.color,'رنگ ثبت‌نشده') HAVING COALESCE(SUM(r.length_m),0)>0 ORDER BY color''', (p['id'], p['id'])).fetchall()
+                GROUP BY d.id, COALESCE(d.color,p.color,'رنگ ثبت‌نشده'), d.code
+                HAVING COALESCE(SUM(r.length_m),0)>0 ORDER BY color, d.code''', (p['id'], p['id'])).fetchall()
             null_stock = c.execute("SELECT COALESCE(SUM(length_m),0) FROM rolls WHERE product_id=? AND dye_lot_id IS NULL AND status='available'", (p['id'],)).fetchone()[0]
             if null_stock > 0:
                 variants = list(variants) + [{'dye_lot_id': 0, 'color': p['color'] or 'رنگ ثبت‌نشده', 'stock': null_stock, 'lot_codes': ''}]
@@ -276,7 +277,8 @@ class H(BaseHTTPRequestHandler):
                 input_id = f'ui_{p["id"]}_{variant_id}'
                 hidden_id = f'hidden_{p["id"]}_{variant_id}'
                 initial = pending_cart.get(field, '')
-                variant_html += '<div class="variant-row"><div><div class="color-name"><i class="dot" style="background:' + color_hex(v['color']) + '"></i><b>' + esc(v['color']) + '</b></div><small class="muted">رنگ قابل سفارش</small></div>'
+                lot_label = ('سری رنگرزی: ' + str(v['lot_codes'])) if v.get('lot_codes') else 'موجودی بدون سری رنگرزی'
+                variant_html += '<div class="variant-row"><div><div class="color-name"><i class="dot" style="background:' + color_hex(v['color']) + '"></i><b>' + esc(v['color']) + '</b></div><small class="muted">' + esc(lot_label) + '</small></div>'
                 variant_html += '<div class="stock"><b>' + esc(round(float(v['stock']), 1)) + '</b>متر موجود</div>'
                 variant_html += '<div class="qty-cell"><div class="qty-tools"><button type="button" class="qty-step" data-target="' + input_id + '" data-step="-0.5" aria-label="کاهش متراژ">−</button><input class="qty-ui" id="' + input_id + '" type="number" min="0.5" step="0.5" max="' + esc(v['stock']) + '" value="' + esc(initial) + '" placeholder="متر" data-key="' + field + '" data-hidden="' + hidden_id + '" data-product="' + esc(p['name']) + '" data-color="' + esc(v['color']) + '" data-price="' + esc(p['unit_price']) + '" data-stock="' + esc(v['stock']) + '"><button type="button" class="qty-step" data-target="' + input_id + '" data-step="0.5" aria-label="افزایش متراژ">＋</button></div>'
                 variant_html += '<input type="hidden" id="' + hidden_id + '" name="' + field + '" value="' + esc(initial) + '"><button type="button" class="add-line" data-input="' + input_id + '">＋ افزودن این رنگ به سبد</button></div></div>'
@@ -567,7 +569,7 @@ class H(BaseHTTPRequestHandler):
                             raise ValueError('رنگ انتخاب‌شده معتبر نیست.')
                         color = dye['color'] or p['color'] or 'رنگ ثبت‌نشده'
                         stock = c.execute('''SELECT COALESCE(SUM(r.length_m),0) FROM rolls r JOIN dye_lots d ON d.id=r.dye_lot_id
-                            WHERE r.product_id=? AND COALESCE(d.color,(SELECT color FROM products WHERE id=?))=? AND r.status='available' ''', (pid, pid, color)).fetchone()[0]
+                            WHERE r.product_id=? AND r.dye_lot_id=? AND r.status='available' ''', (pid, dye_id)).fetchone()[0]
                     else:
                         color = p['color'] or 'رنگ ثبت‌نشده'
                         stock = c.execute("SELECT COALESCE(SUM(length_m),0) FROM rolls WHERE product_id=? AND dye_lot_id IS NULL AND status='available'", (pid,)).fetchone()[0]
@@ -579,16 +581,15 @@ class H(BaseHTTPRequestHandler):
                 # Prevent duplicate product/color rows from exceeding stock in aggregate.
                 totals = {}
                 for it in items:
-                    k = (it[0], it[2], bool(it[1]))
+                    k = (it[0], it[1])
                     totals[k] = totals.get(k, 0) + it[3]
-                for (pid, color, has_dye_lot), qty in totals.items():
-                    if has_dye_lot:
-                        stock = c.execute('''SELECT COALESCE(SUM(r.length_m),0) FROM rolls r JOIN dye_lots d ON d.id=r.dye_lot_id
-                            WHERE r.product_id=? AND COALESCE(d.color,(SELECT color FROM products WHERE id=?))=? AND r.status='available' ''', (pid, pid, color)).fetchone()[0]
+                for (pid, dye_id), qty in totals.items():
+                    if dye_id:
+                        stock = c.execute("SELECT COALESCE(SUM(length_m),0) FROM rolls WHERE product_id=? AND dye_lot_id=? AND status='available'", (pid, dye_id)).fetchone()[0]
                     else:
                         stock = c.execute("SELECT COALESCE(SUM(length_m),0) FROM rolls WHERE product_id=? AND dye_lot_id IS NULL AND status='available'", (pid,)).fetchone()[0]
                     if qty > float(stock) + 0.0001:
-                        raise ValueError('جمع متراژ انتخابی رنگ ' + color + ' بیشتر از موجودی فعلی است.')
+                        raise ValueError('جمع متراژ انتخابی برای سری رنگرزی ' + str(dye_id or 'ثبت‌نشده') + ' بیشتر از موجودی همان سری است.')
                 stamp = datetime.now().strftime('%y%m%d%H%M%S%f')
                 req = 'WEB-REQ-' + stamp
                 c.execute('INSERT INTO portal_web_orders(request_no,customer_id,notes,status,created_at) VALUES(?,?,?,?,?)',
@@ -633,10 +634,10 @@ class H(BaseHTTPRequestHandler):
                 for it in req_items:
                     if it['dye_lot_id']:
                         stock = c.execute('''SELECT COALESCE(SUM(r.length_m),0) FROM rolls r JOIN dye_lots d ON d.id=r.dye_lot_id
-                            WHERE r.product_id=? AND COALESCE(d.color,(SELECT color FROM products WHERE id=?))=? AND r.status='available' ''', (it['product_id'], it['product_id'], it['color'])).fetchone()[0]
+                            WHERE r.product_id=? AND r.dye_lot_id=? AND r.status='available' ''', (it['product_id'], it['dye_lot_id'])).fetchone()[0]
                     else:
                         stock = c.execute("SELECT COALESCE(SUM(length_m),0) FROM rolls WHERE product_id=? AND dye_lot_id IS NULL AND status='available'", (it['product_id'],)).fetchone()[0]
-                    same = sum(float(x['quantity_m']) for x in req_items if x['product_id']==it['product_id'] and x['color']==it['color'])
+                    same = sum(float(x['quantity_m']) for x in req_items if x['product_id']==it['product_id'] and x['dye_lot_id']==it['dye_lot_id'])
                     if float(stock) + 0.0001 < same:
                         raise ValueError('موجودی رنگ ' + it['color'] + ' برای تأیید کامل سفارش کافی نیست.')
                 stamp = datetime.now().strftime('%y%m%d%H%M%S%f')
@@ -649,7 +650,7 @@ class H(BaseHTTPRequestHandler):
                 for it in req_items:
                     if it['dye_lot_id']:
                         rolls = c.execute('''SELECT r.id,r.length_m FROM rolls r JOIN dye_lots d ON d.id=r.dye_lot_id
-                            WHERE r.product_id=? AND COALESCE(d.color,(SELECT color FROM products WHERE id=?))=? AND r.status='available' ORDER BY r.id''', (it['product_id'], it['product_id'], it['color'])).fetchall()
+                            WHERE r.product_id=? AND r.dye_lot_id=? AND r.status='available' ORDER BY r.id''', (it['product_id'], it['dye_lot_id'])).fetchall()
                     else:
                         rolls = c.execute("SELECT id,length_m FROM rolls WHERE product_id=? AND dye_lot_id IS NULL AND status='available' ORDER BY id", (it['product_id'],)).fetchall()
                     left = float(it['quantity_m'])

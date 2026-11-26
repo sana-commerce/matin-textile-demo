@@ -125,6 +125,8 @@ def create_users_wsgi_app():
 <label>نقش</label><select name="role_id" aria-label="نقش جدید">{edit_options}</select>
 {f'<label>محدوده شعبه</label><select name="target_branch_id">{row_branch_options}</select>' if branch_id is None else '<p class="small">محدوده شعبه قابل تغییر توسط مدیر شعبه نیست.</p>'}
 <button type="submit">ذخیره تغییرات</button></form></details>''' if edit_options else ""
+                if row.get("role_code") == "organization_owner":
+                    edit_form = '<p class="small">عضویت مالک سازمان فقط توسط مالک دیگر قابل مدیریت است.</p>'
                 state_op = "deactivate" if row["membership_active"] else "reactivate"
                 state_label = "غیرفعال‌سازی عضویت" if row["membership_active"] else "فعال‌سازی مجدد"
                 state_form = f'''<form method="post" action="/manage/users" class="inline-form">

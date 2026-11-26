@@ -96,3 +96,14 @@ The subcontracting cost report also resolves the linked supplier-bill line and d
 ## Production-order subcontracting cost summary — increment 0010
 
 A grouped report now aggregates subcontractor dispatches by production order and currency. It separates recorded service-charge estimates, actual invoiced amounts, posted invoice amounts and draft invoice amounts, and shows estimate-to-invoice variance, unbilled dispatch count, process loss and quantity still held in subcontractor custody. Different currencies are never added together. This is a subcontracting-cost view, not yet a complete production-cost valuation: raw-material cost allocation, internal labor/overhead, WIP-to-finished-goods capitalization and per-lot cost roll-forward remain separate work.
+
+
+## Production order and roll actual-cost visibility — increment 0011
+
+- `get_production_order_actual_cost_report(...)` builds a currency-separated actual-cost view for one production order and its final output rolls.
+- Raw-material cost is derived from actual `production_issue` movements, traced back to the exact inventory lot and purchase receipt line unit cost. Missing purchase-cost lineage is explicitly flagged rather than guessed.
+- Subcontractor costs are recognized as actual only when the linked supplier bill is posted. Draft bill amounts and dispatch estimates remain separately visible and are not silently promoted to actual cost.
+- Final output lots receive a proportional cost view based on their output quantity. Different currencies are never added together.
+- The report includes operation waste quantities, raw-material lot-level cost details, final roll identity, quantity and quality state.
+- This increment is intentionally report-only. It does not yet create a WIP-to-finished-goods journal entry or permanently capitalize per-roll values. Production WIP transfer, finished-goods inventory account mapping, waste-cost treatment policy, and auditable cost-allocation postings remain the next implementation increment.
+- Important costing boundary: costs without traceable receipt-line purchase cost are marked incomplete. No default currency, estimated material price, or draft subcontractor invoice is treated as a posted actual.

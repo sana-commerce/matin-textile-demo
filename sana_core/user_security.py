@@ -163,12 +163,28 @@ def send_password_reset_code(
             membership_stmt = membership_stmt.where(
                 (Membership.branch_id == branch_id) | Membership.branch_id.is_(None)
             )
-        membership = db.scalar(membership_stmt.order_by(Membership.branch_id.is_(None)).limit(1))
+        memberships = db.scalars(membership_stmt).all()
         user = db.get(User, target_user_id)
         person = db.get(Person, user.person_id) if user and user.person_id else None
-        mobile = (membership.phone_override if membership else None) or (person.phone if person else None)
-        if not membership or not user or not user.is_active:
+        if not memberships or not user or not user.is_active:
             raise PasswordRecoveryError("کاربر فعال در محدوده این کسب‌وکار پیدا نشد.")
+        if branch_id is None:
+            global_membership = next((m for m in memberships if m.branch_id is None), None)
+            local_phones = {m.phone_override for m in memberships if m.phone_override}
+            if global_membership:
+                scoped_phone = global_membership.phone_override
+            elif len(local_phones) == 1:
+                scoped_phone = next(iter(local_phones))
+            elif len(local_phones) > 1:
+                raise PasswordRecoveryError("برای عضویت‌های چندشعبه‌ای شماره‌های متفاوت ثبت شده؛ شماره سازمانی یا شعبه مشخص کنید.")
+            else:
+                scoped_phone = None
+        else:
+            chosen = next((m for m in memberships if m.branch_id == branch_id), None)
+            if chosen is None:
+                chosen = next((m for m in memberships if m.branch_id is None), None)
+            scoped_phone = chosen.phone_override if chosen else None
+        mobile = scoped_phone or (person.phone if person else None)
         if not mobile:
             raise PasswordRecoveryError("برای این عضویت شماره همراه ثبت نشده است.")
     code = issue_password_reset(

@@ -1070,20 +1070,27 @@ def get_customer_receivables_report(
 ) -> dict:
     """Return invoice-level open receivables and aging buckets without mixing currencies."""
     cutoff = as_of or datetime.now(timezone.utc)
-    statement = select(SalesInvoice).where(
+    paid_subquery = select(
+        CustomerReceiptAllocation.invoice_id.label("invoice_id"),
+        func.sum(CustomerReceiptAllocation.amount_minor).label("paid_minor"),
+    ).group_by(CustomerReceiptAllocation.invoice_id).subquery()
+    statement = select(
+        SalesInvoice,
+        func.coalesce(paid_subquery.c.paid_minor, 0).label("paid_minor"),
+    ).outerjoin(
+        paid_subquery, paid_subquery.c.invoice_id == SalesInvoice.id
+    ).where(
         SalesInvoice.organization_id == organization_id,
         SalesInvoice.status.in_({"issued", "partially_paid"}),
     )
     if customer_account_id:
         statement = statement.where(SalesInvoice.customer_account_id == customer_account_id)
     with session_scope() as db:
-        invoices = list(db.scalars(statement.order_by(SalesInvoice.due_date, SalesInvoice.invoice_no)))
+        records = list(db.execute(statement.order_by(SalesInvoice.due_date, SalesInvoice.invoice_no)))
         totals: dict[str, dict[str, int]] = {}
         rows = []
-        for invoice in invoices:
-            paid = int(db.scalar(select(
-                func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
-            ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        for invoice, paid_value in records:
+            paid = int(paid_value or 0)
             outstanding = max(0, int(invoice.total_minor) - paid)
             if outstanding == 0:
                 continue

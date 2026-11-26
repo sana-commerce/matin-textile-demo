@@ -19,7 +19,8 @@ from .db import session_scope
 from .models import Branch, Membership, Organization, User
 from .security import (
     create_session, get_session_context, has_permission, revoke_session,
-    set_session_context, verify_csrf, verify_password,\n    login_is_throttled, record_failed_login, clear_login_failures,
+    set_session_context, verify_csrf, verify_password,
+    login_is_throttled, record_failed_login, clear_login_failures,
 )
 from .reporting_wsgi import create_reports_wsgi_app
 

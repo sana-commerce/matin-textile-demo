@@ -239,3 +239,22 @@ For recoverable scrap, the report adds the recovered stock item, lot code, quali
 All carrying-value allocations use cumulative integer minor-unit rounding across the chronological sequence of production reuse, sales and other exits. The final remaining value reconciles to the explicitly capitalized original value. Quantities are shown in the source production order's base unit. Monetary summaries are grouped by currency and never combined across currencies. Unvalued waste remains unvalued in the report; the service does not infer a price or create accounting entries.
 
 The report can be scoped to one production order or an entire organization. It is read-only and does not post movements or journals. The output is structured for later use by the management dashboard, downloadable reports and the SANA analytics engine.
+
+
+## Shared management reporting engine and exports — increment 0024
+
+The first reusable reporting adapter is now registered in `sana_core/reporting.py`. It separates report execution from presentation/export and is designed to accept further engine reports without creating report-specific export code.
+
+Registered report:
+- Code: `production_waste_lifecycle`
+- Runner: `run_report(organization_id=..., report_code=..., filters={...})`
+- Optional filter: `production_order_id`
+- Export adapters: `export_report_xlsx(report)` and `export_report_pdf(report)`, both return bytes for an API response, download endpoint or background job.
+
+Excel contains four sheets: Summary, Operations, Dispositions and Events. It preserves traceability references, invoice and journal IDs, quality status, quantities, currency and carrying values. The PDF is a landscape management summary with operation/disposition details.
+
+The registry rejects unknown report codes and filters. All report data remains organization-scoped by the underlying query service. Monetary amounts are exported in integer minor units, separated by currency; exports do not calculate exchange rates or invent missing valuations.
+
+PDF supports Latin text by default. For Persian/Arabic output, configure `SANA_REPORT_PDF_FONT` to a Unicode TTF font available on the deployment host. Arabic shaping and bidirectional layout are enabled through the reporting dependencies. The service raises a clear configuration error instead of silently generating unreadable Persian glyphs when no Unicode font is configured.
+
+Dependencies added: openpyxl, reportlab, arabic-reshaper and python-bidi. Automated tests cover workbook sheet structure and traceability, PDF validity, report/filter validation and missing Persian font configuration.

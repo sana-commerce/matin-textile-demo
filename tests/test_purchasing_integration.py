@@ -10,11 +10,12 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, StockItem,
-    StockLocation, SupplierAccount, PurchaseReceiptLine,
+    StockLocation, SupplierAccount, PurchaseReceiptLine, SupplierReturn,
 )
 from sana_core.purchasing import (
     PurchasingRuleError, create_purchase_order, create_supplier_account,
     receive_purchase_order, inspect_purchase_receipt,
+    create_supplier_return, post_supplier_return,
 )
 
 
@@ -238,6 +239,83 @@ class PurchasingIntegrationTests(unittest.TestCase):
                     {"receipt_line_id": line_ids[1], "outcome": "quarantined"},
                 ],
             )
+
+
+    def test_supplier_return_posts_traceable_stock_movement_once(self):
+        supplier_id = create_supplier_account(
+            organization_id=self.organization_id, person_id=self.person_id,
+            account_code="SUP-RETURN-01",
+        )
+        order_id = create_purchase_order(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            order_no="PO-RETURN-01",
+            lines=[{"stock_item_id": self.item_id, "quantity": "20", "unit_price_minor": 500}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-RETURN-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "12", "lot_code": "ROLL-RETURN-01"}],
+        )
+        with db_module.session_scope() as db:
+            receipt_line = db.scalar(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+            lot_id = receipt_line.inventory_lot_id
+        return_id = create_supplier_return(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            return_no="SR-RETURN-01",
+            lines=[{"inventory_lot_id": lot_id, "quantity": "4", "reason": "Fabric defect"}],
+        )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, Decimal("12.000"))
+        post_supplier_return(return_id)
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, Decimal("8.000"))
+            movements = list(db.scalars(select(InventoryMovement).where(
+                InventoryMovement.source_id == return_id,
+                InventoryMovement.movement_type == "supplier_return")))
+            self.assertEqual(len(movements), 1)
+            self.assertEqual(movements[0].quantity_delta, Decimal("-4.000"))
+            self.assertEqual(db.get(SupplierReturn, return_id).status, "posted")
+        with self.assertRaises(PurchasingRuleError):
+            post_supplier_return(return_id)
+
+    def test_supplier_return_revalidates_stock_before_posting(self):
+        supplier_id = create_supplier_account(
+            organization_id=self.organization_id, person_id=self.person_id,
+            account_code="SUP-RETURN-02",
+        )
+        order_id = create_purchase_order(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            order_no="PO-RETURN-02",
+            lines=[{"stock_item_id": self.item_id, "quantity": "5", "unit_price_minor": 100}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == order_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-RETURN-02",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "5", "lot_code": "ROLL-RETURN-02"}],
+        )
+        with db_module.session_scope() as db:
+            lot_id = db.scalar(select(PurchaseReceiptLine.inventory_lot_id).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+        return_id = create_supplier_return(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            return_no="SR-RETURN-02",
+            lines=[{"inventory_lot_id": lot_id, "quantity": "5", "reason": "Incorrect shade"}],
+        )
+        from sana_core.inventory import reserve_lot
+        reserve_lot(
+            lot_id=lot_id, organization_id=self.organization_id, quantity="2",
+            reserved_for_type="test", reserved_for_id="return-reservation")
+        with self.assertRaises(PurchasingRuleError):
+            post_supplier_return(return_id)
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, Decimal("5.000"))
 
 
 if __name__ == "__main__":

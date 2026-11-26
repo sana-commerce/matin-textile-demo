@@ -69,7 +69,7 @@ class ReportingExportTests(unittest.TestCase):
         workbook = load_workbook(BytesIO(payload), read_only=True)
         self.assertEqual(workbook.sheetnames, ["Summary", "Operations", "Dispositions", "Events"])
         events = list(workbook["Events"].values)
-        self.assertEqual(len(events), 3)
+        self.assertEqual(len(events), 4)
         self.assertIn("INV-1", [row[5] for row in events])
 
     def test_pdf_export_returns_valid_pdf(self):

@@ -267,6 +267,10 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         confirm_sales_order(order_id=order_id)
         invoice_id = issue_sales_invoice(order_id=order_id)
         post_sales_invoice_journal(invoice_id=invoice_id)
+        existing_order_credit = evaluate_sales_order_credit(order_id)
+        self.assertTrue(existing_order_credit["order_already_invoiced"])
+        self.assertEqual(existing_order_credit["order_total_minor"], 0)
+        self.assertEqual(existing_order_credit["projected_exposure_minor"], 15000)
         receipt_one = record_customer_receipt(
             organization_id=organization_id,
             customer_account_id=self.customer_id,

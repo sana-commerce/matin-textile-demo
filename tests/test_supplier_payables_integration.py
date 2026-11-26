@@ -290,7 +290,7 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             supplier_invoice_no="INV-AP-RETURN-E2E", invoice_date=now,
             purchase_order_id=order_id,
             lines=[{"description": "Returnable fabric", "quantity": "10",
-                    "unit_price_minor": 1000, "purchase_order_line_id": po_line_id}],
+                    "unit_price_minor": 1200, "purchase_order_line_id": po_line_id}],
         )
         post_supplier_bill(bill_id)
         other_order_id = create_purchase_order(
@@ -332,13 +332,13 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
                 supplier_bill_id=bill_id, supplier_return_id=return_id,
                 credit_note_no="CN-AP-RETURN-OVER", issued_at=now,
-                subtotal_minor=2001, memo="Overstated return credit",
+                subtotal_minor=2401, memo="Overstated return credit",
             )
         note_id = create_supplier_credit_note(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_bill_id=bill_id, supplier_return_id=return_id,
             credit_note_no="CN-AP-RETURN-E2E", issued_at=now,
-            subtotal_minor=2000, memo="Credit for two returned meters",
+            subtotal_minor=2400, memo="Credit for two returned meters",
         )
         entry_id = post_supplier_credit_note(note_id)
         self.assertEqual(post_supplier_credit_note(note_id), entry_id)
@@ -348,7 +348,7 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.assertEqual(db.get(SupplierCreditNote, note_id).status, "posted")
             self.assertEqual(db.get(SupplierBill, bill_id).status, "partially_paid")
         report = get_supplier_payables_report(self.org_id, now)
-        self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 8000)
+        self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 9600)
 
 
     def test_return_from_unbilled_line_of_same_order_cannot_credit_bill(self):

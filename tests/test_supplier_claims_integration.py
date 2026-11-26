@@ -21,7 +21,7 @@ from sana_core.payables import (
 from sana_core.supplier_claims import (
     SupplierClaimRuleError, create_supplier_claim, add_supplier_claim_evidence,
     record_supplier_claim_communication, transition_supplier_claim,
-    settle_supplier_claim,
+    settle_supplier_claim, get_supplier_claim_follow_ups,
 )
 
 
@@ -102,6 +102,8 @@ class SupplierClaimIntegrationTests(unittest.TestCase):
             body="Sent defect details and evidence references to the supplier.",
             next_follow_up_at=now,
         )
+        due = get_supplier_claim_follow_ups(self.org_id, as_of=now)
+        self.assertEqual([item["claim_id"] for item in due], [claim_id])
         transition_supplier_claim(claim_id=claim_id, target_status="submitted")
         with self.assertRaises(SupplierClaimRuleError):
             transition_supplier_claim(

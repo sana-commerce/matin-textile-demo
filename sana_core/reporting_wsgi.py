@@ -106,7 +106,7 @@ def create_reports_wsgi_app():
             event_filters = {key: values[0] for key, values in params.items() if values}
             status, headers, body = events_response(
                 user_id=user_id, organization_id=organization_id,
-                filters=event_filters,
+                filters=event_filters, branch_id=environ.get("sana.branch_id"),
             )
             return _response(start_response, status, headers, body)
 

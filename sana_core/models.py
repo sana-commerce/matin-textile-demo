@@ -396,6 +396,7 @@ class InventoryCount(Base, TimestampMixin):
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
     location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False, index=True)
     count_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(16), default="location", nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

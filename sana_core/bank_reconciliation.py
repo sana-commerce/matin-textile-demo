@@ -8,6 +8,7 @@ from .db import session_scope
 from .models import (
     AuditEvent,
     BankStatement,
+    Branch,
     BankStatementLine,
     JournalEntry,
     JournalLine,
@@ -59,8 +60,12 @@ def create_bank_statement(
             LedgerAccount.organization_id == organization_id,
             LedgerAccount.is_active.is_(True),
         ))
-        if account is None:
-            raise BankReconciliationError("Bank ledger account must be active and belong to the organization.")
+        if account is None or account.account_type != "asset":
+            raise BankReconciliationError("Bank ledger account must be an active asset account in this organization.")
+        if branch_id is not None:
+            branch = db.get(Branch, branch_id)
+            if branch is None or branch.organization_id != organization_id:
+                raise BankReconciliationError("Statement branch must belong to the selected organization.")
         if account.currency != currency:
             raise BankReconciliationError("Statement currency must match the bank ledger account.")
         statement = BankStatement(

@@ -10,6 +10,7 @@ from .models import (
     ProductionOperation, ProductionOrder, ProductionOutputReceipt, SalesOrder,
     StockItem, StockLocation, InventoryReservation, Person,
     ProductionSubcontractorDispatch, ProductionSubcontractorReturn,
+    SupplierBill, SupplierBillLine,
 )
 
 
@@ -799,6 +800,11 @@ def get_production_subcontracting_cost_summary(
         for row in rows:
             custody = db.get(InventoryLot, row.custody_lot_id)
             returned = Decimal(str(row.returned_quantity))
+            bill_line = db.scalar(select(SupplierBillLine).where(
+                SupplierBillLine.production_subcontractor_dispatch_id == row.id
+            ))
+            bill = db.get(SupplierBill, bill_line.supplier_bill_id) if bill_line else None
+            actual_billed = bill_line.line_total_minor if bill_line and bill and bill.status != "cancelled" else None
             result.append({
                 "dispatch_id": row.id,
                 "dispatch_no": row.dispatch_no,
@@ -807,6 +813,12 @@ def get_production_subcontracting_cost_summary(
                 "subcontractor_person_id": row.subcontractor_person_id,
                 "currency": row.currency,
                 "service_charge_minor": row.service_charge_minor,
+                "actual_billed_minor": actual_billed,
+                "actual_bill_status": bill.status if bill else None,
+                "actual_bill_invoice_no": bill.supplier_invoice_no if bill else None,
+                "actual_vs_recorded_variance_minor": (
+                    actual_billed - row.service_charge_minor if actual_billed is not None else None
+                ),
                 "returned_quantity": str(returned),
                 "loss_quantity": str(row.loss_quantity),
                 "remaining_in_custody": str(custody.quantity_on_hand if custody else Decimal("0")),

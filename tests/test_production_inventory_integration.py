@@ -9,7 +9,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, Organization, StockItem, StockLocation, InventoryLot,
     InventoryReservation, InventoryMovement, ProductionMaterialRequirement,
-    ProductionOutputReceipt, AuditEvent, ProductionOperation, Person, LedgerAccount,
+    ProductionOutputReceipt, ProductionWasteDisposition, AuditEvent, ProductionOperation, Person, LedgerAccount,
     PurchaseOrderLine, JournalEntry, JournalLine,
 )
 from sana_core.inventory import receive_lot
@@ -20,7 +20,8 @@ from sana_core.production import (
     add_material_requirement, release_production_order,
     reserve_production_materials, issue_production_materials,
     start_production_operation, complete_production_operation,
-    inspect_production_output_receipt,
+    inspect_production_output_receipt, record_production_waste_disposition,
+    inspect_recovered_scrap_lot, get_production_order_actual_cost_report,
 )
 
 
@@ -109,6 +110,65 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             self.assertEqual(len(issues), 2)
             self.assertEqual(sum((Decimal(row.quantity_delta) for row in issues), Decimal("0")),
                              Decimal("-7.000"))
+
+    def test_waste_is_classified_and_recoverable_scrap_enters_quarantine(self):
+        order_id, operation_id, _ = self._make_order("PROD-WASTE-001")
+        start_production_operation(operation_id=operation_id)
+        complete_production_operation(
+            operation_id=operation_id, input_quantity="5",
+            output_quantity="4.5", waste_quantity="0.5",
+            output_location_id=self.location_id, output_lot_code="FIN-WASTE-001",
+        )
+        with db_module.session_scope() as db:
+            scrap_item = StockItem(
+                organization_id=self.org_id, sku="SCRAP-FABRIC",
+                title="Recoverable fabric scrap", base_unit="meter",
+                item_type="raw_material",
+            )
+            db.add(scrap_item)
+            db.flush()
+            scrap_item_id = scrap_item.id
+        recovered = record_production_waste_disposition(
+            operation_id=operation_id, reference="WASTE-REC-001",
+            disposition="recoverable", quantity="0.2",
+            recovered_stock_item_id=scrap_item_id,
+            recovery_location_id=self.location_id, reason="Reusable clean offcuts",
+        )
+        lost = record_production_waste_disposition(
+            operation_id=operation_id, reference="WASTE-LOSS-001",
+            disposition="nonrecoverable", quantity="0.3",
+            reason="Contaminated trimming",
+        )
+        with db_module.session_scope() as db:
+            lot = db.get(InventoryLot, recovered["recovered_lot_id"])
+            self.assertEqual(lot.quantity_on_hand, Decimal("0.200"))
+            self.assertEqual(lot.quality_status, "pending_inspection")
+            movement = db.scalar(select(InventoryMovement).where(
+                InventoryMovement.source_type == "production_waste_disposition",
+                InventoryMovement.source_id == "WASTE-REC-001",
+            ))
+            self.assertEqual(movement.quantity_delta, Decimal("0.200"))
+        result = inspect_recovered_scrap_lot(
+            lot_id=recovered["recovered_lot_id"], outcome="accepted",
+            memo="Approved for reuse",
+        )
+        self.assertEqual(result["inventory_quality_status"], "available")
+        report = get_production_order_actual_cost_report(
+            organization_id=self.org_id, production_order_id=order_id,
+        )
+        summary = report["waste_disposition_summary"]
+        self.assertEqual(summary["recoverable_quantity"], "0.200")
+        self.assertEqual(summary["nonrecoverable_quantity"], "0.300")
+        self.assertEqual(summary["unclassified_quantity"], "0.000")
+        with self.assertRaises(ProductionRuleError):
+            record_production_waste_disposition(
+                operation_id=operation_id, reference="WASTE-OVER-001",
+                disposition="nonrecoverable", quantity="0.1",
+            )
+        with self.assertRaises(ProductionRuleError):
+            inspect_recovered_scrap_lot(
+                lot_id=recovered["recovered_lot_id"], outcome="accepted",
+            )
 
     def test_final_production_output_quality_inspection_releases_or_blocks_lot(self):
         for index, outcome in enumerate(("accepted", "quarantined", "rejected"), start=1):

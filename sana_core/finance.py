@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .db import session_scope
 from .models import (
     JournalEntry, JournalLine, LedgerAccount,
-    TreasuryCheck, TreasuryCheckAllocation,
+    TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckEvent,
 )
 
 
@@ -100,8 +100,10 @@ def allocate_received_check(
             raise FinanceRuleError("Treasury check was not found.")
         if check.direction != "received":
             raise FinanceRuleError("Only received checks can be allocated from custody.")
-        if check.status not in {"in_custody", "deposited", "partially_allocated"}:
-            raise FinanceRuleError("This check is not available for allocation.")
+        if check.status not in {"in_custody", "deposited"}:
+            raise FinanceRuleError("Only checks still held by the business can be allocated.")
+        if check.allocation_status == "allocated":
+            raise FinanceRuleError("This check has already been fully allocated.")
         already_allocated = int(db.scalar(select(
             func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)
         ).where(TreasuryCheckAllocation.check_id == check_id)) or 0)
@@ -119,5 +121,10 @@ def allocate_received_check(
         db.add(allocation)
         db.flush()
         new_allocated_total = already_allocated + amount
-        check.status = _allocation_status(int(check.amount_minor), new_allocated_total)
+        check.allocation_status = _allocation_status(int(check.amount_minor), new_allocated_total)
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code="financial_allocation",
+            from_status=check.status, to_status=check.status, amount_minor=amount,
+            actor_user_id=allocated_by, memo=memo,
+        ))
         return allocation.id

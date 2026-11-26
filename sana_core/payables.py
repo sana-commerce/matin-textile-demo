@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
-    AuditEvent, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
+    AuditEvent, InventoryLot, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
     SupplierCreditNote, SupplierReturn, TreasuryCheck, Person,
@@ -41,6 +41,36 @@ def _reserved_supplier_payments(db, bill_id: str) -> int:
         .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
         .where(SupplierPaymentAllocation.supplier_bill_id == bill_id,
                SupplierPayment.status == "pending_clear")) or 0)
+
+
+def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id: str) -> None:
+    """Ensure every physical return line originates from the exact bill purchase order."""
+    if not bill.purchase_order_id:
+        raise PayablesRuleError("A return-linked credit note requires a bill matched to a purchase order.")
+    returned = db.scalar(select(SupplierReturn).where(
+        SupplierReturn.id == return_id,
+        SupplierReturn.organization_id == bill.organization_id,
+        SupplierReturn.supplier_account_id == supplier_account_id,
+        SupplierReturn.status == "posted",
+    ).with_for_update())
+    if returned is None:
+        raise PayablesRuleError("A linked credit note requires a posted physical return from the same supplier.")
+    origin_order_ids = set(db.scalars(
+        select(PurchaseOrderLine.purchase_order_id)
+        .join(PurchaseReceiptLine, PurchaseReceiptLine.purchase_order_line_id == PurchaseOrderLine.id)
+        .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
+        .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
+        .join(SupplierReturnLine, SupplierReturnLine.inventory_lot_id == InventoryLot.id)
+        .where(
+            SupplierReturnLine.supplier_return_id == return_id,
+            PurchaseReceipt.status == "inspection_completed",
+            PurchaseReceipt.organization_id == bill.organization_id,
+        )
+    ))
+    if not origin_order_ids or origin_order_ids != {bill.purchase_order_id}:
+        raise PayablesRuleError(
+            "The physical return must contain only goods received against this exact supplier bill purchase order."
+        )
 
 
 def configure_supplier_accounting_rule(
@@ -426,14 +456,10 @@ def create_supplier_credit_note(
         if bill is None or bill.status not in {"posted", "partially_paid"}:
             raise PayablesRuleError("Credit note must reference an open posted bill of this supplier.")
         if supplier_return_id:
-            returned = db.scalar(select(SupplierReturn).where(
-                SupplierReturn.id == supplier_return_id,
-                SupplierReturn.organization_id == organization_id,
-                SupplierReturn.supplier_account_id == supplier_account_id,
-                SupplierReturn.status == "posted",
-            ))
-            if returned is None:
-                raise PayablesRuleError("A linked credit note requires a posted physical return from the same supplier.")
+            _validate_return_bill_link(
+                db, bill=bill, supplier_account_id=supplier_account_id,
+                return_id=supplier_return_id,
+            )
         if tax and not db.scalar(select(SupplierAccountingRule.id).where(
             SupplierAccountingRule.organization_id == organization_id,
             SupplierAccountingRule.is_active.is_(True),
@@ -475,6 +501,11 @@ def post_supplier_credit_note(credit_note_id: str, created_by: str | None = None
         ).with_for_update())
         if bill is None or bill.status not in {"posted", "partially_paid"}:
             raise PayablesRuleError("The referenced supplier bill is not open.")
+        if note.supplier_return_id:
+            _validate_return_bill_link(
+                db, bill=bill, supplier_account_id=note.supplier_account_id,
+                return_id=note.supplier_return_id,
+            )
         outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
         if note.total_minor > outstanding:
             raise PayablesRuleError("Credit note now exceeds the uncredited outstanding balance.")

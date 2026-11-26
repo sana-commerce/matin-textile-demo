@@ -542,6 +542,43 @@ class CustomerReceiptAllocation(Base):
     __table_args__ = (UniqueConstraint("receipt_id", "invoice_id", name="uq_receipt_invoice_allocation"),)
 
 
+class SalesReturn(Base, TimestampMixin):
+    """Physical customer return under inspection; accepted returns become credit notes."""
+    __tablename__ = "sales_returns"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("sales_invoices.id", ondelete="RESTRICT"), nullable=False, index=True)
+    location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False)
+    return_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    return_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="inspection_pending", nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    taxable_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    credit_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    inspection_decision: Mapped[str | None] = mapped_column(String(24))
+    inspection_reason: Mapped[str | None] = mapped_column(Text)
+    inspected_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "return_no", name="uq_sales_return_org_no"),)
+
+
+class SalesReturnLine(Base):
+    __tablename__ = "sales_return_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    sales_return_id: Mapped[str] = mapped_column(ForeignKey("sales_returns.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_line_id: Mapped[str] = mapped_column(ForeignKey("sales_invoice_lines.id", ondelete="RESTRICT"), nullable=False)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    inventory_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    gross_credit_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class SalesInvoiceLine(Base):
     __tablename__ = "sales_invoice_lines"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

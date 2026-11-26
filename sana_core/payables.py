@@ -104,13 +104,14 @@ def configure_supplier_accounting_rule(
     cash_account_id: str | None = None, bank_account_id: str | None = None,
     production_wip_account_id: str | None = None,
     raw_material_inventory_account_id: str | None = None,
+    purchase_price_variance_account_id: str | None = None,
     finished_goods_inventory_account_id: str | None = None,
     production_waste_expense_account_id: str | None = None,
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
     ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id,
                            production_wip_account_id, raw_material_inventory_account_id,
-                           finished_goods_inventory_account_id, production_waste_expense_account_id] if x)
+                           finished_goods_inventory_account_id, production_waste_expense_account_id, purchase_price_variance_account_id] if x)
     if accounts_payable_account_id == purchase_expense_account_id:
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
@@ -133,10 +134,13 @@ def configure_supplier_accounting_rule(
         for account_id, label in (
             (production_wip_account_id, "Production WIP"),
             (raw_material_inventory_account_id, "Raw-material inventory"),
+            (purchase_price_variance_account_id, "Purchase price variance"),
             (finished_goods_inventory_account_id, "Finished-goods inventory"),
         ):
             if account_id and account_types[account_id] != "asset":
                 raise PayablesRuleError(f"The {label} account must be an asset account.")
+        if purchase_price_variance_account_id and account_types[purchase_price_variance_account_id] != "expense":
+            raise PayablesRuleError("The purchase price variance account must be an expense account.")
         if production_waste_expense_account_id and account_types[production_waste_expense_account_id] != "expense":
             raise PayablesRuleError("The production waste account must be an expense account.")
         if finished_goods_inventory_account_id and finished_goods_inventory_account_id == production_wip_account_id:
@@ -152,6 +156,7 @@ def configure_supplier_accounting_rule(
                 raw_material_inventory_account_id=raw_material_inventory_account_id,
                 finished_goods_inventory_account_id=finished_goods_inventory_account_id,
                 production_waste_expense_account_id=production_waste_expense_account_id,
+                purchase_price_variance_account_id=purchase_price_variance_account_id,
                 tax_receivable_account_id=tax_receivable_account_id,
                 cash_account_id=cash_account_id, bank_account_id=bank_account_id,
                 is_active=True)
@@ -163,6 +168,7 @@ def configure_supplier_accounting_rule(
             rule.raw_material_inventory_account_id = raw_material_inventory_account_id
             rule.finished_goods_inventory_account_id = finished_goods_inventory_account_id
             rule.production_waste_expense_account_id = production_waste_expense_account_id
+            rule.purchase_price_variance_account_id = purchase_price_variance_account_id
             rule.tax_receivable_account_id = tax_receivable_account_id
             rule.cash_account_id = cash_account_id
             rule.bank_account_id = bank_account_id
@@ -297,7 +303,7 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         mapped_ids = {rule.accounts_payable_account_id, rule.purchase_expense_account_id}
         mapped_ids.update(x for x in [
             rule.tax_receivable_account_id, rule.production_wip_account_id,
-            rule.raw_material_inventory_account_id,
+            rule.raw_material_inventory_account_id, rule.purchase_price_variance_account_id,
         ] if x)
         accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
             LedgerAccount.id.in_(mapped_ids),
@@ -310,6 +316,11 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             or accounts[rule.production_wip_account_id].account_type != "asset"
         ):
             raise PayablesRuleError("Production WIP asset account must be active in this organization.")
+        if rule.purchase_price_variance_account_id and (
+            rule.purchase_price_variance_account_id not in accounts
+            or accounts[rule.purchase_price_variance_account_id].account_type != "expense"
+        ):
+            raise PayablesRuleError("Purchase price variance account must be an active expense account.")
         if rule.raw_material_inventory_account_id and (
             rule.raw_material_inventory_account_id not in accounts
             or accounts[rule.raw_material_inventory_account_id].account_type != "asset"
@@ -330,6 +341,7 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         )))
         wip_cost_minor = 0
         raw_material_cost_minor = 0
+        purchase_price_variance_minor = 0
         if rule.production_wip_account_id:
             wip_cost_minor = sum(
                 line.line_total_minor for line in bill_lines
@@ -341,10 +353,8 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
                 if line.purchase_order_line_id is None:
                     continue
                 po_line = db.get(PurchaseOrderLine, line.purchase_order_line_id)
-                if po_line is None or int(line.unit_price_minor) != int(po_line.unit_price_minor):
-                    raise PayablesRuleError(
-                        "Inventory capitalization requires the supplier invoice unit price to match the purchase-order valuation; record the variance separately."
-                    )
+                if po_line is None:
+                    raise PayablesRuleError("The supplier invoice line has no valid purchase-order valuation.")
                 accepted = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.accepted_quantity), 0))
                     .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
                     .where(
@@ -363,8 +373,16 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
                     raise PayablesRuleError(
                         "A goods invoice can be capitalized only for quality-accepted quantities not already invoiced."
                     )
-                raw_material_cost_minor += int(line.line_total_minor)
-        expense_cost_minor = bill.subtotal_minor - wip_cost_minor - raw_material_cost_minor
+                po_value = int((Decimal(str(line.quantity)) * Decimal(int(po_line.unit_price_minor))).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                ))
+                raw_material_cost_minor += po_value
+                purchase_price_variance_minor += int(line.line_total_minor) - po_value
+        if purchase_price_variance_minor and not rule.purchase_price_variance_account_id:
+            raise PayablesRuleError(
+                "Configure a purchase price variance expense account before posting supplier invoices whose goods prices differ from the purchase order."
+            )
+        expense_cost_minor = bill.subtotal_minor - wip_cost_minor - raw_material_cost_minor - purchase_price_variance_minor
         if wip_cost_minor:
             db.add(JournalLine(journal_entry_id=entry.id,
                 account_id=rule.production_wip_account_id,
@@ -379,6 +397,16 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.purchase_expense_account_id,
                 description="Supplier purchases and non-stock services",
                 debit_minor=expense_cost_minor, credit_minor=0, currency=bill.currency))
+        if purchase_price_variance_minor > 0:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.purchase_price_variance_account_id,
+                description="Unfavorable purchase price variance",
+                debit_minor=purchase_price_variance_minor, credit_minor=0, currency=bill.currency))
+        elif purchase_price_variance_minor < 0:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.purchase_price_variance_account_id,
+                description="Favorable purchase price variance",
+                debit_minor=0, credit_minor=-purchase_price_variance_minor, currency=bill.currency))
         if bill.tax_minor:
             db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.tax_receivable_account_id,
                 description="Recoverable purchase tax", debit_minor=bill.tax_minor,
@@ -393,7 +421,7 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         db.add(AuditEvent(organization_id=bill.organization_id, actor_user_id=created_by,
             event_code="payables.supplier_bill.posted", entity_type="supplier_bill",
             entity_id=bill.id, details={"journal_entry_id": entry.id, "total_minor": bill.total_minor,
-                "production_wip_minor": wip_cost_minor, "raw_material_inventory_minor": raw_material_cost_minor, "purchase_expense_minor": expense_cost_minor}))
+                "production_wip_minor": wip_cost_minor, "raw_material_inventory_minor": raw_material_cost_minor, "purchase_price_variance_minor": purchase_price_variance_minor, "purchase_expense_minor": expense_cost_minor}))
         return entry.id
 
 

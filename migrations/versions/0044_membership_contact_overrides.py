@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0044_membership_contact_overrides"
+revision = "0044_membership_contacts"
 down_revision = "0043_user_password_recovery"
 branch_labels = None
 depends_on = None

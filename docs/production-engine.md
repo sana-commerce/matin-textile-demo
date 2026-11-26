@@ -297,3 +297,41 @@ A WSGI host can mount the callable under the `/` prefix using its normal dispatc
 Any engine can register a report at application startup with `register_report(code=..., title=..., description=..., filters={...}, generator=...)` in `sana_core.reporting`. The generator receives the trusted `organization_id` plus only its declared filter keywords. The same dashboard catalogue, permission checks, Excel export and PDF export then work without report-specific web code. Duplicate report codes and invalid filter declarations are rejected.
 
 The host application's existing `app.py`/ `gateway.py` files remain the earlier Matin demo prototype, not the SANA persistent-session host. This WSGI adapter is a deployable integration boundary, but it is not represented as a complete login-enabled management application until a production host mounts it and provides trusted user/organization context.
+
+
+## Central Event & Activity Management Engine — increment 0027
+
+SANA now has a first implementation of a central, organization-scoped activity event stream. The existing `audit_events` table from the identity foundation is expanded rather than replaced, preserving earlier audit records.
+
+### Purpose and scope
+The event stream is designed to answer: who or what performed an action, when it happened, in which organization and branch, what object it concerned, through which channel, and whether it succeeded, failed, was denied or partially completed.
+
+Supported actor classes include owner, manager, employee, customer, supplier, sales representative, system, AI agent (including Sojan), API client and external integration. Event categories are extensible and can include authentication/security, customer, sales, orders, inventory, purchasing, production, finance, reporting, administration, integrations and AI actions.
+
+### Event envelope
+Each event can carry:
+- timestamp, event code, category, severity and outcome;
+- organization and optional branch scope;
+- actor type, user identity and a safe display label;
+- affected entity type and identifier;
+- source channel, request ID and correlation ID;
+- bounded duration, IP address and user-agent metadata;
+- structured details, with common credential/payment-secret keys redacted before persistence.
+
+The event writer is `sana_core/events.py:record_event`. It is append-only at the service layer, and migration 0039 also installs a PostgreSQL trigger that rejects UPDATE and DELETE against existing audit events. A correction or reversal must be represented by a new event, never by rewriting history.
+
+### Management event history
+The authenticated route `GET /manage/events` is mounted in the WSGI management adapter. It requires `events.view` and provides a Persian RTL search page with filters for date/time range, event code, category, actor type, outcome, entity type/ID and safe text search. Results are organization-scoped, newest-first and paginated (up to 200 per page). The search service is `sana_core/events.py:search_events`.
+
+Migration `0039_activity_event_stream` adds the event metadata columns and indexes and registers `events.view` and `events.export` permissions. Viewing and export are separate permissions; export is reserved for a subsequent controlled CSV/Excel export route. Appropriate manager roles must be granted these permissions through SANA's role-permission manager.
+
+### Critical design distinction: audit trail vs. domain event bus
+The audit stream records the human/system/AI activity and its outcome. It is not by itself the workflow event bus. SANA's next event-architecture increment will add transactional domain-event publication (outbox pattern) for events such as `SalesOrderConfirmed`, `InventoryReserved`, `CheckReceived`, `ProductionOperationCompleted` and `InvoiceIssued`. That second stream will safely trigger notifications, Sojan proactive guidance, automation rules, integrations and background work without losing events if a worker or external service is temporarily unavailable.
+
+### Sojan Smart Assistant event policy
+Sojan's consequential actions must be recorded with actor type `ai_agent`, source `ai`, an action/event code, relevant entity identifiers, authorization/approval reference where applicable, outcome, and correlation ID. Do not store full prompts, private conversation text, passwords, session tokens, bank/card secrets or unnecessary personal data in the audit details. Log a concise action summary and the minimum evidence needed for accountability. Read-only answers may be sampled/configured separately; mutations, approvals, exports, tool calls and denied actions should be recorded.
+
+### Coverage and rollout
+The event writer and search page are now implemented, but this does not mean every existing business service is already instrumented. Each engine must emit events at its transaction boundary, and the host authentication middleware must emit successful/failed login, logout, session expiry and access-denied events. For business mutations, write the event in the same database transaction as the underlying change where practical; for asynchronous side effects, publish through the planned transactional outbox. Event coverage will be expanded engine-by-engine and verified with tests.
+
+The event table is organization-scoped. Cross-organization platform operations require a separate platform-operator audit scope and must never be exposed through an ordinary organization manager's event search.

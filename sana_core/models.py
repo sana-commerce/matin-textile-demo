@@ -650,3 +650,74 @@ class ProductionOutputReceipt(Base):
     quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     quality_status: Mapped[str] = mapped_column(String(24), default="pending_inspection", nullable=False)
+
+
+class SupplierAccount(Base, TimestampMixin):
+    """Organization-scoped supplier relationship and commercial terms."""
+    __tablename__ = "supplier_accounts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    account_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    supplier_type: Mapped[str] = mapped_column(String(40), default="supplier", nullable=False)
+    payment_terms_days: Mapped[int] = mapped_column(default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "account_code", name="uq_supplier_org_code"), UniqueConstraint("organization_id", "person_id", name="uq_supplier_org_person"))
+
+
+class PurchaseOrder(Base, TimestampMixin):
+    """Supplier purchase commitment; receiving is recorded separately."""
+    __tablename__ = "purchase_orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    order_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    order_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "order_no", name="uq_purchase_order_org_no"),)
+
+
+class PurchaseOrderLine(Base):
+    __tablename__ = "purchase_order_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    purchase_order_id: Mapped[str] = mapped_column(ForeignKey("purchase_orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(300))
+    ordered_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    line_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class PurchaseReceipt(Base, TimestampMixin):
+    """Physical receipt from a supplier, independent from supplier invoicing."""
+    __tablename__ = "purchase_receipts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    purchase_order_id: Mapped[str] = mapped_column(ForeignKey("purchase_orders.id", ondelete="RESTRICT"), nullable=False, index=True)
+    receipt_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="inspection_pending", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    notes: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "receipt_no", name="uq_purchase_receipt_org_no"),)
+
+
+class PurchaseReceiptLine(Base):
+    __tablename__ = "purchase_receipt_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    receipt_id: Mapped[str] = mapped_column(ForeignKey("purchase_receipts.id", ondelete="CASCADE"), nullable=False, index=True)
+    purchase_order_line_id: Mapped[str] = mapped_column(ForeignKey("purchase_order_lines.id", ondelete="RESTRICT"), nullable=False)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    inventory_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    accepted_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    rejected_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    unit_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)

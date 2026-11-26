@@ -111,6 +111,18 @@ class UserSession(Base):
     )
     __table_args__ = (Index("ix_session_user_expiry", "user_id", "expires_at"),)
 
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    identity_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        Index("ix_login_attempt_identity_time", "identity_hash", "ip_address", "attempted_at"),
+        Index("ix_login_attempt_ip_time", "ip_address", "attempted_at"),
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

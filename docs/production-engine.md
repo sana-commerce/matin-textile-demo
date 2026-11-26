@@ -133,3 +133,14 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - The current analytical policy treats recorded process waste as absorbed by accepted output: all traceable material and posted subcontractor costs are divided over accepted final quantity. Waste quantity remains separately visible in the report.
 - Nonaccepted and intermediate receipts remain outside the saleable-output denominator and receive no finished-roll allocation.
 - This is an analytical allocation policy only. It does not post a waste expense journal or capitalize raw-material cost; those require inventory acquisition and issue accounting to be in place first.
+
+
+## Raw-material perpetual inventory and production issue accounting — increment 0015
+
+- Added an optional organization-level raw-material inventory asset mapping alongside the production WIP asset mapping.
+- When enabled, a supplier bill line matched to a purchase-order goods line is debited to raw-material inventory, not purchase expense. The line is capitalized only when its unit price matches the PO valuation and sufficient quality-accepted, inspection-completed receipt quantity exists beyond already posted invoices.
+- Supplier invoice price variances are not silently capitalized; they must be handled through a separately designed purchase-price-variance workflow.
+- During production issue, each consumed lot is traced back to its accepted purchase receipt and PO line. The issue is blocked unless posted supplier invoices cover the cumulative quantity consumed from that PO line.
+- The issue journal debits production WIP and credits raw-material inventory using the receipt's traceable unit cost. Physical issue movements, journal posting and audit details commit atomically.
+- This capability is opt-in: organizations without the raw-material inventory mapping retain the existing physical-only issue workflow. To enable accounting, configure raw-material inventory and production WIP as distinct active asset accounts in the same currency.
+- Current limitations: one mapped currency per organization accounting rule; supplier price variances, freight/landed-cost allocation, returns after capitalization, and multi-currency production costing require subsequent dedicated workflows.

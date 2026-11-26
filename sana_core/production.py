@@ -606,6 +606,17 @@ def dispatch_outsourced_material(
         ).with_for_update())
         if source is None or custody_location is None:
             raise ProductionRuleError("Source lot or subcontractor custody location is invalid.")
+        if operation.sequence_no > 1:
+            previous = db.scalar(select(ProductionOperation).where(
+                ProductionOperation.production_order_id == order.id,
+                ProductionOperation.sequence_no == operation.sequence_no - 1,
+            ))
+            prior_receipt = db.scalar(select(ProductionOutputReceipt).where(
+                ProductionOutputReceipt.operation_id == previous.id if previous else False,
+                ProductionOutputReceipt.inventory_lot_id == source.id,
+            )) if previous else None
+            if prior_receipt is None or source.quality_status != "work_in_progress":
+                raise ProductionRuleError("Outsourced input must be a work-in-progress lot produced by the immediately preceding operation.")
         available = Decimal(str(source.quantity_on_hand)) - Decimal(str(source.quantity_reserved))
         if source.quality_status != "available" or amount > available:
             raise ProductionRuleError("Dispatch quantity exceeds unreserved, quality-approved stock.")

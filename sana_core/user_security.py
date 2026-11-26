@@ -143,7 +143,7 @@ def send_password_reset_code(
             )
         else:
             membership_stmt = membership_stmt.where(Membership.branch_id.is_(None))
-        membership = db.scalar(membership_stmt.order_by(Membership.branch_id.is_not(None)).limit(1))
+        membership = db.scalar(membership_stmt.order_by(Membership.branch_id.is_(None)).limit(1))
         user = db.get(User, target_user_id)
         person = db.get(Person, user.person_id) if user and user.person_id else None
         mobile = (membership.phone_override if membership else None) or (person.phone if person else None)

@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0029_production_output_inspection"
+revision = "0029_prod_output_qa"
 down_revision = "0028_supplier_wip_account"
 branch_labels = None
 depends_on = None

@@ -602,6 +602,12 @@ def get_sales_invoice(invoice_id: str) -> dict:
         paid_minor = int(db.scalar(select(
             func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
         ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        credited_minor = int(db.scalar(select(
+            func.coalesce(func.sum(SalesReturn.total_minor), 0)
+        ).where(
+            SalesReturn.invoice_id == invoice.id,
+            SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"}),
+        )) or 0)
         return {
             "id": invoice.id,
             "invoice_no": invoice.invoice_no,
@@ -618,7 +624,8 @@ def get_sales_invoice(invoice_id: str) -> dict:
             "freight_minor": int(invoice.freight_minor),
             "total_minor": int(invoice.total_minor),
             "paid_minor": paid_minor,
-            "outstanding_minor": max(0, int(invoice.total_minor) - paid_minor),
+            "credited_minor": credited_minor,
+            "outstanding_minor": max(0, int(invoice.total_minor) - paid_minor - credited_minor),
             "salesperson_person_id": invoice.salesperson_person_id,
             "commission_rate_bps": int(invoice.commission_rate_bps),
             "commission_minor": int(invoice.commission_minor),
@@ -1095,14 +1102,23 @@ def get_customer_receivables_report(
         CustomerReceiptAllocation.invoice_id.label("invoice_id"),
         func.sum(CustomerReceiptAllocation.amount_minor).label("paid_minor"),
     ).group_by(CustomerReceiptAllocation.invoice_id).subquery()
+    credit_subquery = select(
+        SalesReturn.invoice_id.label("invoice_id"),
+        func.sum(SalesReturn.total_minor).label("credited_minor"),
+    ).where(
+        SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"})
+    ).group_by(SalesReturn.invoice_id).subquery()
     statement = select(
         SalesInvoice,
         func.coalesce(paid_subquery.c.paid_minor, 0).label("paid_minor"),
+        func.coalesce(credit_subquery.c.credited_minor, 0).label("credited_minor"),
     ).outerjoin(
         paid_subquery, paid_subquery.c.invoice_id == SalesInvoice.id
+    ).outerjoin(
+        credit_subquery, credit_subquery.c.invoice_id == SalesInvoice.id
     ).where(
         SalesInvoice.organization_id == organization_id,
-        SalesInvoice.status.in_({"issued", "partially_paid"}),
+        SalesInvoice.status.in_({"issued", "partially_paid", "partially_credited"}),
     )
     if customer_account_id:
         statement = statement.where(SalesInvoice.customer_account_id == customer_account_id)
@@ -1110,9 +1126,10 @@ def get_customer_receivables_report(
         records = list(db.execute(statement.order_by(SalesInvoice.due_date, SalesInvoice.invoice_no)))
         totals: dict[str, dict[str, int]] = {}
         rows = []
-        for invoice, paid_value in records:
+        for invoice, paid_value, credited_value in records:
             paid = int(paid_value or 0)
-            outstanding = max(0, int(invoice.total_minor) - paid)
+            credited = int(credited_value or 0)
+            outstanding = max(0, int(invoice.total_minor) - paid - credited)
             if outstanding == 0:
                 continue
             overdue_days = max(0, (cutoff.date() - invoice.due_date.date()).days)
@@ -1146,6 +1163,7 @@ def get_customer_receivables_report(
                 "currency": invoice.currency,
                 "total_minor": int(invoice.total_minor),
                 "paid_minor": paid,
+                "credited_minor": credited,
                 "outstanding_minor": outstanding,
                 "overdue_days": overdue_days,
                 "aging_bucket": bucket,
@@ -1495,7 +1513,7 @@ def complete_sales_return_inspection(
         ).where(
             SalesReturn.invoice_id == invoice.id,
             SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"}),
-        )) or 0) + int(returned.total_minor)
+        )) or 0)
         if paid + credited >= int(invoice.total_minor):
             invoice.status = "credited" if credited >= int(invoice.total_minor) else "paid"
         else:

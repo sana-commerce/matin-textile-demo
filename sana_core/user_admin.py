@@ -8,8 +8,8 @@ from .events import record_event
 from .models import (
     Branch, Membership, Organization, Person, Permission, Role, RolePermission, User, UserSession,
 )
-from .security import has_permission, hash_password\nfrom .user_security import mark_initial_password_change_required
-
+from .security import has_permission, hash_password
+from .user_security import mark_initial_password_change_required
 
 class UserAdminError(ValueError):
     pass
@@ -40,14 +40,13 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
             Branch, Branch.id == Membership.branch_id
         ).where(
             Membership.organization_id == organization_id,
-            Membership.is_active.is_(True),
         )
         if branch_id:
             stmt = stmt.where((Membership.branch_id == branch_id) | Membership.branch_id.is_(None))
         rows = db.execute(stmt.order_by(User.username, Role.title)).all()
         return [{
-            "user_id": user.id, "username": user.username,
-            "active": user.is_active, "role": role.title,
+            "user_id": user.id, "membership_id": membership.id, "username": user.username,
+            "active": user.is_active, "membership_active": membership.is_active, "role": role.title,
             "branch": branch.name if branch else "همه شعب",
             "scope_branch_id": membership.branch_id,
         } for user, membership, role, branch in rows]
@@ -132,6 +131,7 @@ def create_or_assign_user(
             )
             db.add_all([person, user])
             db.flush()
+            mark_initial_password_change_required(db, user.id)
         elif not user.is_active:
             raise UserAdminError("این حساب کاربری غیرفعال است؛ ابتدا باید از مسیر امن فعال‌سازی شود.")
         elif password:

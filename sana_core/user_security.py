@@ -95,7 +95,15 @@ def issue_password_reset(
         active_orgs = set(db.scalars(select(Membership.organization_id).where(
             Membership.user_id == target_user_id, Membership.is_active.is_(True)
         )).all())
-        if len(active_orgs) > 1:
+        target_is_owner = db.scalar(select(Membership.id).join(
+            Role, Role.id == Membership.role_id
+        ).where(
+            Membership.user_id == target_user_id,
+            Membership.organization_id == organization_id,
+            Membership.is_active.is_(True),
+            Role.code == "organization_owner",
+        ).limit(1))
+        if len(active_orgs) > 1 or target_is_owner:
             actor_is_owner = db.scalar(select(Membership.id).join(
                 Role, Role.id == Membership.role_id
             ).where(

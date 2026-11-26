@@ -17,6 +17,7 @@ from .db import session_scope
 from .models import Membership, Organization
 from .reporting import REPORT_REGISTRY
 from .reporting_web import reporting_response, render_reports_dashboard
+from .events_web import events_response
 from .security import resolve_session
 
 
@@ -77,7 +78,7 @@ def create_reports_wsgi_app():
         path = environ.get("PATH_INFO", "/")
         if path not in {
             "/manage/reports", "/manage/reports/export/xlsx",
-            "/manage/reports/export/pdf",
+            "/manage/reports/export/pdf", "/manage/events",
         }:
             return _response(start_response, 404,
                 [("Content-Type", "text/plain; charset=utf-8")], "یافت نشد.".encode("utf-8"))
@@ -101,6 +102,14 @@ def create_reports_wsgi_app():
                  "شناسه سازمان از پارامترهای مرورگر پذیرفته نمی‌شود.</p></main>").encode("utf-8"))
 
         params = parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
+        if path == "/manage/events":
+            event_filters = {key: values[0] for key, values in params.items() if values}
+            status, headers, body = events_response(
+                user_id=user_id, organization_id=organization_id,
+                filters=event_filters,
+            )
+            return _response(start_response, status, headers, body)
+
         report_code = (params.get("report_code") or ["production_waste_lifecycle"])[0]
         production_order_id = (params.get("production_order_id") or [""])[0].strip()
         filters = {"production_order_id": production_order_id} if production_order_id else {}

@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import (Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierBillLine, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck, StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine, InventoryLot, ProductionOrder, ProductionOperation, ProductionSubcontractorDispatch)
+from sana_core.models import (Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierBillLine, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck, StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine, InventoryLot, ProductionOrder, ProductionOperation, ProductionSubcontractorDispatch, SupplierAccountingRule)
 from sana_core.purchasing import (create_supplier_account, create_purchase_order, receive_purchase_order, inspect_purchase_receipt, create_supplier_return, post_supplier_return)
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
@@ -612,6 +612,44 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
                 supplier_bill_id=bill_id, supplier_return_id=return_id,
                 credit_note_no="CN-ORPHAN-LINK", issued_at=now, subtotal_minor=1000)
+
+
+    def test_production_output_account_mappings_validate_and_persist(self):
+        with db_module.session_scope() as db:
+            finished = LedgerAccount(
+                organization_id=self.org_id, code="1306",
+                title="Finished goods inventory", account_type="asset",
+                currency="IRR", is_active=True)
+            waste = LedgerAccount(
+                organization_id=self.org_id, code="5205",
+                title="Production waste expense", account_type="expense",
+                currency="IRR", is_active=True)
+            db.add_all([finished, waste])
+            db.flush()
+            finished_id, waste_id = finished.id, waste.id
+
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id,
+            accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id,
+            production_wip_account_id=self.wip_id,
+            finished_goods_inventory_account_id=finished_id,
+            production_waste_expense_account_id=waste_id,
+        )
+        with db_module.session_scope() as db:
+            rule = db.scalar(select(SupplierAccountingRule).where(
+                SupplierAccountingRule.organization_id == self.org_id))
+            self.assertEqual(rule.finished_goods_inventory_account_id, finished_id)
+            self.assertEqual(rule.production_waste_expense_account_id, waste_id)
+
+        with self.assertRaises(PayablesRuleError):
+            configure_supplier_accounting_rule(
+                organization_id=self.org_id,
+                accounts_payable_account_id=self.ap_id,
+                purchase_expense_account_id=self.expense_id,
+                production_wip_account_id=self.wip_id,
+                finished_goods_inventory_account_id=self.expense_id,
+            )
 
 
 if __name__ == "__main__":

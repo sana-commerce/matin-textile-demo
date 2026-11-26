@@ -67,6 +67,6 @@ This is the initial production domain/service layer, not yet connected to live U
 ## Subcontracting cost visibility — increment 0008
 
 - A cost review report now lists every subcontractor dispatch, including reconciled dispatches, with the recorded service charge, currency, good returned quantity, loss and remaining custody balance.
-- The report provides an indicative service charge per good returned unit when a positive returned quantity exists.
+- The report provides an indicative service charge per good returned unit when a positive returned quantity exists; the value is expressed in the currency's minor units.
 - The report explicitly marks accounting status as not posted. A dispatch estimate/charge is not automatically treated as a supplier invoice, payable or general-ledger posting; actual subcontractor invoices must still be entered and posted through the supplier-payables workflow.
 - Material, labor, overhead and full production cost roll-up remain separate work.

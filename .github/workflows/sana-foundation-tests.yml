@@ -15,6 +15,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install foundation dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -q

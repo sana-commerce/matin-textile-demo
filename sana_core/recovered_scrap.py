@@ -269,6 +269,7 @@ def post_recovered_scrap_non_sale_exit(
             created_by=actor_user_id, created_at=now,
         )
         db.add(record)
+        db.flush()
         db.add(AuditEvent(
             organization_id=lot.organization_id, actor_user_id=actor_user_id,
             event_code="recovered_scrap.non_sale_exit_posted",

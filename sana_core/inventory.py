@@ -61,7 +61,7 @@ def receive_lot(
             StockLocation.id == location_id,
             StockLocation.organization_id == organization_id,
             StockLocation.is_active.is_(True),
-        ))
+        ).with_for_update())
         if item is None or location is None:
             raise InventoryRuleError("Stock item and location must be active and belong to this organization.")
         lot = InventoryLot(
@@ -363,7 +363,7 @@ def receive_inventory_transfer(
             StockLocation.id == transfer.destination_location_id,
             StockLocation.organization_id == organization_id,
             StockLocation.is_active.is_(True),
-        ))
+        ).with_for_update())
         if destination is None:
             raise InventoryRuleError("Transfer destination is no longer active.")
         for item in lines:
@@ -488,7 +488,7 @@ def create_inventory_count(
             StockLocation.id == location_id,
             StockLocation.organization_id == organization_id,
             StockLocation.is_active.is_(True),
-        ))
+        ).with_for_update())
         if location is None:
             raise InventoryRuleError("Count location must be active and belong to this organization.")
         query = select(InventoryLot).where(
@@ -584,6 +584,12 @@ def post_inventory_count(
         ).with_for_update())
         if count is None or count.status != "submitted":
             raise InventoryRuleError("Only a submitted inventory count can be posted.")
+        location = db.scalar(select(StockLocation).where(
+            StockLocation.id == count.location_id,
+            StockLocation.organization_id == organization_id,
+        ).with_for_update())
+        if location is None:
+            raise InventoryRuleError("Count location no longer exists.")
         lines = list(db.scalars(select(InventoryCountLine).where(
             InventoryCountLine.count_id == count.id
         ).with_for_update()))

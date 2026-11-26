@@ -811,7 +811,7 @@ class SupplierClaim(Base, TimestampMixin):
     purchase_receipt_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_receipts.id", ondelete="RESTRICT"), index=True)
     supplier_return_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_returns.id", ondelete="RESTRICT"), index=True)
     supplier_bill_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), index=True)
-    supplier_credit_note_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_credit_notes.id", ondelete="RESTRICT"), unique=True)
+    supplier_credit_note_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_credit_notes.id", ondelete="RESTRICT"))
     claim_no: Mapped[str] = mapped_column(String(100), nullable=False)
     claim_type: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)
@@ -823,7 +823,7 @@ class SupplierClaim(Base, TimestampMixin):
     resolution: Mapped[str | None] = mapped_column(Text)
     follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    __table_args__ = (UniqueConstraint("organization_id", "supplier_account_id", "claim_no", name="uq_supplier_claim_no"),)
+    __table_args__ = (\n        UniqueConstraint("organization_id", "supplier_account_id", "claim_no", name="uq_supplier_claim_no"),\n        UniqueConstraint("supplier_credit_note_id", name="uq_supplier_claim_credit_note"),\n    )
 
 
 class SupplierClaimEvidence(Base):

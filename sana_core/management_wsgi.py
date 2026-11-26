@@ -23,6 +23,7 @@ from .security import (
     login_is_throttled, record_failed_login, clear_login_failures,
 )
 from .reporting_wsgi import create_reports_wsgi_app
+from .user_security import requires_password_change
 
 _reports_app = create_reports_wsgi_app()
 
@@ -290,7 +291,8 @@ def create_management_wsgi_app():
                 if not orgs:
                     revoke_session(raw_token)
                     return _reply(start_response, 403, _login_page(_csrf_token(), "برای این حساب عضویت فعال در کسب‌وکاری ثبت نشده است."))
-                headers = _session_cookies(raw_token, csrf_token) + [("Location", "/manage/select")]
+                next_path = "/manage/password/change" if requires_password_change(uid) else "/manage/select"
+                headers = _session_cookies(raw_token, csrf_token) + [("Location", next_path)]
                 start_response("302 Found", headers)
                 return [b""]
             fresh = _csrf_token()
@@ -299,6 +301,10 @@ def create_management_wsgi_app():
         if path == "/manage/login" and user_id:
             start_response("302 Found", [("Location", "/manage/select")])
             return [b""]
+
+        if path == "/manage/password/reset":
+            from .password_wsgi import create_password_reset_wsgi_app
+            return create_password_reset_wsgi_app()(environ, start_response)
 
         if path == "/manage/logout":
             form = _form(environ) if method == "POST" else {}
@@ -311,6 +317,17 @@ def create_management_wsgi_app():
         if not user_id:
             start_response("302 Found", [("Location", "/manage/login")])
             return [b""]
+
+        if requires_password_change(user_id) and path not in {"/manage/password/change", "/manage/logout"}:
+            start_response("302 Found", [("Location", "/manage/password/change")])
+            return [b""]
+
+        if path == "/manage/password/change":
+            environ["sana.user_id"] = user_id
+            environ["sana.csrf_token"] = csrf_cookie or ""
+            environ["sana.raw_session"] = raw or ""
+            from .password_wsgi import create_password_change_wsgi_app
+            return create_password_change_wsgi_app()(environ, start_response)
 
         if path == "/manage/select":
             if method == "GET":

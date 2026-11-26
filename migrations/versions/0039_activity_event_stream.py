@@ -45,14 +45,11 @@ def upgrade():
         ["organization_id", "occurred_at"]
     )
     # Activity history is append-only: corrections are new events, never edits.
-    op.execute("""
-        CREATE OR REPLACE FUNCTION sana_prevent_audit_event_mutation()
-        RETURNS trigger AS $
-        BEGIN
-            RAISE EXCEPTION 'audit_events is append-only';
-        END;
-        $ LANGUAGE plpgsql
-    """)
+    op.execute(
+        "CREATE OR REPLACE FUNCTION sana_prevent_audit_event_mutation() "
+        "RETURNS trigger LANGUAGE plpgsql AS 'BEGIN "
+        "RAISE EXCEPTION ''audit_events is append-only''; END;'"
+    )
     op.execute("""
         CREATE TRIGGER trg_audit_events_append_only
         BEFORE UPDATE OR DELETE ON audit_events

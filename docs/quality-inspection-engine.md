@@ -32,7 +32,7 @@ Only `available` lots can be reserved by the inventory reservation service. Quar
 
 ## Supplier physical returns — increment 0021
 
-- A return is prepared against inventory lots that can be traced through goods receipt to the exact supplier.
+- A return is prepared only against inventory lots whose goods receipt has completed quality inspection and that can be traced through the receipt to the exact supplier. Accepted, quarantined and rejected lots remain distinguishable; uninspected lots cannot be returned through this controlled workflow.
 - Each line records a lot/roll, quantity and reason. Quantities are checked against unreserved on-hand stock both when drafted and again when posted.
 - Posting decreases lot on-hand quantity and writes a negative, source-linked `supplier_return` inventory movement plus audit event.
 - Return posting is atomic and cannot be repeated. Existing reservations are protected.

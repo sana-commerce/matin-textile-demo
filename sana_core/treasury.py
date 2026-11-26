@@ -273,6 +273,74 @@ def transition_issued_check(
         next_status, next_custodian = resolve_issued_check_transition(previous_status, action)
         check.status = next_status
         check.current_custodian = next_custodian
+        # Supplier AP is settled only when the bank confirms check clearance.
+        from .models import (
+            SupplierPayment, SupplierPaymentAllocation, SupplierAccountingRule,
+            SupplierBill, SupplierAccount,
+        )
+        linked_payment = db.scalar(select(SupplierPayment).where(
+            SupplierPayment.treasury_check_id == check.id
+        ).with_for_update())
+        if linked_payment is not None and linked_payment.status == "pending_clear":
+            if action == "clear":
+                rule = db.scalar(select(SupplierAccountingRule).where(
+                    SupplierAccountingRule.organization_id == check.organization_id,
+                    SupplierAccountingRule.is_active.is_(True)))
+                if rule is None or not rule.bank_account_id:
+                    raise ValueError("Configure the supplier settlement bank account before clearing this linked check.")
+                bank = db.scalar(select(LedgerAccount).where(
+                    LedgerAccount.id == rule.bank_account_id,
+                    LedgerAccount.organization_id == check.organization_id,
+                    LedgerAccount.is_active.is_(True),
+                    LedgerAccount.currency == check.currency))
+                if bank is None:
+                    raise ValueError("Supplier settlement bank account is inactive or has a currency mismatch.")
+                allocations = list(db.scalars(select(SupplierPaymentAllocation).where(
+                    SupplierPaymentAllocation.payment_id == linked_payment.id)))
+                allocated_total = sum(int(row.amount_minor) for row in allocations)
+                if allocated_total != int(check.amount_minor):
+                    raise ValueError("Linked supplier check allocations no longer match its amount.")
+                entry = JournalEntry(
+                    organization_id=check.organization_id,
+                    entry_no=f"APCHK-{linked_payment.id}",
+                    entry_date=datetime.now(timezone.utc),
+                    description=f"Cleared supplier check {check.check_number}",
+                    status="posted", source_type="supplier_check_clearance",
+                    source_id=check.id, posted_at=datetime.now(timezone.utc),
+                    created_by=actor_user_id)
+                db.add(entry)
+                db.flush()
+                db.add(JournalLine(journal_entry_id=entry.id,
+                    account_id=rule.accounts_payable_account_id,
+                    description="Settle supplier payable on bank clearance",
+                    debit_minor=allocated_total, credit_minor=0, currency=check.currency))
+                db.add(JournalLine(journal_entry_id=entry.id,
+                    account_id=bank.id, description="Bank cleared outgoing check",
+                    debit_minor=0, credit_minor=allocated_total, currency=check.currency))
+                linked_payment.status = "posted"
+                linked_payment.accounting_journal_entry_id = entry.id
+                linked_payment.payment_date = datetime.now(timezone.utc)
+                for allocation in allocations:
+                    bill = db.scalar(select(SupplierBill).where(
+                        SupplierBill.id == allocation.supplier_bill_id).with_for_update())
+                    paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                        .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                        .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                               SupplierPayment.status == "posted")) or 0
+                    bill.status = "paid" if int(paid) >= int(bill.total_minor) else "partially_paid"
+                db.add(AuditEvent(organization_id=check.organization_id,
+                    actor_user_id=actor_user_id,
+                    event_code="payables.supplier_check_payment.cleared",
+                    entity_type="supplier_payment", entity_id=linked_payment.id,
+                    details={"treasury_check_id": check.id, "journal_entry_id": entry.id,
+                             "amount_minor": allocated_total}))
+            elif action in {"bounce", "void", "stop_payment"}:
+                linked_payment.status = "cancelled"
+                db.add(AuditEvent(organization_id=check.organization_id,
+                    actor_user_id=actor_user_id,
+                    event_code="payables.supplier_check_payment.cancelled",
+                    entity_type="supplier_payment", entity_id=linked_payment.id,
+                    details={"treasury_check_id": check.id, "check_action": action}))
         db.add(TreasuryCheckEvent(
             check_id=check.id,
             event_code=f"issued_{action}",

@@ -504,7 +504,41 @@ class SalesInvoiceAccountingRule(Base, TimestampMixin):
     freight_revenue_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     commission_expense_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     commission_payable_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    cash_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class CustomerReceipt(Base, TimestampMixin):
+    """Customer cash/bank receipt; may be allocated across invoices over time."""
+    __tablename__ = "customer_receipts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    customer_account_id: Mapped[str] = mapped_column(ForeignKey("customer_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    receipt_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    receipt_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    method: Mapped[str] = mapped_column(String(20), nullable=False)  # cash | bank
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    reference: Mapped[str | None] = mapped_column(String(160))
+    memo: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "receipt_no", name="uq_customer_receipt_org_no"),)
+
+
+class CustomerReceiptAllocation(Base):
+    __tablename__ = "customer_receipt_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    receipt_id: Mapped[str] = mapped_column(ForeignKey("customer_receipts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("sales_invoices.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    journal_entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    allocated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    allocated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("receipt_id", "invoice_id", name="uq_receipt_invoice_allocation"),)
 
 
 class SalesInvoiceLine(Base):

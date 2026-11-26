@@ -56,7 +56,7 @@ def create_users_wsgi_app():
                         actor_id=user_id, organization_id=organization_id,
                         branch_id=branch_id, membership_id=form.get("membership_id", ""),
                         role_id=form.get("role_id") if operation == "update" else None,
-                        target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)) if operation == "update" else None,
+                        target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)) if operation == "update" else ...,
                         display_name=form.get("display_name") if operation == "update" else ...,
                         phone=form.get("phone") if operation == "update" else ...,
                         email=form.get("email") if operation == "update" else ...,

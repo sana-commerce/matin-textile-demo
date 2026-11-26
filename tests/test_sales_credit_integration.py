@@ -260,6 +260,7 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
             credit_limit_minor=10000,
             credit_currency="IRR",
             enabled=False,
+            payment_terms_days=30,
         )
         order_id = self._new_order(order_no="ORD-RECEIPT", qty="2", price=7500)
         confirm_sales_order(order_id=order_id)

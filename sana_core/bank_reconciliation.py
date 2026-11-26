@@ -154,10 +154,15 @@ def suggest_bank_statement_matches(statement_id: str, date_tolerance_days: int =
                 JournalEntry.status == "posted",
             )
         ).all()
+        bank_posted_journals = set(db.scalars(select(JournalLine.journal_entry_id).where(
+            JournalLine.account_id == statement.ledger_account_id
+        )))
         results = []
         for line in lines:
             candidates = []
             for event, check, journal in joined:
+                if journal.id not in bank_posted_journals:
+                    continue
                 if check.currency != line.currency:
                     continue
                 try:

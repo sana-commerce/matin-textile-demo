@@ -60,7 +60,6 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
             PurchaseOrderLine.purchase_order_id,
             PurchaseOrderLine.id,
             SupplierReturnLine.quantity,
-            PurchaseReceiptLine.unit_cost_minor,
         )
         .join(PurchaseReceiptLine, PurchaseReceiptLine.purchase_order_line_id == PurchaseOrderLine.id)
         .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
@@ -73,20 +72,29 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
         )
     ))
     origin_order_ids = {row[0] for row in rows}
-    returned_po_line_ids = {row[1] for row in rows}
-    billed_po_line_ids = set(db.scalars(select(SupplierBillLine.purchase_order_line_id).where(
+    billed_lines = list(db.scalars(select(SupplierBillLine).where(
         SupplierBillLine.supplier_bill_id == bill.id,
         SupplierBillLine.purchase_order_line_id.is_not(None),
     )))
-    if (not origin_order_ids or origin_order_ids != {bill.purchase_order_id}
-            or not returned_po_line_ids.issubset(billed_po_line_ids)):
+    billed_by_po_line = {line.purchase_order_line_id: line for line in billed_lines}
+    if not origin_order_ids or origin_order_ids != {bill.purchase_order_id}:
         raise PayablesRuleError(
             "The physical return must contain only goods received against this exact supplier bill purchase order."
         )
-    return sum(
-        int((Decimal(str(quantity)) * int(unit_cost)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        for _, _, quantity, unit_cost in rows
-    )
+    returned_quantities: dict[str, Decimal] = {}
+    for _, po_line_id, quantity in rows:
+        if po_line_id not in billed_by_po_line:
+            raise PayablesRuleError("The physical return includes a purchase-order line not billed on this supplier invoice.")
+        returned_quantities[po_line_id] = returned_quantities.get(po_line_id, Decimal("0")) + Decimal(str(quantity))
+    returned_value = 0
+    for po_line_id, quantity in returned_quantities.items():
+        bill_line = billed_by_po_line[po_line_id]
+        if quantity > Decimal(str(bill_line.quantity)):
+            raise PayablesRuleError("Returned quantity exceeds the quantity billed on this supplier invoice.")
+        returned_value += int((quantity * int(bill_line.unit_price_minor)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        ))
+    return returned_value
 
 
 def configure_supplier_accounting_rule(
@@ -170,6 +178,7 @@ def create_supplier_bill(
         db.add(bill)
         db.flush()
         subtotal = 0
+        seen_purchase_order_lines = set()
         for item in lines:
             description = (item.get("description") or "").strip()
             qty = Decimal(str(item.get("quantity", 0)))
@@ -184,6 +193,9 @@ def create_supplier_bill(
                 ).with_for_update()) if purchase_order_id else None
                 if po_line is None:
                     raise PayablesRuleError("Matched purchase-order line is not part of this bill's order.")
+                if po_line_id in seen_purchase_order_lines:
+                    raise PayablesRuleError("A purchase-order line may appear only once on a supplier bill.")
+                seen_purchase_order_lines.add(po_line_id)
                 received = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.quantity), 0))
                     .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
                     .where(PurchaseReceiptLine.purchase_order_line_id == po_line_id,

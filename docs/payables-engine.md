@@ -5,7 +5,7 @@
 - Supplier bills with supplier invoice number, invoice date, due date, currency, lines, tax and total.
 - Optional purchase-order matching. When matched, each bill line must reference a line in that order and cumulative billed quantity cannot exceed cumulative physical received quantity.
 - Bill posting creates a balanced journal: debit purchase/expense (and tax receivable when applicable), credit accounts payable.
-- Supplier settlements support cash and bank transfer, allocate payment across one or more posted bills, prevent allocation beyond each bill's remaining balance and post Dr AP / Cr cash or bank.
+- Supplier settlements support cash and bank transfer, allocate payment across one or more posted bills, prevent allocation beyond each bill's remaining balance and post Dr AP / Cr cash or bank.\n- Outgoing checks can be linked to supplier bills while still prepared. The payment remains `pending_clear` and does not reduce AP aging until the treasury lifecycle reaches bank-cleared status; only then does it post Dr AP / Cr bank. Bounced, voided or stopped linked checks cancel the pending reservation without posting settlement.
 - Bills move through draft, posted, partially_paid and paid states.
 - Supplier AP aging is grouped by supplier/currency and current, 1–30, 31–60, 61–90 and over-90-day buckets.
 
@@ -25,7 +25,7 @@
 
 ## Not yet delivered
 - Supplier debit/credit notes, returns to supplier and invoice price/quantity variance workflow.
-- Check-based supplier payment orchestration. Existing outgoing-check lifecycle is retained and will be connected in the next treasury integration increment; cash/bank payments are implemented here.
+- Reversal after a check has cleared, partial check settlement, and replacement-check workflows. Current check settlement requires exact allocation equal to check amount and settles only on bank clearance.
 - Payment cancellation/reversal, supplier advance balances, withholding tax, landed cost and FX revaluation.
 - Inventory-vs-expense account selection by stock category; current bill posting uses the configured purchase/expense account.
 - Full role/permission enforcement at API boundary.

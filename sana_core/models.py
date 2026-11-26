@@ -191,6 +191,30 @@ class TreasuryCheckEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     memo: Mapped[str | None] = mapped_column(Text)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+
+
+class TreasuryAccountingRule(Base):
+    """Organization-scoped debit/credit mapping for a treasury event code."""
+    __tablename__ = "treasury_accounting_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    debit_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    credit_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "event_code", name="uq_treasury_rule_org_event"),
+    )
+
 
 class TreasuryCheckAllocation(Base):
     __tablename__ = "treasury_check_allocations"

@@ -169,7 +169,7 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         if bill.tax_minor and (not rule.tax_receivable_account_id or rule.tax_receivable_account_id not in accounts):
             raise PayablesRuleError("A tax-receivable account is required for taxable supplier bills.")
         entry = JournalEntry(organization_id=bill.organization_id,
-            entry_no=f"AP-{bill.supplier_invoice_no}", entry_date=bill.invoice_date,
+            entry_no=f"AP-{bill.id}", entry_date=bill.invoice_date,
             description=f"Supplier invoice {bill.supplier_invoice_no}", status="draft",
             source_type="supplier_bill", source_id=bill.id, created_by=created_by)
         db.add(entry)
@@ -201,6 +201,9 @@ def pay_supplier_bills(
 ) -> str:
     if method not in {"cash", "bank_transfer"} or not allocations:
         raise PayablesRuleError("Payment method must be cash or bank_transfer and at least one bill allocation is required.")
+    bill_ids = [item.get("supplier_bill_id") for item in allocations]
+    if any(not value for value in bill_ids) or len(set(bill_ids)) != len(bill_ids):
+        raise PayablesRuleError("Each supplier bill may appear only once in a payment allocation.")
     number = (payment_no or "").strip()
     if not number:
         raise PayablesRuleError("Payment number is required.")

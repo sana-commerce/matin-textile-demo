@@ -78,7 +78,7 @@ This is the initial production domain/service layer, not yet connected to live U
 - Organization, named subcontractor/supplier identity and currency are validated; a dispatch cannot be billed twice.
 - Actual invoiced amount is entered separately from the dispatch's recorded service-charge estimate.
 - The invoice follows the existing draft-to-posted supplier-payables workflow and creates the normal AP journal entry on posting.
-- The current accounting mapping posts to the configured supplier purchase-expense account; capitalization into WIP/finished-goods valuation and production cost roll-up remain future work.
+- If no production WIP asset account is configured, the linked invoice line follows the normal purchase-expense mapping. When the optional WIP account is configured, see increment 0010 below for WIP capitalization.
 
 
 The subcontracting cost report also resolves the linked supplier-bill line and displays the actual invoiced amount, invoice number/status and variance against the dispatch estimate. Only a non-cancelled supplier bill is treated as an active invoice match; a draft invoice is shown as draft and is not represented as a posted payable.

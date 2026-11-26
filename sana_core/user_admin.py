@@ -247,7 +247,7 @@ def update_membership(
             ).limit(1))
             if not actor_is_owner:
                 raise UserAdminError("مدیریت عضویت مالک سازمان فقط در اختیار مالک دیگر سازمان است.")
-            if target_branch_id is not _UNSET and target_branch_id is not None:
+            if target_branch_id is not _UNSET and target_branch_id is not ... and target_branch_id is not None:
                 raise UserAdminError("عضویت مالک سازمان باید در محدوده کل سازمان باقی بماند.")
         changing_owner = (
             (is_active is False or (role_id and role_id != membership.role_id))

@@ -179,10 +179,11 @@ class SupplierClaimIntegrationTests(unittest.TestCase):
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_invoice_no="INV-CLAIM-OTHER", invoice_date=now,
             purchase_order_id=other_order_id,
-            lines=[{"description": "Other order fabric", "quantity": "0.5",
+            lines=[{"description": "Other order fabric", "quantity": "1",
                     "unit_price_minor": 1000,
                     "purchase_order_line_id": other_po_line_id}],
         )
+        post_supplier_bill(bill_id)
         with self.assertRaises(SupplierClaimRuleError):
             create_supplier_claim(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
@@ -190,6 +191,25 @@ class SupplierClaimIntegrationTests(unittest.TestCase):
                 claim_no="CLM-WRONG-BILL", claim_type="price_variance",
                 description="Bill does not belong to the claim order.",
             )
+        claim_id = create_supplier_claim(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            purchase_order_id=self.order_id, claim_no="CLM-SETTLE-WRONG-PO",
+            claim_type="quality_defect", description="Claim tied to the original order.",
+            requested_amount_minor=1000,
+        )
+        transition_supplier_claim(claim_id=claim_id, target_status="submitted")
+        transition_supplier_claim(
+            claim_id=claim_id, target_status="accepted",
+            approved_amount_minor=1000, resolution="Accepted for test.",
+        )
+        note_id = create_supplier_credit_note(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_bill_id=bill_id, credit_note_no="CN-CLAIM-WRONG-PO",
+            issued_at=now, subtotal_minor=1000,
+        )
+        post_supplier_credit_note(note_id)
+        with self.assertRaises(SupplierClaimRuleError):
+            settle_supplier_claim(claim_id=claim_id, supplier_credit_note_id=note_id)
 
 
 

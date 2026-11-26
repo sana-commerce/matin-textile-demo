@@ -163,3 +163,97 @@ def create_or_assign_user(
                  "scope": "branch" if target_branch_id else "organization"},
     )
     return user_id
+
+
+def _assert_not_last_owner(db, organization_id: str, membership: Membership) -> None:
+    """Serialize owner changes on the organization row, then protect its final owner."""
+    db.scalar(select(Organization).where(
+        Organization.id == organization_id
+    ).with_for_update())
+    current_role = db.get(Role, membership.role_id)
+    if not current_role or current_role.code != "organization_owner":
+        return
+    active_owners = db.execute(
+        select(Membership.id).join(Role, Role.id == Membership.role_id).where(
+            Membership.organization_id == organization_id,
+            Membership.is_active.is_(True),
+            Role.code == "organization_owner",
+            Membership.id != membership.id,
+        ).limit(1)
+    ).first()
+    if not active_owners:
+        raise UserAdminError("این عملیات مجاز نیست؛ سازمان باید دست‌کم یک مالک فعال داشته باشد.")
+
+
+def update_membership(
+    *, actor_id: str, organization_id: str, branch_id: str | None,
+    membership_id: str, role_id: str | None = None,
+    target_branch_id: str | None = None, is_active: bool | None = None,
+) -> None:
+    """Edit, deactivate or reactivate one membership without deleting history."""
+    if not has_permission(actor_id, organization_id, "users.manage", branch_id):
+        raise UserAdminError("اجازه مدیریت کاربران را ندارید.")
+    with session_scope() as db:
+        membership = db.scalar(select(Membership).where(
+            Membership.id == membership_id,
+            Membership.organization_id == organization_id,
+        ).with_for_update())
+        if not membership:
+            raise UserAdminError("عضویت موردنظر در این کسب‌وکار پیدا نشد.")
+        if branch_id is not None:
+            if membership.branch_id != branch_id:
+                raise UserAdminError("مدیر شعبه فقط می‌تواند عضویت‌های همان شعبه را تغییر دهد.")
+            if target_branch_id is not None and target_branch_id != branch_id:
+                raise UserAdminError("انتقال عضویت به شعبه دیگر مجاز نیست.")
+        elif target_branch_id is not None:
+            valid_branch = db.scalar(select(Branch.id).where(
+                Branch.id == target_branch_id,
+                Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
+            ))
+            if not valid_branch:
+                raise UserAdminError("شعبه مقصد معتبر یا فعال نیست.")
+        new_role = db.get(Role, role_id) if role_id else db.get(Role, membership.role_id)
+        if not new_role or new_role.code == "organization_owner":
+            raise UserAdminError("نقش مالک از این مسیر قابل واگذاری یا تغییر نیست.")
+        allowed = _actor_permissions(db, actor_id, organization_id, branch_id)
+        role_codes = set(db.scalars(
+            select(Permission.code).join(
+                RolePermission, RolePermission.permission_id == Permission.id
+            ).where(RolePermission.role_id == new_role.id)
+        ).all())
+        if not role_permissions_are_assignable(role_codes, allowed):
+            raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
+        old_role = db.get(Role, membership.role_id)
+        changing_owner = (
+            (is_active is False or (role_id and role_id != membership.role_id))
+            and old_role and old_role.code == "organization_owner"
+        )
+        if changing_owner:
+            _assert_not_last_owner(db, organization_id, membership)
+        if is_active is not None:
+            membership.is_active = is_active
+        if role_id:
+            membership.role_id = new_role.id
+        if branch_id is None and target_branch_id is not None:
+            membership.branch_id = target_branch_id
+        if is_active is False:
+            from datetime import datetime, timezone
+            db.execute(update(UserSession).where(
+                UserSession.user_id == membership.user_id,
+                UserSession.active_organization_id == organization_id,
+                UserSession.revoked_at.is_(None),
+            ).values(revoked_at=datetime.now(timezone.utc)))
+        target_user_id = membership.user_id
+        final_role_code = new_role.code
+        final_active = membership.is_active
+        final_branch_id = membership.branch_id
+    record_event(
+        organization_id=organization_id, branch_id=final_branch_id,
+        actor_user_id=actor_id, actor_type="manager",
+        event_code="identity.membership.updated" if final_active else "identity.membership.deactivated",
+        category="identity", source="web", outcome="success",
+        entity_type="membership", entity_id=membership_id,
+        details={"target_user_id": target_user_id, "role_code": final_role_code,
+                 "is_active": final_active},
+    )

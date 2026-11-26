@@ -28,6 +28,8 @@ def configure_supplier_accounting_rule(
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
     ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id] if x)
+    if accounts_payable_account_id == purchase_expense_account_id:
+        raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     with session_scope() as db:
         accounts = list(db.scalars(select(LedgerAccount).where(
             LedgerAccount.id.in_(ids), LedgerAccount.organization_id == organization_id,

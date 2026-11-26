@@ -74,7 +74,6 @@ def issue_password_reset(
     """
     if not has_permission(actor_id, organization_id, "users.manage", branch_id):
         raise PasswordRecoveryError("اجازه بازیابی گذرواژه را ندارید.")
-    raw = f"{secrets.randbelow(100_000_000):08d}"
     now = datetime.now(timezone.utc)
     with session_scope() as db:
         org = db.scalar(
@@ -108,6 +107,16 @@ def issue_password_reset(
             ).limit(1))
             if not actor_is_owner:
                 raise PasswordRecoveryError("بازیابی حساب مشترک بین چند کسب‌وکار فقط با مجوز مالک سازمان ممکن است.")
+        raw = ""
+        for _ in range(10):
+            candidate = f"{secrets.randbelow(100_000_000):08d}"
+            if not db.scalar(select(PasswordResetToken.id).where(
+                PasswordResetToken.token_hash == _token_hash(candidate)
+            ).limit(1)):
+                raw = candidate
+                break
+        if not raw:
+            raise PasswordRecoveryError("تولید کد بازیابی امن ممکن نشد؛ دوباره تلاش کنید.")
         db.execute(
             update(PasswordResetToken).where(
                 PasswordResetToken.user_id == target_user_id,

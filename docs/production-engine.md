@@ -107,3 +107,10 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - The report includes operation waste quantities, raw-material lot-level cost details, final roll identity, quantity and quality state.
 - This increment is intentionally report-only. It does not yet create a WIP-to-finished-goods journal entry or permanently capitalize per-roll values. Production WIP transfer, finished-goods inventory account mapping, waste-cost treatment policy, and auditable cost-allocation postings remain the next implementation increment.
 - Important costing boundary: costs without traceable receipt-line purchase cost are marked incomplete. No default currency, estimated material price, or draft subcontractor invoice is treated as a posted actual.
+
+
+## Production output accounting mappings — increment 0012
+
+- Supplier accounting configuration now supports separate organization-scoped mappings for finished-goods inventory (asset) and production waste expense (expense), alongside the existing production WIP asset account.
+- Configuration validates organization, active status, shared currency, account types, and prevents WIP and finished-goods inventory from being the same account.
+- These mappings prepare the ledger boundary for auditable WIP-to-finished-goods capitalization and explicit waste disposition. They do not by themselves post a cost transfer; actual transfer remains blocked until source costs, roll allocations and waste policy can be reconciled without double counting.

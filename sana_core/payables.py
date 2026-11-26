@@ -8,6 +8,7 @@ from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
+    TreasuryCheck, Person,
 )
 
 
@@ -286,6 +287,84 @@ def pay_supplier_bills(
         db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
             event_code="payables.supplier_payment.posted", entity_type="supplier_payment",
             entity_id=payment.id, details={"amount_minor": total, "method": method}))
+        return payment.id
+
+
+
+def schedule_supplier_check_payment(
+    *, organization_id: str, supplier_account_id: str, payment_no: str,
+    check_id: str, allocations: list[dict], created_by: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Reserve supplier bills against a prepared outgoing check until bank clearance."""
+    if not allocations:
+        raise PayablesRuleError("At least one bill allocation is required.")
+    bill_ids = [item.get("supplier_bill_id") for item in allocations]
+    if any(not value for value in bill_ids) or len(set(bill_ids)) != len(bill_ids):
+        raise PayablesRuleError("Each supplier bill may appear only once.")
+    number = (payment_no or "").strip()
+    if not number:
+        raise PayablesRuleError("Payment number is required.")
+    with session_scope() as db:
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == organization_id,
+            SupplierAccount.is_active.is_(True)))
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == check_id, TreasuryCheck.organization_id == organization_id
+        ).with_for_update())
+        if supplier is None or check is None:
+            raise PayablesRuleError("Supplier or outgoing treasury check was not found.")
+        if check.direction != "issued" or check.status != "prepared":
+            raise PayablesRuleError("Only a prepared outgoing check can be linked.")
+        if check.currency != supplier.currency:
+            raise PayablesRuleError("Check and supplier currencies must match.")
+        if check.issued_to_person_id and check.issued_to_person_id != supplier.person_id:
+            raise PayablesRuleError("Outgoing check beneficiary must match the supplier.")
+        if db.scalar(select(SupplierPayment.id).where(SupplierPayment.treasury_check_id == check.id)):
+            raise PayablesRuleError("This outgoing check is already linked to a supplier payment.")
+        total, locked_bills = 0, []
+        for item in allocations:
+            amount = _money(item.get("amount_minor"), "Allocation")
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == item["supplier_bill_id"],
+                SupplierBill.organization_id == organization_id,
+                SupplierBill.supplier_account_id == supplier_account_id,
+                SupplierBill.currency == supplier.currency,
+                SupplierBill.status.in_({"posted", "partially_paid"}),
+            ).with_for_update())
+            if bill is None or amount <= 0:
+                raise PayablesRuleError("Allocation must target an open bill of this supplier.")
+            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                       SupplierPayment.status == "posted")) or 0
+            reserved = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                       SupplierPayment.status == "pending_clear")) or 0
+            if int(paid) + int(reserved) + amount > int(bill.total_minor):
+                raise PayablesRuleError("Allocation exceeds the bill's unreserved outstanding balance.")
+            locked_bills.append((bill, amount))
+            total += amount
+        if total != int(check.amount_minor):
+            raise PayablesRuleError("Allocated bill total must exactly equal the outgoing check amount.")
+        payment = SupplierPayment(
+            organization_id=organization_id, supplier_account_id=supplier_account_id,
+            payment_no=number, payment_date=datetime.now(timezone.utc),
+            amount_minor=total, currency=supplier.currency, method="issued_check",
+            treasury_check_id=check.id, status="pending_clear",
+            created_by=created_by, memo=memo)
+        db.add(payment)
+        db.flush()
+        for bill, amount in locked_bills:
+            db.add(SupplierPaymentAllocation(
+                payment_id=payment.id, supplier_bill_id=bill.id, amount_minor=amount))
+        db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_check_payment.scheduled",
+            entity_type="supplier_payment", entity_id=payment.id,
+            details={"treasury_check_id": check.id, "amount_minor": total,
+                     "status": "pending_clear"}))
         return payment.id
 
 

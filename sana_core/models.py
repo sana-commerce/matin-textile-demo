@@ -569,6 +569,7 @@ class SalesInvoiceAccountingRule(Base, TimestampMixin):
     commission_payable_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     cash_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    recovered_scrap_cogs_expense_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -713,6 +714,28 @@ class ProductionWasteDisposition(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "reference", name="uq_production_waste_org_reference"),
         Index("ix_production_waste_operation", "operation_id"),
+    )
+
+
+class RecoveredScrapStockExit(Base):
+    """Auditable quantity and carrying-value exit from a recovered scrap lot."""
+    __tablename__ = "recovered_scrap_stock_exits"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    waste_disposition_id: Mapped[str] = mapped_column(ForeignKey("production_waste_dispositions.id", ondelete="RESTRICT"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    exit_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    invoice_id: Mapped[str | None] = mapped_column(ForeignKey("sales_invoices.id", ondelete="RESTRICT"))
+    journal_entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "reference", name="uq_recovered_scrap_exit_org_reference"),
+        Index("ix_recovered_scrap_exit_lot", "lot_id", "created_at"),
     )
 
 

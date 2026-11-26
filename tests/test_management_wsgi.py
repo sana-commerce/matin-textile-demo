@@ -71,8 +71,6 @@ class ManagementShellTests(unittest.TestCase):
         self.assertNotIn('href="/manage/events"', nav)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
     @patch("sana_core.db.database_health", return_value=True)
@@ -82,3 +80,7 @@ if __name__ == "__main__":
         self.assertTrue(result["status"].startswith("200"))
         self.assertEqual(body, "ok")
         _health.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
+from uuid import uuid4
 from sqlalchemy import select
 from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, InventoryReservation,
-    StockItem, StockLocation,
+    StockItem, StockLocation, InventoryTransfer, InventoryTransferLine,
+    InventoryTransferReceiptLine,
 )
 
 
@@ -228,4 +230,229 @@ def fulfill_reservation(
             entity_type="inventory_reservation",
             entity_id=reservation.id,
             details={"lot_id": lot.id, "quantity": str(amount)},
+        ))
+
+
+
+def create_inventory_transfer(
+    *, organization_id: str, transfer_no: str,
+    source_location_id: str, destination_location_id: str,
+    lines: list[dict], created_by: str | None = None, memo: str | None = None,
+) -> str:
+    """Prepare a warehouse transfer; physical balances change only at dispatch."""
+    number = (transfer_no or "").strip()
+    if not number or not lines:
+        raise InventoryRuleError("Transfer number and at least one lot line are required.")
+    if source_location_id == destination_location_id:
+        raise InventoryRuleError("Source and destination locations must be different.")
+    seen, normalized = set(), []
+    with session_scope() as db:
+        locations = list(db.scalars(select(StockLocation).where(
+            StockLocation.id.in_([source_location_id, destination_location_id]),
+            StockLocation.organization_id == organization_id,
+            StockLocation.is_active.is_(True),
+        )))
+        if len({location.id for location in locations}) != 2:
+            raise InventoryRuleError("Both transfer locations must be active and belong to this organization.")
+        for item in lines:
+            lot_id = item.get("lot_id")
+            amount = _quantity(item.get("quantity"))
+            if not lot_id or lot_id in seen:
+                raise InventoryRuleError("Each source lot may appear only once on a transfer.")
+            seen.add(lot_id)
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == lot_id,
+                InventoryLot.organization_id == organization_id,
+                InventoryLot.location_id == source_location_id,
+            ).with_for_update())
+            if lot is None:
+                raise InventoryRuleError("Every transfer lot must currently be in the selected source location.")
+            available = Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved))
+            if amount > available:
+                raise InventoryRuleError("Transfer quantity exceeds unreserved on-hand stock.")
+            normalized.append((lot.id, amount))
+        transfer = InventoryTransfer(
+            organization_id=organization_id, transfer_no=number,
+            source_location_id=source_location_id,
+            destination_location_id=destination_location_id,
+            status="draft", created_by=created_by, memo=memo,
+        )
+        db.add(transfer)
+        db.flush()
+        for lot_id, amount in normalized:
+            db.add(InventoryTransferLine(
+                transfer_id=transfer.id, source_lot_id=lot_id,
+                quantity=amount, received_quantity=Decimal("0"),
+            ))
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=created_by,
+            event_code="inventory.transfer.created", entity_type="inventory_transfer",
+            entity_id=transfer.id,
+            details={"transfer_no": number, "line_count": len(normalized)},
+        ))
+        return transfer.id
+
+
+def dispatch_inventory_transfer(
+    *, transfer_id: str, organization_id: str,
+    actor_user_id: str | None = None,
+) -> None:
+    """Remove dispatched stock from source on-hand and mark it in transit."""
+    with session_scope() as db:
+        transfer = db.scalar(select(InventoryTransfer).where(
+            InventoryTransfer.id == transfer_id,
+            InventoryTransfer.organization_id == organization_id,
+        ).with_for_update())
+        if transfer is None:
+            raise InventoryRuleError("Inventory transfer was not found.")
+        if transfer.status != "draft":
+            raise InventoryRuleError("Only a draft transfer can be dispatched.")
+        lines = list(db.scalars(select(InventoryTransferLine).where(
+            InventoryTransferLine.transfer_id == transfer.id
+        ).with_for_update()))
+        if not lines:
+            raise InventoryRuleError("Transfer has no stock lines.")
+        now = datetime.now(timezone.utc)
+        locked = []
+        for line in lines:
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.source_lot_id,
+                InventoryLot.organization_id == organization_id,
+                InventoryLot.location_id == transfer.source_location_id,
+            ).with_for_update())
+            amount = Decimal(str(line.quantity))
+            if lot is None or amount > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
+                raise InventoryRuleError("Stock availability changed; transfer dispatch was blocked.")
+            locked.append((line, lot, amount))
+        for line, lot, amount in locked:
+            lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount
+            db.add(InventoryMovement(
+                organization_id=organization_id, lot_id=lot.id,
+                movement_type="transfer_dispatch", quantity_delta=-amount,
+                from_location_id=transfer.source_location_id,
+                source_type="inventory_transfer", source_id=transfer.id,
+                occurred_at=now, actor_user_id=actor_user_id,
+                memo=f"Transfer {transfer.transfer_no} dispatched; in transit",
+            ))
+        transfer.status = "dispatched"
+        transfer.dispatched_at = now
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.transfer.dispatched",
+            entity_type="inventory_transfer", entity_id=transfer.id,
+            details={"line_count": len(lines), "status": "dispatched"},
+        ))
+
+
+def receive_inventory_transfer(
+    *, transfer_id: str, organization_id: str, lines: list[dict],
+    actor_user_id: str | None = None, received_at: datetime | None = None,
+) -> dict:
+    """Receive all or part of an in-transit transfer into new traceable lots."""
+    if not lines:
+        raise InventoryRuleError("At least one transfer line must be received.")
+    seen, normalized = set(), []
+    with session_scope() as db:
+        transfer = db.scalar(select(InventoryTransfer).where(
+            InventoryTransfer.id == transfer_id,
+            InventoryTransfer.organization_id == organization_id,
+        ).with_for_update())
+        if transfer is None or transfer.status not in {"dispatched", "partially_received"}:
+            raise InventoryRuleError("Only dispatched or partially received transfers can be received.")
+        destination = db.scalar(select(StockLocation).where(
+            StockLocation.id == transfer.destination_location_id,
+            StockLocation.organization_id == organization_id,
+            StockLocation.is_active.is_(True),
+        ))
+        if destination is None:
+            raise InventoryRuleError("Transfer destination is no longer active.")
+        for item in lines:
+            line_id = item.get("transfer_line_id")
+            amount = _quantity(item.get("quantity"))
+            if not line_id or line_id in seen:
+                raise InventoryRuleError("Each transfer line may appear only once in one receipt.")
+            seen.add(line_id)
+            line = db.scalar(select(InventoryTransferLine).where(
+                InventoryTransferLine.id == line_id,
+                InventoryTransferLine.transfer_id == transfer.id,
+            ).with_for_update())
+            if line is None:
+                raise InventoryRuleError("Receipt line does not belong to this transfer.")
+            remaining = Decimal(str(line.quantity)) - Decimal(str(line.received_quantity))
+            if amount > remaining:
+                raise InventoryRuleError("Received quantity exceeds the remaining in-transit quantity.")
+            source_lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.source_lot_id,
+                InventoryLot.organization_id == organization_id,
+            ))
+            if source_lot is None:
+                raise InventoryRuleError("Original source lot is missing.")
+            normalized.append((line, source_lot, amount))
+        when = received_at or datetime.now(timezone.utc)
+        received_total = Decimal("0")
+        for line, source_lot, amount in normalized:
+            destination_lot = InventoryLot(
+                organization_id=organization_id, stock_item_id=source_lot.stock_item_id,
+                location_id=transfer.destination_location_id,
+                lot_code=f"{source_lot.lot_code[:80]}-T{uuid4().hex[:12]}",
+                color_code=source_lot.color_code,
+                quantity_received=amount, quantity_on_hand=amount,
+                quantity_reserved=Decimal("0"),
+                quality_status=source_lot.quality_status,
+                received_at=when,
+                memo=f"Received from transfer {transfer.transfer_no}; source lot {source_lot.lot_code}",
+            )
+            db.add(destination_lot)
+            db.flush()
+            db.add(InventoryTransferReceiptLine(
+                transfer_line_id=line.id, destination_lot_id=destination_lot.id,
+                quantity=amount, received_at=when,
+            ))
+            db.add(InventoryMovement(
+                organization_id=organization_id, lot_id=destination_lot.id,
+                movement_type="transfer_receive", quantity_delta=amount,
+                to_location_id=transfer.destination_location_id,
+                source_type="inventory_transfer", source_id=transfer.id,
+                occurred_at=when, actor_user_id=actor_user_id,
+                memo=f"Transfer {transfer.transfer_no} received from {source_lot.lot_code}",
+            ))
+            line.received_quantity = Decimal(str(line.received_quantity)) + amount
+            received_total += amount
+        all_lines = list(db.scalars(select(InventoryTransferLine).where(
+            InventoryTransferLine.transfer_id == transfer.id
+        )))
+        transfer.status = (
+            "received" if all(
+                Decimal(str(line.received_quantity)) == Decimal(str(line.quantity))
+                for line in all_lines
+            ) else "partially_received"
+        )
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.transfer.received",
+            entity_type="inventory_transfer", entity_id=transfer.id,
+            details={"received_quantity": str(received_total), "status": transfer.status},
+        ))
+        return {"received_quantity": str(received_total), "status": transfer.status}
+
+
+def cancel_inventory_transfer(
+    *, transfer_id: str, organization_id: str, actor_user_id: str | None = None,
+) -> None:
+    """Cancel a draft transfer without changing stock balances."""
+    with session_scope() as db:
+        transfer = db.scalar(select(InventoryTransfer).where(
+            InventoryTransfer.id == transfer_id,
+            InventoryTransfer.organization_id == organization_id,
+        ).with_for_update())
+        if transfer is None:
+            raise InventoryRuleError("Inventory transfer was not found.")
+        if transfer.status != "draft":
+            raise InventoryRuleError("Only a draft transfer can be cancelled.")
+        transfer.status = "cancelled"
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.transfer.cancelled",
+            entity_type="inventory_transfer", entity_id=transfer.id,
+            details={"transfer_no": transfer.transfer_no},
         ))

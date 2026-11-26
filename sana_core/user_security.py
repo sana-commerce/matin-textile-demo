@@ -150,6 +150,8 @@ def send_password_reset_code(
     from .config import settings
     from .sms import SmsDeliveryError, send_verification_code
 
+    if not has_permission(actor_id, organization_id, "users.manage", branch_id):
+        raise PasswordRecoveryError("اجازه بازیابی گذرواژه را ندارید.")
     cfg = settings()
     if not cfg.sms_ir_api_key or not cfg.sms_ir_reset_template_id:
         raise PasswordRecoveryError("اتصال SMS.ir یا شناسه قالب بازیابی هنوز پیکربندی نشده است.")

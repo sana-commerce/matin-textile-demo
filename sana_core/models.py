@@ -765,6 +765,7 @@ class SupplierPayment(Base, TimestampMixin):
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency: Mapped[str] = mapped_column(String(12), nullable=False)
     method: Mapped[str] = mapped_column(String(24), nullable=False)
+    treasury_check_id: Mapped[str | None] = mapped_column(ForeignKey("treasury_checks.id", ondelete="RESTRICT"), unique=True)
     status: Mapped[str] = mapped_column(String(24), default="posted", nullable=False)
     accounting_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

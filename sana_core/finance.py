@@ -20,6 +20,15 @@ class FinanceRuleError(ValueError):
     """A business rule prevents a financial operation."""
 
 
+def _allocation_status(check_amount_minor: int, allocated_total_minor: int) -> str:
+    """Return the persisted state after an allocation; reject impossible totals."""
+    if check_amount_minor <= 0 or allocated_total_minor < 0:
+        raise FinanceRuleError("Check and allocation amounts must be valid positive totals.")
+    if allocated_total_minor > check_amount_minor:
+        raise FinanceRuleError("Allocation exceeds the check amount.")
+    return "allocated" if allocated_total_minor == check_amount_minor else "partially_allocated"
+
+
 def validate_journal_lines(lines: list[JournalLine]) -> None:
     if len(lines) < 2:
         raise FinanceRuleError("A journal entry requires at least two lines.")
@@ -110,8 +119,5 @@ def allocate_received_check(
         db.add(allocation)
         db.flush()
         new_allocated_total = already_allocated + amount
-        check.status = (
-            "allocated" if new_allocated_total == int(check.amount_minor)
-            else "partially_allocated"
-        )
+        check.status = _allocation_status(int(check.amount_minor), new_allocated_total)
         return allocation.id

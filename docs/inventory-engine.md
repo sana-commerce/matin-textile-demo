@@ -9,6 +9,8 @@
 - Append-only movement ledger with source references and actor.
 - Reservations separated from physical on-hand quantity.
 - Atomic receipt, reserve, release and fulfillment service operations.
+- Controlled inter-location transfers with draft, dispatched/in-transit, partially received, received and cancelled states.
+- Transfer receipts create new destination lot identities while preserving source-lot, color, quality status and append-only movement traceability.
 - Audit events for each material stock action.
 
 ## Invariants
@@ -24,12 +26,11 @@
 
 ## Not yet delivered
 
-- Inter-warehouse transfer workflow (including in-transit state).
+- Cycle counting and controlled stock adjustments.
 - Cycle counting and controlled stock adjustments.
 - Defect/quality hold and uncut-roll return workflows.
-- Purchase receiving and sales dispatch integration.
 - Production consumption and output receipts.
 - Serial-level roll splitting/merging and traceability.
-- PostgreSQL integration tests and migration execution against a provisioned database.
+- Loss/damage-in-transit workflows and automatic transfer reconciliation.
 
 The engine is a domain/service foundation; it is not yet wired into the legacy demo screens or approved for live operations.

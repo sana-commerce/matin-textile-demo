@@ -409,7 +409,7 @@ def issue_production_materials(
                     .where(
                         SupplierBillLine.purchase_order_line_id == po_line_id,
                         SupplierBill.organization_id == order.organization_id,
-                        SupplierBill.status == "posted",
+                        SupplierBill.status.in_({"posted", "partially_paid", "paid"}),
                     )) or 0
                 already_issued = db.scalar(select(func.coalesce(func.sum(-InventoryMovement.quantity_delta), 0))
                     .join(InventoryLot, InventoryLot.id == InventoryMovement.lot_id)

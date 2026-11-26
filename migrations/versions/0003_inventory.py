@@ -56,6 +56,7 @@ def upgrade():
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("organization_id", "lot_code", name="uq_inventory_lot_org_code"),
+        sa.CheckConstraint("quantity_received > 0 AND quantity_on_hand >= 0 AND quantity_reserved >= 0 AND quantity_reserved <= quantity_on_hand", name="ck_inventory_lot_quantities"),
     )
     op.create_index("ix_inventory_lots_organization_id", "inventory_lots", ["organization_id"])
     op.create_index("ix_inventory_lots_stock_item_id", "inventory_lots", ["stock_item_id"])
@@ -75,6 +76,7 @@ def upgrade():
         sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("actor_user_id", sa.String(36), sa.ForeignKey("users.id", ondelete="SET NULL")),
         sa.Column("memo", sa.Text()),
+        sa.CheckConstraint("quantity_delta <> 0", name="ck_inventory_movement_nonzero"),
     )
     op.create_index("ix_inventory_movements_organization_id", "inventory_movements", ["organization_id"])
     op.create_index("ix_inventory_movements_lot_id", "inventory_movements", ["lot_id"])
@@ -92,6 +94,7 @@ def upgrade():
         sa.Column("created_by", sa.String(36), sa.ForeignKey("users.id", ondelete="SET NULL")),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint("quantity > 0", name="ck_inventory_reservation_positive"),
     )
     op.create_index("ix_inventory_reservations_organization_id", "inventory_reservations", ["organization_id"])
     op.create_index("ix_inventory_reservations_lot_id", "inventory_reservations", ["lot_id"])

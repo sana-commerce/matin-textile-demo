@@ -19,7 +19,7 @@ class InventoryQuantityTests(unittest.TestCase):
         with self.assertRaises(InventoryRuleError):
             _quantity("twelve")
 
-    def test_infinite_is_rejected(self):
+    def test_quantity_below_precision_is_rejected(self):\n        with self.assertRaises(InventoryRuleError):\n            _quantity("0.0001")\n\n    def test_infinite_is_rejected(self):
         with self.assertRaises(InventoryRuleError):
             _quantity("Infinity")
 

@@ -121,10 +121,13 @@ def allocate_received_check(
         db.add(allocation)
         db.flush()
         new_allocated_total = already_allocated + amount
+        previous_allocation_status = check.allocation_status
         check.allocation_status = _allocation_status(int(check.amount_minor), new_allocated_total)
         db.add(TreasuryCheckEvent(
             check_id=check.id, event_code="financial_allocation",
-            from_status=check.status, to_status=check.status, amount_minor=amount,
-            actor_user_id=allocated_by, memo=memo,
+            from_status=check.status, to_status=check.status,
+            from_allocation_status=previous_allocation_status,
+            to_allocation_status=check.allocation_status,
+            amount_minor=amount, actor_user_id=allocated_by, memo=memo,
         ))
         return allocation.id

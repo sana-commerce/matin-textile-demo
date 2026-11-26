@@ -192,10 +192,14 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
     modules = [
         ("reports.view", "گزارش‌های مدیریتی", "/manage/reports", "گزارش‌ها و خروجی Excel/PDF"),
         ("events.view", "رویدادها و سوابق فعالیت", "/manage/events", "ردپای فعالیت کاربران و سامانه"),
+        ("users.view", "مدیریت کاربران", "/manage/users", "اعضا، نقش‌ها و محدوده دسترسی"),
     ]
     cards = []
     for permission, title, href, description in modules:
-        if has_permission(user_id, organization_id, permission, (branch_id if permission == "events.view" else None)):
+        permission_scope = branch_id if permission in {"events.view", "users.view"} else None
+        if has_permission(user_id, organization_id, permission, permission_scope) or (
+            permission == "users.view" and has_permission(user_id, organization_id, "users.manage", branch_id)
+        ):
             cards.append(f'<a href="{href}"><b>{_e(title)}</b><div class="small">{_e(description)}</div></a>')
     if not cards:
         cards.append('<div class="disabled">هنوز ماژول فعالی برای نقش شما در این محیط تعریف نشده است.</div>')
@@ -316,6 +320,18 @@ def create_management_wsgi_app():
             if not org or not org.is_active:
                 return _reply(start_response, 403, _page("دسترسی رد شد", "کسب‌وکار فعال در دسترس نیست."))
             return _reply(start_response, 200, _dashboard(user_id, org.id, context.get("branch_id"), org.display_name, branch.name if branch else "", csrf_cookie or ""))
+
+        if path == "/manage/users":
+            if not context.get("organization_id"):
+                start_response("302 Found", [("Location", "/manage/select")])
+                return [b""]
+            environ["sana.user_id"] = user_id
+            environ["sana.organization_id"] = context["organization_id"]
+            environ["sana.branch_id"] = context.get("branch_id")
+            environ["sana.csrf_token"] = csrf_cookie or ""
+            environ["sana.raw_session"] = raw or ""
+            from .users_wsgi import create_users_wsgi_app
+            return create_users_wsgi_app()(environ, start_response)
 
         if path.startswith("/manage/reports") or path == "/manage/events":
             if not context.get("organization_id"):

@@ -10,11 +10,11 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, StockItem,
-    StockLocation, SupplierAccount,
+    StockLocation, SupplierAccount, PurchaseReceiptLine,
 )
 from sana_core.purchasing import (
     PurchasingRuleError, create_purchase_order, create_supplier_account,
-    receive_purchase_order,
+    receive_purchase_order, inspect_purchase_receipt,
 )
 
 
@@ -83,6 +83,57 @@ class PurchasingIntegrationTests(unittest.TestCase):
         )
         with db_module.session_scope() as db:
             self.assertEqual(db.get(PurchaseOrder, order_id).status, "received")
+
+    def test_receipt_quality_inspection_releases_only_accepted_lots(self):
+        supplier_id = create_supplier_account(
+            organization_id=self.organization_id, person_id=self.person_id,
+            account_code="SUP-QA",
+        )
+        with db_module.session_scope() as db:
+            items = [
+                StockItem(organization_id=self.organization_id, sku=f"QA-{n}", title=f"QA fabric {n}", base_unit="meter")
+                for n in (1, 2)
+            ]
+            db.add_all(items)
+            db.flush()
+            stock_ids = [self.item_id, items[0].id, items[1].id]
+        order_id = create_purchase_order(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            order_no="PO-QA-001",
+            lines=[{"stock_item_id": sid, "quantity": "10", "unit_price_minor": 100} for sid in stock_ids],
+        )
+        with db_module.session_scope() as db:
+            po_lines = list(db.scalars(select(PurchaseOrderLine).where(PurchaseOrderLine.purchase_order_id == order_id).order_by(PurchaseOrderLine.id)))
+            # Resolve by stock item rather than relying on database-generated ordering.
+            line_by_stock = {line.stock_item_id: line.id for line in po_lines}
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-QA-001",
+            lines=[
+                {"purchase_order_line_id": line_by_stock[stock_ids[0]], "quantity": "10", "lot_code": "QA-ACCEPT"},
+                {"purchase_order_line_id": line_by_stock[stock_ids[1]], "quantity": "10", "lot_code": "QA-HOLD"},
+                {"purchase_order_line_id": line_by_stock[stock_ids[2]], "quantity": "10", "lot_code": "QA-REJECT"},
+            ],
+        )
+        with db_module.session_scope() as db:
+            receipt_lines = list(db.scalars(select(PurchaseReceiptLine).where(PurchaseReceiptLine.receipt_id == receipt_id)))
+            lot_ids = {db.get(InventoryLot, line.inventory_lot_id).lot_code: line.inventory_lot_id for line in receipt_lines}
+            line_by_lot = {db.get(InventoryLot, line.inventory_lot_id).lot_code: line.id for line in receipt_lines}
+        result = inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[
+                {"receipt_line_id": line_by_lot["QA-ACCEPT"], "outcome": "accepted"},
+                {"receipt_line_id": line_by_lot["QA-HOLD"], "outcome": "quarantined"},
+                {"receipt_line_id": line_by_lot["QA-REJECT"], "outcome": "rejected"},
+            ],
+            memo="Incoming roll inspection",
+        )
+        self.assertEqual(result, {"accepted_lines": 1, "quarantined_lines": 1, "rejected_lines": 1})
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(PurchaseReceipt, receipt_id).status, "inspection_completed")
+            self.assertEqual(db.get(InventoryLot, lot_ids["QA-ACCEPT"]).quality_status, "available")
+            self.assertEqual(db.get(InventoryLot, lot_ids["QA-HOLD"]).quality_status, "quarantine")
+            self.assertEqual(db.get(InventoryLot, lot_ids["QA-REJECT"]).quality_status, "rejected")
 
     def test_cumulative_receipt_cannot_exceed_ordered_quantity(self):
         supplier_id = create_supplier_account(

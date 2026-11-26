@@ -872,3 +872,64 @@ def get_production_order_subcontracting_cost_summary(
             "Posted supplier invoices are recognized in AP; draft invoices are not posted liabilities."
         )
     return sorted(grouped.values(), key=lambda item: (item["production_order_id"], item["currency"]))
+
+
+def inspect_production_output_receipt(
+    *, receipt_id: str, outcome: str,
+    actor_user_id: str | None = None, memo: str | None = None,
+) -> dict:
+    """Release, quarantine or reject a completed production output lot."""
+    decision = (outcome or "").strip().lower()
+    if decision not in {"accepted", "quarantined", "rejected"}:
+        raise ProductionRuleError("Production quality outcome must be accepted, quarantined or rejected.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        receipt = db.scalar(select(ProductionOutputReceipt).where(
+            ProductionOutputReceipt.id == receipt_id
+        ).with_for_update())
+        if receipt is None or receipt.quality_status != "pending_inspection":
+            raise ProductionRuleError("Only a production output awaiting its first inspection can be inspected.")
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == receipt.production_order_id
+        ).with_for_update())
+        lot = db.scalar(select(InventoryLot).where(
+            InventoryLot.id == receipt.inventory_lot_id,
+            InventoryLot.organization_id == order.organization_id if order else False,
+        ).with_for_update())
+        if order is None or lot is None or lot.quality_status != "pending_inspection":
+            raise ProductionRuleError("Production output lot is missing or no longer pending inspection.")
+        if Decimal(str(lot.quantity_reserved)) != 0:
+            raise ProductionRuleError("A production output lot pending inspection cannot have reservations.")
+        mapped_status = {
+            "accepted": "available",
+            "quarantined": "quarantine",
+            "rejected": "rejected",
+        }[decision]
+        receipt.quality_status = decision
+        receipt.inspected_at = now
+        receipt.inspected_by = actor_user_id
+        receipt.inspection_memo = memo
+        lot.quality_status = mapped_status
+        lot.memo = (lot.memo or "") + f"; production quality inspection: {decision}"
+        db.add(AuditEvent(
+            organization_id=order.organization_id,
+            actor_user_id=actor_user_id,
+            event_code=f"production.quality.{decision}",
+            entity_type="inventory_lot",
+            entity_id=lot.id,
+            details={
+                "production_order_id": order.id,
+                "production_output_receipt_id": receipt.id,
+                "quantity": str(receipt.quantity),
+                "memo": memo,
+            },
+        ))
+        return {
+            "receipt_id": receipt.id,
+            "production_order_id": order.id,
+            "inventory_lot_id": lot.id,
+            "quantity": str(receipt.quantity),
+            "outcome": decision,
+            "inventory_quality_status": mapped_status,
+            "inspected_at": now.isoformat(),
+        }

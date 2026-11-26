@@ -28,6 +28,31 @@ def _qty(value, *, allow_zero: bool = False) -> Decimal:
     return amount
 
 
+
+def allocate_minor_units(total_minor: int, quantities_by_id: dict[str, object]) -> dict[str, int]:
+    """Allocate an integer cost exactly in proportion to positive quantities."""
+    total = int(total_minor)
+    if total < 0 or not quantities_by_id:
+        raise ProductionRuleError("A non-negative cost and at least one output are required.")
+    quantities = {key: Decimal(str(value)) for key, value in quantities_by_id.items()}
+    if any(not value.is_finite() or value <= 0 for value in quantities.values()):
+        raise ProductionRuleError("Every output quantity must be positive and finite.")
+    total_quantity = sum(quantities.values(), Decimal("0"))
+    shares = {}
+    fractions = {}
+    allocated = 0
+    for key, quantity in quantities.items():
+        exact = Decimal(total) * quantity / total_quantity
+        base = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+        shares[key] = base
+        fractions[key] = exact - base
+        allocated += base
+    remainder = total - allocated
+    for key in sorted(quantities, key=lambda item: (-fractions[item], item))[:remainder]:
+        shares[key] += 1
+    return shares
+
+
 def validate_operation_quantities(input_quantity, output_quantity, waste_quantity) -> tuple[Decimal, Decimal, Decimal]:
     incoming = _qty(input_quantity)
     output = _qty(output_quantity)
@@ -1089,25 +1114,13 @@ def get_production_order_actual_cost_report(
         # that the sum of roll allocations equals the order-level known cost.
         roll_allocations = {receipt.id: {} for receipt in final_receipts}
         if total_final_output > 0:
+            quantity_map = {receipt.id: receipt.quantity for receipt in final_receipts}
             for row in currency_rows:
-                total_cost = int(row["known_actual_cost_minor"])
-                shares = []
-                base_total = 0
-                for receipt in final_receipts:
-                    exact = Decimal(total_cost) * Decimal(str(receipt.quantity)) / total_final_output
-                    base = int(exact.to_integral_value(rounding=ROUND_FLOOR))
-                    shares.append({
-                        "receipt": receipt, "amount": base,
-                        "fraction": exact - base,
-                    })
-                    base_total += base
-                remainder = total_cost - base_total
-                for share in sorted(
-                    shares, key=lambda x: (-x["fraction"], x["receipt"].id)
-                )[:remainder]:
-                    share["amount"] += 1
-                for share in shares:
-                    roll_allocations[share["receipt"].id][row["currency"]] = share["amount"]
+                shares = allocate_minor_units(
+                    int(row["known_actual_cost_minor"]), quantity_map
+                )
+                for receipt_id, amount in shares.items():
+                    roll_allocations[receipt_id][row["currency"]] = amount
 
         roll_rows = []
         for receipt in final_receipts:

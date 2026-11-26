@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
 from sana_core.models import (
-    Base, Organization, StockItem, StockLocation, InventoryLot,
+    Base, Organization, StockItem, StockLocation, InventoryLot, LedgerAccount,
     InventoryReservation, InventoryMovement, ProductionMaterialRequirement,
     ProductionOutputReceipt, ProductionWasteDisposition, AuditEvent, ProductionOperation, Person, LedgerAccount,
     PurchaseOrderLine, JournalEntry, JournalLine,
@@ -22,6 +22,7 @@ from sana_core.production import (
     start_production_operation, complete_production_operation,
     inspect_production_output_receipt, record_production_waste_disposition,
     inspect_recovered_scrap_lot, get_production_order_actual_cost_report,
+    post_production_waste_accounting,
 )
 
 
@@ -155,6 +156,38 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             memo="Approved for reuse",
         )
         self.assertEqual(result["inventory_quality_status"], "available")
+        with db_module.session_scope() as db:
+            ap = LedgerAccount(organization_id=self.org_id, code="2100", title="Payables", account_type="liability", currency="IRR")
+            purchase_expense = LedgerAccount(organization_id=self.org_id, code="5100", title="Purchases", account_type="expense", currency="IRR")
+            wip = LedgerAccount(organization_id=self.org_id, code="1305", title="Production WIP", account_type="asset", currency="IRR")
+            scrap_asset = LedgerAccount(organization_id=self.org_id, code="1310", title="Recoverable scrap", account_type="asset", currency="IRR")
+            waste_expense = LedgerAccount(organization_id=self.org_id, code="5205", title="Production waste", account_type="expense", currency="IRR")
+            db.add_all([ap, purchase_expense, wip, scrap_asset, waste_expense])
+            db.flush()
+            account_ids = (ap.id, purchase_expense.id, wip.id, scrap_asset.id, waste_expense.id)
+        from sana_core.payables import configure_supplier_accounting_rule
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id, accounts_payable_account_id=account_ids[0],
+            purchase_expense_account_id=account_ids[1],
+            production_wip_account_id=account_ids[2],
+            production_waste_expense_account_id=account_ids[4],
+            recoverable_waste_inventory_account_id=account_ids[3],
+        )
+        posted = post_production_waste_accounting(
+            disposition_id=recovered["disposition_id"], amount_minor=1250, currency="IRR",
+        )
+        self.assertEqual(posted["amount_minor"], 1250)
+        with db_module.session_scope() as db:
+            journal = db.get(JournalEntry, posted["journal_entry_id"])
+            lines = list(db.scalars(select(JournalLine).where(JournalLine.journal_entry_id == journal.id)))
+            self.assertEqual(journal.status, "posted")
+            self.assertEqual(sum(row.debit_minor for row in lines), 1250)
+            self.assertEqual(sum(row.credit_minor for row in lines), 1250)
+            self.assertEqual({row.account_id for row in lines}, {account_ids[2], account_ids[3]})
+        with self.assertRaises(ProductionRuleError):
+            post_production_waste_accounting(
+                disposition_id=recovered["disposition_id"], amount_minor=1250, currency="IRR",
+            )
         report = get_production_order_actual_cost_report(
             organization_id=self.org_id, production_order_id=order_id,
         )

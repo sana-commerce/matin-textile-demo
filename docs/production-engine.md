@@ -165,3 +165,13 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Allocation is blocked if any lot from the receipt has already been issued to production; this prevents retroactive valuation changes to material already consumed.
 - The service requires an active raw-material inventory asset and purchase-expense account in the same currency. It is idempotent by organization/reference.
 - Current scope allocates by accepted quantity. Value/weight/volume-based allocation, multiple-currency freight, landed-cost invoice/payable capture, post-issue cost adjustments and return-related landed-cost reversals remain future work.
+
+
+## Landed-cost reversal on supplier returns — increment 0018
+
+- Posting a physical supplier return now resolves each returned lot to its exact inspected purchase-receipt line and supplier purchase order.
+- If the returned receipt line carries capitalized freight, insurance, customs or other landed cost, the proportional amount for the returned quantity is reversed from inventory.
+- The reversal journal debits purchase expense and credits raw-material inventory. It does not create or duplicate an accounts-payable credit; the supplier credit-note workflow remains the separate financial settlement.
+- The return posting, stock movement, reversal journal and audit details are atomic. The return stores the reversal journal reference for traceability.
+- Returns containing landed costs in more than one currency are blocked rather than netted together. The accounting mapping must have active raw-material inventory and purchase-expense accounts in the receipt currency.
+- The reversal is limited to the physical quantity actually returned and available for return. Base purchase cost and supplier payable reduction continue to be handled by the supplier credit-note process.

@@ -103,13 +103,14 @@ def configure_supplier_accounting_rule(
     purchase_expense_account_id: str, tax_receivable_account_id: str | None = None,
     cash_account_id: str | None = None, bank_account_id: str | None = None,
     production_wip_account_id: str | None = None,
+    raw_material_inventory_account_id: str | None = None,
     finished_goods_inventory_account_id: str | None = None,
     production_waste_expense_account_id: str | None = None,
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
     ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id,
-                           production_wip_account_id, finished_goods_inventory_account_id,
-                           production_waste_expense_account_id] if x)
+                           production_wip_account_id, raw_material_inventory_account_id,
+                           finished_goods_inventory_account_id, production_waste_expense_account_id] if x)
     if accounts_payable_account_id == purchase_expense_account_id:
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
@@ -127,6 +128,7 @@ def configure_supplier_accounting_rule(
         account_types = {a.id: a.account_type for a in accounts}
         for account_id, label in (
             (production_wip_account_id, "Production WIP"),
+            (raw_material_inventory_account_id, "Raw-material inventory"),
             (finished_goods_inventory_account_id, "Finished-goods inventory"),
         ):
             if account_id and account_types[account_id] != "asset":
@@ -143,6 +145,7 @@ def configure_supplier_accounting_rule(
                 accounts_payable_account_id=accounts_payable_account_id,
                 purchase_expense_account_id=purchase_expense_account_id,
                 production_wip_account_id=production_wip_account_id,
+                raw_material_inventory_account_id=raw_material_inventory_account_id,
                 finished_goods_inventory_account_id=finished_goods_inventory_account_id,
                 production_waste_expense_account_id=production_waste_expense_account_id,
                 tax_receivable_account_id=tax_receivable_account_id,
@@ -153,6 +156,7 @@ def configure_supplier_accounting_rule(
             rule.accounts_payable_account_id = accounts_payable_account_id
             rule.purchase_expense_account_id = purchase_expense_account_id
             rule.production_wip_account_id = production_wip_account_id
+            rule.raw_material_inventory_account_id = raw_material_inventory_account_id
             rule.finished_goods_inventory_account_id = finished_goods_inventory_account_id
             rule.production_waste_expense_account_id = production_waste_expense_account_id
             rule.tax_receivable_account_id = tax_receivable_account_id

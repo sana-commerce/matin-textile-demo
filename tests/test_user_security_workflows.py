@@ -101,7 +101,7 @@ def test_last_active_owner_cannot_be_deactivated(monkeypatch):
     ids = _identity(scope)
     with pytest.raises(user_admin.UserAdminError, match="دست‌کم یک مالک فعال"):
         user_admin.update_membership(
-            actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
+            actor_id=ids["owner"], organization_id=ids["org_a"], branch_id=None,
             membership_id=ids["owner_membership"], is_active=False,
         )
     with scope() as db:

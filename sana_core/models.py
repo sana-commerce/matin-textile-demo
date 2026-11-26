@@ -787,6 +787,7 @@ class SupplierCreditNote(Base, TimestampMixin):
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
     supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
     supplier_bill_id: Mapped[str] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_return_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_returns.id", ondelete="RESTRICT"), unique=True)
     credit_note_no: Mapped[str] = mapped_column(String(100), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     currency: Mapped[str] = mapped_column(String(12), nullable=False)

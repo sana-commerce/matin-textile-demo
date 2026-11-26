@@ -115,7 +115,14 @@ def _customer_receivable_exposure(db, customer: CustomerAccount) -> int:
 
 def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
     exposure = _customer_receivable_exposure(db, customer)
-    if order.status in {"confirmed", "processing", "partially_delivered"} and order.currency == customer.credit_currency:
+    order_has_invoice = db.scalar(select(SalesInvoice.id).where(
+        SalesInvoice.sales_order_id == order.id
+    )) is not None
+    if (
+        not order_has_invoice
+        and order.status in {"confirmed", "processing", "partially_delivered"}
+        and order.currency == customer.credit_currency
+    ):
         exposure = max(0, exposure - int(order.total_minor))
     same_currency = order.currency == customer.credit_currency
     order_total = int(order.total_minor)

@@ -943,6 +943,16 @@ def allocate_customer_receipt(
         ))
         if rule is None:
             raise SalesRuleError("Sales receipt accounting is not configured for this organization.")
+        if not invoice.accounting_journal_entry_id:
+            raise SalesRuleError("Invoice accounting must be posted before allocating customer receipts.")
+        invoice_journal = db.get(JournalEntry, invoice.accounting_journal_entry_id)
+        receivable_line_id = db.scalar(select(JournalLine.id).where(
+            JournalLine.journal_entry_id == invoice.accounting_journal_entry_id,
+            JournalLine.account_id == rule.receivable_account_id,
+            JournalLine.debit_minor > 0,
+        ))
+        if invoice_journal is None or invoice_journal.status != "posted" or receivable_line_id is None:
+            raise SalesRuleError("Invoice must have a posted receivable journal using the configured receivable account.")
         payment_account_id = rule.cash_account_id if receipt.method == "cash" else rule.bank_account_id
         if not payment_account_id:
             raise SalesRuleError(f"A {receipt.method} account must be configured for customer receipts.")

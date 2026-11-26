@@ -279,6 +279,15 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(get_customer_receipt_summary(receipt_one)["unallocated_minor"], 0)
         self.assertEqual(get_customer_credit_summary(self.customer_id)["open_order_exposure_minor"], 8000)
+        invoice_details = get_sales_invoice(invoice_id)
+        aging = get_customer_receivables_report(
+            organization_id=organization_id,
+            customer_account_id=self.customer_id,
+            as_of=invoice_details["invoice_date"] + timedelta(days=45),
+        )
+        self.assertEqual(aging["rows"][0]["outstanding_minor"], 8000)
+        self.assertEqual(aging["rows"][0]["aging_bucket"], "days_1_30")
+        self.assertEqual(aging["totals_by_currency"]["IRR"]["outstanding_minor"], 8000)
         with db_module.session_scope() as db:
             invoice = db.get(SalesInvoice, invoice_id)
             self.assertEqual(invoice.status, "partially_paid")

@@ -4,10 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from .db import session_scope
-from .finance import FinanceRuleError
 from .models import (
     AuditEvent,
     BankStatement,
@@ -32,7 +29,6 @@ def _signed_event_amount(event: TreasuryCheckEvent, check: TreasuryCheck) -> int
         ("received", "clear"): 1,
         ("issued", "issued_clear"): -1,
         ("received", "bounce"): -1,
-        ("received", "return"): -1,
         ("issued", "issued_bounce"): 1,
     }
     sign = signs.get((check.direction, event.event_code))
@@ -153,7 +149,7 @@ def suggest_bank_statement_matches(statement_id: str, date_tolerance_days: int =
             .where(
                 TreasuryCheck.organization_id == statement.organization_id,
                 TreasuryCheckEvent.event_code.in_(
-                    ["clear", "issued_clear", "bounce", "return", "issued_bounce"]
+                    ["clear", "issued_clear", "bounce", "issued_bounce"]
                 ),
                 JournalEntry.status == "posted",
             )

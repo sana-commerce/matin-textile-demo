@@ -249,3 +249,35 @@ def export_report_pdf(report: dict, *, font_path: str | None = None) -> bytes:
                         styles["SanaBody"])]
     doc.build(story)
     return output.getvalue()
+
+
+def register_report(
+    *, code: str, title: str, description: str,
+    filters: set[str] | frozenset[str], generator, replace: bool = False,
+) -> None:
+    """Register an engine report for reuse by every SANA dashboard/export adapter.
+
+    Engine modules may call this during application startup. Filter validation
+    remains centralized in run_report; generators receive organization_id and
+    only the explicitly declared filter keyword arguments.
+    """
+    if not isinstance(code, str) or not code or not code.replace("_", "").isalnum():
+        raise ReportError("Report code must contain only letters, digits and underscores.")
+    if not isinstance(title, str) or not title.strip():
+        raise ReportError("A report title is required.")
+    if not isinstance(description, str) or not description.strip():
+        raise ReportError("A report description is required.")
+    if not callable(generator):
+        raise ReportError("A callable report generator is required.")
+    if not isinstance(filters, (set, frozenset)) or any(
+        not isinstance(item, str) or not item.isidentifier() for item in filters
+    ):
+        raise ReportError("Report filters must be a set of valid keyword names.")
+    if code in REPORT_REGISTRY and not replace:
+        raise ReportError(f"Report code is already registered: {code}")
+    REPORT_REGISTRY[code] = {
+        "title": title.strip(),
+        "description": description.strip(),
+        "filters": frozenset(filters),
+        "generator": generator,
+    }

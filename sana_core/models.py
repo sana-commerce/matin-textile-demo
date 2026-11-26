@@ -259,3 +259,78 @@ class InventoryReservation(Base, TimestampMixin):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     __table_args__ = (Index("ix_inventory_reservation_org_status", "organization_id", "status"),)
+
+
+class CustomerAccount(Base, TimestampMixin):
+    """Organization-scoped commercial relationship with a person."""
+    __tablename__ = "customer_accounts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id", ondelete="RESTRICT"), nullable=False)
+    account_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    relationship_type: Mapped[str] = mapped_column(String(30), default="customer", nullable=False)
+    relationship_status: Mapped[str] = mapped_column(String(30), default="new", nullable=False)
+    credit_limit_minor: Mapped[int] = mapped_column(default=0, nullable=False)
+    payment_terms_days: Mapped[int] = mapped_column(default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "account_code", name="uq_customer_account_org_code"), UniqueConstraint("organization_id", "person_id", "relationship_type", name="uq_customer_account_person_type"))
+
+
+class PriceList(Base, TimestampMixin):
+    __tablename__ = "price_lists"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(60), nullable=False)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    customer_account_id: Mapped[str | None] = mapped_column(ForeignKey("customer_accounts.id", ondelete="CASCADE"))
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_price_list_org_code"),)
+
+
+class PriceListItem(Base):
+    __tablename__ = "price_list_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    price_list_id: Mapped[str] = mapped_column(ForeignKey("price_lists.id", ondelete="CASCADE"), nullable=False, index=True)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False, index=True)
+    minimum_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=1, nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(nullable=False)
+    __table_args__ = (UniqueConstraint("price_list_id", "stock_item_id", "minimum_quantity", name="uq_price_list_item_tier"),)
+
+
+class SalesOrder(Base, TimestampMixin):
+    __tablename__ = "sales_orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    customer_account_id: Mapped[str] = mapped_column(ForeignKey("customer_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    order_no: Mapped[str] = mapped_column(String(80), nullable=False)
+    order_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(default=0, nullable=False)
+    total_minor: Mapped[int] = mapped_column(default=0, nullable=False)
+    requested_delivery_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "order_no", name="uq_sales_order_org_no"),)
+
+
+class SalesOrderLine(Base):
+    __tablename__ = "sales_order_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    sales_order_id: Mapped[str] = mapped_column(ForeignKey("sales_orders.id", ondelete="CASCADE"), nullable=False, index=True)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(String(300))
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(nullable=False)
+    line_total_minor: Mapped[int] = mapped_column(nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+
+
+class SalesOrderLineReservation(Base):
+    __tablename__ = "sales_order_line_reservations"
+    sales_order_line_id: Mapped[str] = mapped_column(ForeignKey("sales_order_lines.id", ondelete="CASCADE"), primary_key=True)
+    inventory_reservation_id: Mapped[str] = mapped_column(ForeignKey("inventory_reservations.id", ondelete="RESTRICT"), primary_key=True)

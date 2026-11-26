@@ -40,9 +40,10 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.cash = LedgerAccount(organization_id=org.id, code="1010", title="Cash", account_type="asset", currency="IRR", is_active=True)
             self.bank = LedgerAccount(organization_id=org.id, code="1020", title="Bank", account_type="asset", currency="IRR", is_active=True)
             self.tax = LedgerAccount(organization_id=org.id, code="1405", title="Recoverable purchase tax", account_type="asset", currency="IRR", is_active=True)
-            db.add_all([self.ap, self.expense, self.cash, self.bank, self.tax])
+            self.wip = LedgerAccount(organization_id=org.id, code="1305", title="Production work in progress", account_type="asset", currency="IRR", is_active=True)
+            db.add_all([self.ap, self.expense, self.cash, self.bank, self.tax, self.wip])
             db.flush()
-            self.ap_id, self.expense_id, self.cash_id, self.bank_id, self.tax_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id, self.tax.id
+            self.ap_id, self.expense_id, self.cash_id, self.bank_id, self.tax_id, self.wip_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id, self.tax.id, self.wip.id
         self.supplier_id = create_supplier_account(
             organization_id=self.org_id, person_id=self.person_id,
             account_code="SUP-AP", payment_terms_days=30, currency="IRR")
@@ -118,6 +119,12 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                         "production_subcontractor_dispatch_id": dispatch_id}],
             )
 
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id, accounts_payable_account_id=self.ap_id,
+            purchase_expense_account_id=self.expense_id, tax_receivable_account_id=self.tax_id,
+            cash_account_id=self.cash_id, bank_account_id=self.bank_id,
+            production_wip_account_id=self.wip_id,
+        )
         bill_id = create_supplier_bill(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_invoice_no="SUB-INV-001", invoice_date=now,
@@ -137,6 +144,15 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.assertEqual(bill.status, "posted")
             self.assertEqual(bill.total_minor, 52000)
             self.assertEqual(bill.accounting_journal_entry_id, journal_id)
+            journal_lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal_id
+            )))
+            wip_debit = sum(line.debit_minor for line in journal_lines if line.account_id == self.wip_id)
+            expense_debit = sum(line.debit_minor for line in journal_lines if line.account_id == self.expense_id)
+            payable_credit = sum(line.credit_minor for line in journal_lines if line.account_id == self.ap_id)
+            self.assertEqual(wip_debit, 52000)
+            self.assertEqual(expense_debit, 0)
+            self.assertEqual(payable_credit, 52000)
         cost_rows = get_production_subcontracting_cost_summary(
             organization_id=self.org_id,
         )

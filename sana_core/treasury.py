@@ -276,7 +276,7 @@ def transition_issued_check(
         # Supplier AP is settled only when the bank confirms check clearance.
         from .models import (
             SupplierPayment, SupplierPaymentAllocation, SupplierAccountingRule,
-            SupplierBill, SupplierAccount,
+            SupplierBill, SupplierAccount, SupplierCreditNote,
         )
         linked_payment = db.scalar(select(SupplierPayment).where(
             SupplierPayment.treasury_check_id == check.id
@@ -328,7 +328,10 @@ def transition_issued_check(
                         .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
                         .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
                                SupplierPayment.status == "posted")) or 0
-                    bill.status = "paid" if int(paid) >= int(bill.total_minor) else "partially_paid"
+                    credits = db.scalar(select(func.coalesce(func.sum(SupplierCreditNote.total_minor), 0)).where(
+                        SupplierCreditNote.supplier_bill_id == bill.id,
+                        SupplierCreditNote.status == "posted")) or 0
+                    bill.status = "paid" if int(paid) + int(credits) >= int(bill.total_minor) else "partially_paid"
                 db.add(AuditEvent(organization_id=check.organization_id,
                     actor_user_id=actor_user_id,
                     event_code="payables.supplier_check_payment.cleared",

@@ -225,6 +225,12 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
             cards.append(f'<a href="{href}"><b>{_e(title)}</b><div class="small">{_e(description)}</div></a>')
     if not cards:
         cards.append('<div class="disabled">هنوز ماژول فعالی برای نقش شما در این محیط تعریف نشده است.</div>')
+    mobile_links = ['<a href="/manage" aria-label="داشبورد"><span>⌂</span><span>خانه</span></a>']
+    if has_permission(user_id, organization_id, "users.view", branch_id) or has_permission(user_id, organization_id, "users.manage", branch_id):
+        mobile_links.append('<a href="/manage/users" aria-label="مدیریت کاربران"><span>♙</span><span>کاربران</span></a>')
+    if has_permission(user_id, organization_id, "events.view", branch_id):
+        mobile_links.append('<a href="/manage/events" aria-label="رویدادها"><span>◷</span><span>رویدادها</span></a>')
+    mobile_links.append('<a href="/manage/select" aria-label="تغییر محیط"><span>⇄</span><span>محیط</span></a>')
     branch_label = branch_name or "همه شعب مجاز"
     content = f"""
 <header class="top card"><div class="brand"><div class="mark">S</div><div><h1 style="margin:0">SANA | پنل مدیریت</h1><div class="muted">محیط یکپارچه مدیریت کسب‌وکار</div></div></div>
@@ -233,12 +239,7 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
 <section class="grid"><div class="card"><div class="small">وضعیت نشست</div><div class="metric">فعال</div><div class="small">ورود پایدار SANA</div></div><div class="card"><div class="small">محدوده دسترسی</div><div class="metric">محدود و کنترل‌شده</div><div class="small">بر اساس عضویت و نقش</div></div></section>
 <section class="card"><h2>ماژول‌های در دسترس</h2><nav class="menu">{''.join(cards)}</nav></section>
 <section class="card"><h2>ساختار پنل در حال توسعه</h2><p class="muted">ماژول‌های فروش، مشتریان، خرید، انبار، تولید، مالی و خزانه‌داری در همین پوسته یکپارچه قرار خواهند گرفت. تا زمان اتصال هر ماژول، مسیر عملیاتی آن فعال نمایش داده نمی‌شود.</p></section>
-<nav class="mobile-nav" aria-label="میانبرهای پنل">
-<a href="/manage" aria-label="داشبورد"><span>⌂</span><span>خانه</span></a>
-<a href="/manage/users" aria-label="مدیریت کاربران"><span>♙</span><span>کاربران</span></a>
-<a href="/manage/events" aria-label="رویدادها"><span>◷</span><span>رویدادها</span></a>
-<a href="/manage/select" aria-label="تغییر محیط"><span>⇄</span><span>محیط</span></a>
-</nav>"""
+<nav class="mobile-nav" aria-label="میانبرهای پنل">{''.join(mobile_links)}</nav>"""
     return _page("داشبورد مدیریت", content)
 
 

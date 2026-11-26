@@ -109,6 +109,71 @@ def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
     }
 
 
+def configure_customer_credit_terms(
+    *,
+    customer_account_id: str,
+    credit_limit_minor: int,
+    credit_currency: str,
+    enabled: bool,
+    payment_terms_days: int = 0,
+    actor_user_id: str | None = None,
+) -> None:
+    limit = int(credit_limit_minor)
+    terms = int(payment_terms_days)
+    currency = credit_currency.strip().upper()
+    if limit < 0 or terms < 0 or not currency:
+        raise SalesRuleError("Credit limit, currency and payment terms must be valid.")
+    with session_scope() as db:
+        customer = db.scalar(select(CustomerAccount).where(
+            CustomerAccount.id == customer_account_id
+        ).with_for_update())
+        if customer is None:
+            raise SalesRuleError("Customer account was not found.")
+        customer.credit_limit_minor = limit
+        customer.credit_currency = currency
+        customer.credit_control_enabled = bool(enabled)
+        customer.payment_terms_days = terms
+        db.add(AuditEvent(
+            organization_id=customer.organization_id,
+            actor_user_id=actor_user_id,
+            event_code="crm.customer.credit_terms_updated",
+            entity_type="customer_account",
+            entity_id=customer.id,
+            details={
+                "credit_limit_minor": limit,
+                "credit_currency": currency,
+                "credit_control_enabled": bool(enabled),
+                "payment_terms_days": terms,
+            },
+        ))
+
+
+def get_customer_credit_summary(customer_account_id: str) -> dict:
+    with session_scope() as db:
+        customer = db.get(CustomerAccount, customer_account_id)
+        if customer is None:
+            raise SalesRuleError("Customer account was not found.")
+        exposure = int(db.scalar(select(
+            func.coalesce(func.sum(SalesOrder.total_minor), 0)
+        ).where(
+            SalesOrder.organization_id == customer.organization_id,
+            SalesOrder.customer_account_id == customer.id,
+            SalesOrder.currency == customer.credit_currency,
+            SalesOrder.status.in_({"confirmed", "processing", "partially_delivered"}),
+        )) or 0)
+        limit = int(customer.credit_limit_minor)
+        return {
+            "customer_account_id": customer.id,
+            "credit_control_enabled": bool(customer.credit_control_enabled),
+            "credit_currency": customer.credit_currency,
+            "credit_limit_minor": limit,
+            "open_order_exposure_minor": exposure,
+            "remaining_credit_minor": limit - exposure,
+            "over_limit_minor": max(0, exposure - limit),
+            "payment_terms_days": int(customer.payment_terms_days),
+        }
+
+
 def evaluate_sales_order_credit(order_id: str) -> dict:
     """Calculate open confirmed-order exposure without changing order state."""
     with session_scope() as db:

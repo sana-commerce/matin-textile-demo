@@ -10,7 +10,7 @@ from sana_core.finance import allocate_received_check, reverse_received_check_al
 from sana_core.models import (
     Base, Organization, TreasuryCheck, TreasuryCheckAllocationReversal,
 )
-from sana_core.treasury import receive_check, transition_received_check
+from sana_core.treasury import (create_issued_check, receive_check, transition_issued_check, transition_received_check)
 from sana_core.treasury_reports import list_check_balances, get_check_history
 
 
@@ -91,6 +91,49 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             self.assertEqual(check.allocation_status, "partially_allocated")
             self.assertEqual(sum(row.amount_minor for row in reversals), 3000)
         self.assertEqual(list_check_balances(organization_id)[0]["allocated_minor"], 4000)
+
+    def test_outgoing_check_lifecycle_is_recorded_end_to_end(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+        check_id = create_issued_check(
+            organization_id=organization_id,
+            check_number="OUT-001",
+            amount_minor=25000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=15),
+            memo="Supplier settlement",
+        )
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            check = db.get(TreasuryCheck, check_id)
+            self.assertEqual(check.direction, "issued")
+            self.assertEqual(check.status, "cleared")
+            self.assertEqual(check.current_custodian, "bank")
+        codes = [event["event_code"] for event in get_check_history(check_id)]
+        self.assertEqual(
+            codes,
+            ["issued_check_prepared", "issued_issue", "issued_present", "issued_clear"],
+        )
+
+    def test_outgoing_check_can_be_voided_before_handover(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+        check_id = create_issued_check(
+            organization_id=organization_id,
+            check_number="OUT-002",
+            amount_minor=8000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+        transition_issued_check(check_id=check_id, action="void")
+        with db_module.session_scope() as db:
+            check = db.get(TreasuryCheck, check_id)
+            self.assertEqual(check.status, "voided")
+            self.assertEqual(check.current_custodian, "business_custody")
 
     def test_reversal_is_rejected_before_bounce(self):
         with db_module.session_scope() as db:

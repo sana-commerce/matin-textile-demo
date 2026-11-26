@@ -5,7 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, JournalEntry, JournalLine, TreasuryCheck
+from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, SupplierCreditNote, SupplierReturn, JournalEntry, JournalLine, TreasuryCheck
 from sana_core.purchasing import create_supplier_account
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
@@ -248,6 +248,36 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,
                 supplier_bill_id=bill_id, credit_note_no="CN-AP-CHECK-OVER",
                 issued_at=now, subtotal_minor=20001)
+
+
+    def test_credit_note_can_be_linked_only_to_posted_return_of_same_supplier(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-RETURN-LINK", invoice_date=now,
+            lines=[{"description": "Fabric returned", "quantity": "10", "unit_price_minor": 1000}])
+        post_supplier_bill(bill_id)
+        with db_module.session_scope() as db:
+            draft_return = SupplierReturn(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                return_no="SR-DRAFT-LINK", returned_at=now, status="draft")
+            posted_return = SupplierReturn(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                return_no="SR-POSTED-LINK", returned_at=now, status="posted")
+            db.add_all([draft_return, posted_return])
+            db.flush()
+            draft_id, posted_id = draft_return.id, posted_return.id
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, supplier_return_id=draft_id,
+                credit_note_no="CN-DRAFT-LINK", issued_at=now, subtotal_minor=1000)
+        note_id = create_supplier_credit_note(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_bill_id=bill_id, supplier_return_id=posted_id,
+            credit_note_no="CN-POSTED-LINK", issued_at=now, subtotal_minor=1000)
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(SupplierCreditNote, note_id).supplier_return_id, posted_id)
 
 
 if __name__ == "__main__":

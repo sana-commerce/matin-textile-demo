@@ -52,3 +52,13 @@ This is the initial production domain/service layer, not yet connected to live U
 - Dispatch service charge and currency are recorded for later costing/accounting integration; no payable or journal entry is posted yet.
 - Open custody can be reported by subcontractor. An outsourced operation cannot be completed while any dispatch remains unreconciled.
 - This increment establishes lot-level physical custody and quantity reconciliation. Supplier invoices/payables, quality disposition, multiple outputs and live management UI remain separate work.
+
+
+## Production WIP lineage — increment 0007
+
+- Any non-final operation can now record its output as a dedicated work_in_progress inventory lot and operation output receipt.
+- The next internal operation must identify the exact WIP lot produced by the immediately preceding operation; quantity is deducted and a production WIP issue movement is recorded.
+- A later outsourced operation must dispatch only a WIP lot produced by the immediately preceding operation. First-stage outsourcing may still dispatch issued raw-material stock.
+- Subcontractor returns enter internal stock as work_in_progress, never as sellable inventory. Completion of that outsourced stage consumes the returned WIP lots and produces the next stage's output.
+- Final-stage output remains pending_inspection; it becomes sellable only through a separate quality-release workflow.
+- Legacy single-stage completion remains compatible. To enable traceability across multiple stages, record an output location and lot code at every intermediate operation.

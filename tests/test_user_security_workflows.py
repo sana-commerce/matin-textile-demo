@@ -80,6 +80,11 @@ def test_shared_user_membership_deactivation_is_scoped_to_one_business(monkeypat
     engine, scope = _database(monkeypatch)
     ids = _identity(scope)
     with scope() as db:
+        branch = Branch(organization_id=ids["org_a"], code="A-SEC", name="A security branch")
+        db.add(branch)
+        db.flush()
+        db.get(Membership, ids["shared_a"]).branch_id = branch.id
+        branch_id = branch.id
         db.add_all([
             UserSession(user_id=ids["shared"], token_hash="c" * 64, csrf_hash="d" * 64,
                         expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
@@ -96,6 +101,7 @@ def test_shared_user_membership_deactivation_is_scoped_to_one_business(monkeypat
         a = db.get(Membership, ids["shared_a"])
         b = db.get(Membership, ids["shared_b"])
         assert a.is_active is False
+        assert a.branch_id == branch_id
         assert b.is_active is True
         sessions = db.scalars(select(UserSession).where(UserSession.user_id == ids["shared"])).all()
         assert next(s for s in sessions if s.active_organization_id == ids["org_a"]).revoked_at is not None

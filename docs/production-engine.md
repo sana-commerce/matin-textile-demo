@@ -124,3 +124,12 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Cost is allocated by accepted roll quantity using a largest-remainder method, so roll-level debit amounts add up exactly to the WIP credit in minor currency units.
 - Posting is separated by currency and idempotent for each production order/currency pair. The journal source and audit event retain the roll allocation detail.
 - This does not yet complete full production costing. Raw-material receipt/issue accounting, internal labor, overhead and explicit waste-cost treatment must be delivered before the report's full production cost can be transferred.
+
+
+### Exact roll-level cost allocation and waste treatment — increment 0014
+
+- The analytical production cost report now allocates known costs to accepted final rolls using integer minor currency units and a largest-remainder distribution.
+- For each currency, the sum of roll allocations exactly equals the order-level known actual cost; per-roll rounding can no longer create or destroy a minor unit.
+- The current analytical policy treats recorded process waste as absorbed by accepted output: all traceable material and posted subcontractor costs are divided over accepted final quantity. Waste quantity remains separately visible in the report.
+- Nonaccepted and intermediate receipts remain outside the saleable-output denominator and receive no finished-roll allocation.
+- This is an analytical allocation policy only. It does not post a waste expense journal or capitalize raw-material cost; those require inventory acquisition and issue accounting to be in place first.

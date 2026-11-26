@@ -175,3 +175,14 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - The return posting, stock movement, reversal journal and audit details are atomic. The return stores the reversal journal reference for traceability.
 - Returns containing landed costs in more than one currency are blocked rather than netted together. The accounting mapping must have active raw-material inventory and purchase-expense accounts in the receipt currency.
 - The reversal is limited to the physical quantity actually returned and available for return. Base purchase cost and supplier payable reduction continue to be handled by the supplier credit-note process.
+
+
+## Production waste disposition and recoverable scrap — increment 0019
+
+- `record_production_waste_disposition(...)` classifies measured waste from a completed operation as `recoverable` or `nonrecoverable`.
+- The sum of all classified quantities is locked against the operation's recorded waste quantity and cannot exceed it. Unique references prevent duplicate disposition records.
+- Recoverable offcuts or scrap create a distinct inventory lot under a designated scrap stock item and internal location. The scrap lot starts in `pending_inspection` quality status and is not available for sale or production until inspected.
+- `inspect_recovered_scrap_lot(...)` supports accepted, quarantined and rejected outcomes. Accepted scrap becomes available inventory; quarantined and rejected material remain unavailable.
+- Nonrecoverable waste is recorded as a measured loss and does not increase inventory.
+- The production actual-cost report now separates recoverable, nonrecoverable and unclassified waste quantities, while preserving the total measured operation waste.
+- This increment establishes quantity disposition and inventory traceability. Monetary scrap valuation, waste-expense journal allocation and recovered-scrap cost-layer valuation remain separate accounting work; the system does not invent a scrap value.

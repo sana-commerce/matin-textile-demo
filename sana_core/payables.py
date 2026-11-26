@@ -115,6 +115,10 @@ def configure_supplier_accounting_rule(
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
     if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
         raise PayablesRuleError("Production WIP must use a separate asset account.")
+    if raw_material_inventory_account_id and raw_material_inventory_account_id in {
+        accounts_payable_account_id, purchase_expense_account_id, production_wip_account_id,
+    }:
+        raise PayablesRuleError("Raw-material inventory must use a distinct asset account.")
     with session_scope() as db:
         accounts = list(db.scalars(select(LedgerAccount).where(
             LedgerAccount.id.in_(ids), LedgerAccount.organization_id == organization_id,

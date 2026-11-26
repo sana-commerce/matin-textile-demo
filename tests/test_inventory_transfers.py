@@ -13,6 +13,7 @@ from sana_core.models import (
 from sana_core.inventory import (
     InventoryRuleError, receive_lot, reserve_lot, create_inventory_transfer,
     dispatch_inventory_transfer, receive_inventory_transfer, cancel_inventory_transfer,
+    get_inventory_balance_report,
 )
 
 
@@ -59,6 +60,9 @@ class InventoryTransferIntegrationTests(unittest.TestCase):
             transfer_line_id = db.scalar(select(InventoryTransferLine.id).where(
                 InventoryTransferLine.transfer_id == transfer_id))
         dispatch_inventory_transfer(transfer_id=transfer_id, organization_id=self.org_id)
+        in_transit_report = get_inventory_balance_report(self.org_id)
+        self.assertEqual(in_transit_report["totals"]["in_transit"], "8.000")
+        self.assertEqual(in_transit_report["totals"]["available"], "0")
         with db_module.session_scope() as db:
             source = db.get(InventoryLot, self.lot_id)
             transfer = db.get(InventoryTransfer, transfer_id)
@@ -76,6 +80,9 @@ class InventoryTransferIntegrationTests(unittest.TestCase):
             lines=[{"transfer_line_id": transfer_line_id, "quantity": "5"}],
         )
         self.assertEqual(second["status"], "received")
+        final_report = get_inventory_balance_report(self.org_id)
+        self.assertEqual(final_report["totals"]["in_transit"], "0")
+        self.assertEqual(final_report["totals"]["available"], "8.000")
         with db_module.session_scope() as db:
             transfer = db.get(InventoryTransfer, transfer_id)
             line = db.get(InventoryTransferLine, transfer_line_id)

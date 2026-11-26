@@ -51,7 +51,7 @@ class RecoveredScrapExitTests(unittest.TestCase):
                 LedgerAccount(organization_id=org.id, code="SCRAP", title="Scrap inventory", account_type="asset", currency="IRR"),
                 LedgerAccount(organization_id=org.id, code="WASTE", title="Scrap exit expense", account_type="expense", currency="IRR"),
                 LedgerAccount(organization_id=org.id, code="AR", title="Receivables", account_type="asset", currency="IRR"),
-                LedgerAccount(organization_id=org.id, code="REV", title="Sales revenue", account_type="income", currency="IRR"),
+                LedgerAccount(organization_id=org.id, code="REV", title="Sales revenue", account_type="revenue", currency="IRR"),
                 LedgerAccount(organization_id=org.id, code="COGS", title="Scrap COGS", account_type="expense", currency="IRR"),
             ]
             db.add_all([customer, item, location, *accounts])

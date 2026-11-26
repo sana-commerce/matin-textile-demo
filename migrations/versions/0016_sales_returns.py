@@ -46,8 +46,6 @@ def upgrade():
         sa.Column("inventory_lot_id", sa.String(36), sa.ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("quantity", sa.Numeric(18, 3), nullable=False),
         sa.Column("gross_credit_minor", sa.BigInteger(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index("ix_sales_return_lines_sales_return_id", "sales_return_lines", ["sales_return_id"])
 

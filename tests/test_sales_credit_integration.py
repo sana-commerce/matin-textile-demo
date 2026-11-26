@@ -263,6 +263,7 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         order_id = self._new_order(order_no="ORD-RECEIPT", qty="2", price=7500)
         confirm_sales_order(order_id=order_id)
         invoice_id = issue_sales_invoice(order_id=order_id)
+        post_sales_invoice_journal(invoice_id=invoice_id)
         receipt_one = record_customer_receipt(
             organization_id=organization_id,
             customer_account_id=self.customer_id,

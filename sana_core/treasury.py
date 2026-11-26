@@ -166,3 +166,136 @@ def transfer_check_custody(*, check_id: str, new_custodian: str,
             entity_id=check.id, details={"from": previous_holder, "to": holder},
         ))
         return check.id
+
+
+
+_ISSUED_CHECK_TRANSITIONS = {
+    "issue": ({"prepared"}, "issued", "beneficiary"),
+    "present": ({"issued"}, "presented", "bank"),
+    "clear": ({"presented"}, "cleared", "bank"),
+    "bounce": ({"presented"}, "bounced", "bank"),
+    "void": ({"prepared"}, "voided", "business_custody"),
+    "stop_payment": ({"issued"}, "stopped", "beneficiary"),
+}
+
+
+def resolve_issued_check_transition(current_status: str, action: str) -> tuple[str, str]:
+    """Resolve an issued-check action to its next status and custody holder."""
+    if action not in _ISSUED_CHECK_TRANSITIONS:
+        raise ValueError("Unsupported issued-check lifecycle action.")
+    allowed_from, next_status, next_custodian = _ISSUED_CHECK_TRANSITIONS[action]
+    if current_status not in allowed_from:
+        raise ValueError(
+            f"Action '{action}' is not valid from issued-check status '{current_status}'."
+        )
+    return next_status, next_custodian
+
+
+def create_issued_check(
+    *,
+    organization_id: str,
+    check_number: str,
+    amount_minor: int,
+    due_date: datetime,
+    issued_to_person_id: str | None = None,
+    branch_id: str | None = None,
+    bank_name: str | None = None,
+    currency: str = "IRR",
+    created_by: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Create an outgoing check in prepared state before it is handed to a beneficiary."""
+    number = check_number.strip()
+    if not number:
+        raise ValueError("Check number is required.")
+    if int(amount_minor) <= 0:
+        raise ValueError("Check amount must be positive.")
+    with session_scope() as db:
+        row = TreasuryCheck(
+            organization_id=organization_id,
+            branch_id=branch_id,
+            direction="issued",
+            check_number=number,
+            bank_name=bank_name,
+            amount_minor=int(amount_minor),
+            currency=currency,
+            issued_to_person_id=issued_to_person_id,
+            received_at=datetime.now(timezone.utc),
+            due_date=due_date,
+            status="prepared",
+            allocation_status="unallocated",
+            current_custodian="business_custody",
+            created_by=created_by,
+            memo=memo,
+        )
+        db.add(row)
+        db.flush()
+        db.add(TreasuryCheckEvent(
+            check_id=row.id,
+            event_code="issued_check_prepared",
+            to_status="prepared",
+            to_allocation_status="unallocated",
+            to_custodian="business_custody",
+            occurred_at=datetime.now(timezone.utc),
+            actor_user_id=created_by,
+            memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=created_by,
+            event_code="treasury.check.issued_prepared",
+            entity_type="treasury_check",
+            entity_id=row.id,
+            details={"amount_minor": int(amount_minor), "currency": currency, "check_number": number},
+        ))
+        return row.id
+
+
+def transition_issued_check(
+    *,
+    check_id: str,
+    action: str,
+    actor_user_id: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Advance an outgoing check through issue, presentation, clearing or stop/void."""
+    with session_scope() as db:
+        check = db.scalar(
+            select(TreasuryCheck).where(TreasuryCheck.id == check_id).with_for_update()
+        )
+        if check is None:
+            raise ValueError("Treasury check was not found.")
+        if check.direction != "issued":
+            raise ValueError("This lifecycle action is only supported for issued checks.")
+        previous_status = check.status
+        previous_custodian = check.current_custodian
+        next_status, next_custodian = resolve_issued_check_transition(previous_status, action)
+        check.status = next_status
+        check.current_custodian = next_custodian
+        db.add(TreasuryCheckEvent(
+            check_id=check.id,
+            event_code=f"issued_{action}",
+            from_status=previous_status,
+            to_status=next_status,
+            from_allocation_status=check.allocation_status,
+            to_allocation_status=check.allocation_status,
+            from_custodian=previous_custodian,
+            to_custodian=next_custodian,
+            occurred_at=datetime.now(timezone.utc),
+            actor_user_id=actor_user_id,
+            memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id,
+            actor_user_id=actor_user_id,
+            event_code=f"treasury.check.issued_{action}",
+            entity_type="treasury_check",
+            entity_id=check.id,
+            details={
+                "from_status": previous_status,
+                "to_status": next_status,
+                "from_custodian": previous_custodian,
+                "to_custodian": next_custodian,
+            },
+        ))
+        return check.id

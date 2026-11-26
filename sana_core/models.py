@@ -452,6 +452,59 @@ class SalesOrderLineReservation(Base):
     inventory_reservation_id: Mapped[str] = mapped_column(ForeignKey("inventory_reservations.id", ondelete="RESTRICT"), primary_key=True)
 
 
+class SalesDocumentSequence(Base):
+    """Organization-scoped sequence; the organization row is locked during allocation."""
+    __tablename__ = "sales_document_sequences"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    fiscal_year: Mapped[int] = mapped_column(nullable=False)
+    branch_key: Mapped[str] = mapped_column(String(36), default="GLOBAL", nullable=False)
+    next_number: Mapped[int] = mapped_column(default=1, nullable=False)
+    __table_args__ = (UniqueConstraint("organization_id", "document_type", "fiscal_year", "branch_key", name="uq_sales_doc_sequence_scope"),)
+
+
+class SalesInvoice(Base, TimestampMixin):
+    __tablename__ = "sales_invoices"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    sales_order_id: Mapped[str] = mapped_column(ForeignKey("sales_orders.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    customer_account_id: Mapped[str] = mapped_column(ForeignKey("customer_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    invoice_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    invoice_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="issued", nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    customer_name_snapshot: Mapped[str] = mapped_column(String(240), nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    taxable_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_rate_bps: Mapped[int] = mapped_column(default=0, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    freight_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    salesperson_person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"))
+    commission_rate_bps: Mapped[int] = mapped_column(default=0, nullable=False)
+    commission_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "invoice_no", name="uq_sales_invoice_org_no"),)
+
+
+class SalesInvoiceLine(Base):
+    __tablename__ = "sales_invoice_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("sales_invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    sales_order_line_id: Mapped[str] = mapped_column(ForeignKey("sales_order_lines.id", ondelete="RESTRICT"), nullable=False)
+    stock_item_id: Mapped[str] = mapped_column(ForeignKey("stock_items.id", ondelete="RESTRICT"), nullable=False)
+    description_snapshot: Mapped[str | None] = mapped_column(String(300))
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    line_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+
+
 class ProductionOrder(Base, TimestampMixin):
     __tablename__ = "production_orders"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

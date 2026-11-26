@@ -827,7 +827,7 @@ def get_production_subcontracting_cost_summary(
                     if returned > 0 else None
                 ),
                 "status": row.status,
-                "accounting_status": "not_posted",
+                "accounting_status": ("not_invoiced" if bill is None or bill.status == "cancelled" else ("posted" if bill.status == "posted" else "draft")),
             })
         return result
 

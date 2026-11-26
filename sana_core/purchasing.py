@@ -1,0 +1,246 @@
+"""Supplier purchasing and controlled goods-receipt services.
+
+A goods receipt increases physical on-hand quantity but remains on quality hold.
+Supplier invoices and payable recognition are intentionally a separate workflow.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from sqlalchemy import func, select
+
+from .db import session_scope
+from .models import (
+    AuditEvent, InventoryLot, InventoryMovement, Organization, Person,
+    PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, PurchaseReceiptLine,
+    StockItem, StockLocation, SupplierAccount,
+)
+
+
+class PurchasingRuleError(ValueError):
+    """A supplier purchasing invariant was violated."""
+
+
+def _qty(value) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        raise PurchasingRuleError("Quantity must be a valid decimal.")
+    if not amount.is_finite() or amount <= 0:
+        raise PurchasingRuleError("Quantity must be greater than zero.")
+    amount = amount.quantize(Decimal("0.001"))
+    if amount <= 0:
+        raise PurchasingRuleError("Quantity is below the supported precision of 0.001.")
+    return amount
+
+
+def create_supplier_account(
+    *, organization_id: str, person_id: str, account_code: str,
+    supplier_type: str = "supplier", payment_terms_days: int = 0,
+    currency: str = "IRR", memo: str | None = None,
+) -> str:
+    code = (account_code or "").strip()
+    if not code or payment_terms_days < 0:
+        raise PurchasingRuleError("Supplier code is required and payment terms cannot be negative.")
+    currency = (currency or "").strip().upper()
+    if not currency:
+        raise PurchasingRuleError("Supplier currency is required.")
+    with session_scope() as db:
+        person = db.scalar(select(Person).where(Person.id == person_id))
+        org = db.scalar(select(Organization).where(
+            Organization.id == organization_id, Organization.is_active.is_(True)
+        ))
+        if person is None or not person.is_active or org is None:
+            raise PurchasingRuleError("An active person and organization are required.")
+        row = SupplierAccount(
+            organization_id=organization_id, person_id=person_id,
+            account_code=code, supplier_type=supplier_type.strip() or "supplier",
+            payment_terms_days=payment_terms_days, currency=currency, memo=memo,
+        )
+        db.add(row)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=organization_id, event_code="purchasing.supplier.created",
+            entity_type="supplier_account", entity_id=row.id,
+            details={"account_code": code, "supplier_type": row.supplier_type},
+        ))
+        return row.id
+
+
+def create_purchase_order(
+    *, organization_id: str, supplier_account_id: str, order_no: str,
+    lines: list[dict], branch_id: str | None = None,
+    order_date: datetime | None = None, expected_at: datetime | None = None,
+    currency: str | None = None, notes: str | None = None,
+    created_by: str | None = None,
+) -> str:
+    number = (order_no or "").strip()
+    if not number or not lines:
+        raise PurchasingRuleError("Purchase order number and at least one line are required.")
+    now = order_date or datetime.now(timezone.utc)
+    with session_scope() as db:
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == organization_id,
+            SupplierAccount.is_active.is_(True),
+        ).with_for_update())
+        if supplier is None:
+            raise PurchasingRuleError("Active supplier was not found in this organization.")
+        if branch_id:
+            from .models import Branch
+            branch = db.scalar(select(Branch).where(
+                Branch.id == branch_id, Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
+            ))
+            if branch is None:
+                raise PurchasingRuleError("Branch must be active and belong to this organization.")
+        order_currency = (currency or supplier.currency).strip().upper()
+        if order_currency != supplier.currency:
+            raise PurchasingRuleError("Purchase order currency must match the supplier account currency.")
+        order = PurchaseOrder(
+            organization_id=organization_id, branch_id=branch_id,
+            supplier_account_id=supplier_account_id, order_no=number,
+            order_date=now, expected_at=expected_at, currency=order_currency,
+            status="draft", subtotal_minor=0, notes=notes, created_by=created_by,
+        )
+        db.add(order)
+        db.flush()
+        subtotal = 0
+        seen = set()
+        for item in lines:
+            stock_item_id = item.get("stock_item_id")
+            quantity = _qty(item.get("quantity"))
+            unit_price = item.get("unit_price_minor")
+            if stock_item_id in seen:
+                raise PurchasingRuleError("A stock item may appear only once per purchase-order draft.")
+            seen.add(stock_item_id)
+            if not isinstance(unit_price, int) or isinstance(unit_price, bool) or unit_price < 0:
+                raise PurchasingRuleError("Unit price must be a non-negative integer minor-unit amount.")
+            stock = db.scalar(select(StockItem).where(
+                StockItem.id == stock_item_id, StockItem.organization_id == organization_id,
+                StockItem.is_active.is_(True),
+            ))
+            if stock is None:
+                raise PurchasingRuleError("Every purchased item must be active and belong to this organization.")
+            line_total = int((quantity * unit_price).quantize(Decimal("1")))
+            subtotal += line_total
+            db.add(PurchaseOrderLine(
+                purchase_order_id=order.id, stock_item_id=stock_item_id,
+                description=item.get("description"), ordered_quantity=quantity,
+                unit_price_minor=unit_price, line_total_minor=line_total,
+            ))
+        order.subtotal_minor = subtotal
+        order.status = "approved"
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=created_by,
+            event_code="purchasing.order.approved", entity_type="purchase_order",
+            entity_id=order.id, details={"order_no": number, "subtotal_minor": subtotal},
+        ))
+        return order.id
+
+
+def receive_purchase_order(
+    *, purchase_order_id: str, location_id: str, receipt_no: str,
+    lines: list[dict], received_at: datetime | None = None,
+    actor_user_id: str | None = None, notes: str | None = None,
+) -> str:
+    """Record one partial/full delivery; all received lots start in inspection_hold."""
+    number = (receipt_no or "").strip()
+    if not number or not lines:
+        raise PurchasingRuleError("Receipt number and at least one received line are required.")
+    when = received_at or datetime.now(timezone.utc)
+    with session_scope() as db:
+        order = db.scalar(select(PurchaseOrder).where(
+            PurchaseOrder.id == purchase_order_id
+        ).with_for_update())
+        if order is None or order.status not in {"approved", "partially_received"}:
+            raise PurchasingRuleError("Only an approved or partially received purchase order can receive goods.")
+        location = db.scalar(select(StockLocation).where(
+            StockLocation.id == location_id,
+            StockLocation.organization_id == order.organization_id,
+            StockLocation.is_active.is_(True),
+        ))
+        if location is None:
+            raise PurchasingRuleError("Receipt location must be active and belong to the purchase organization.")
+        receipt = PurchaseReceipt(
+            organization_id=order.organization_id, purchase_order_id=order.id,
+            receipt_no=number, received_at=when, status="inspection_pending",
+            created_by=actor_user_id, notes=notes,
+        )
+        db.add(receipt)
+        db.flush()
+        seen = set()
+        for item in lines:
+            line_id = item.get("purchase_order_line_id")
+            quantity = _qty(item.get("quantity"))
+            lot_code = (item.get("lot_code") or "").strip()
+            if not lot_code or line_id in seen:
+                raise PurchasingRuleError("Each received order line needs a unique entry and a lot/roll code.")
+            seen.add(line_id)
+            po_line = db.scalar(select(PurchaseOrderLine).where(
+                PurchaseOrderLine.id == line_id,
+                PurchaseOrderLine.purchase_order_id == order.id,
+            ).with_for_update())
+            if po_line is None:
+                raise PurchasingRuleError("Received line does not belong to this purchase order.")
+            prior = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.quantity), 0)).join(
+                PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id
+            ).where(
+                PurchaseReceiptLine.purchase_order_line_id == po_line.id,
+                PurchaseReceipt.status != "cancelled",
+            )) or Decimal("0")
+            if Decimal(str(prior)) + quantity > Decimal(str(po_line.ordered_quantity)):
+                raise PurchasingRuleError("Cumulative received quantity cannot exceed the ordered quantity.")
+            stock = db.scalar(select(StockItem).where(
+                StockItem.id == po_line.stock_item_id,
+                StockItem.organization_id == order.organization_id,
+                StockItem.is_active.is_(True),
+            ))
+            if stock is None:
+                raise PurchasingRuleError("Purchase-order stock item is no longer active.")
+            lot = InventoryLot(
+                organization_id=order.organization_id, stock_item_id=stock.id,
+                location_id=location_id, lot_code=lot_code,
+                color_code=item.get("color_code"), quantity_received=quantity,
+                quantity_on_hand=quantity, quantity_reserved=Decimal("0"),
+                quality_status="inspection_hold", received_at=when,
+                memo=f"Purchase receipt {number}",
+            )
+            db.add(lot)
+            db.flush()
+            db.add(InventoryMovement(
+                organization_id=order.organization_id, lot_id=lot.id,
+                movement_type="purchase_receipt", quantity_delta=quantity,
+                to_location_id=location_id, source_type="purchase_receipt",
+                source_id=receipt.id, occurred_at=when, actor_user_id=actor_user_id,
+                memo=f"Supplier receipt {number}; awaiting quality inspection",
+            ))
+            db.add(PurchaseReceiptLine(
+                receipt_id=receipt.id, purchase_order_line_id=po_line.id,
+                stock_item_id=stock.id, inventory_lot_id=lot.id,
+                quantity=quantity, accepted_quantity=Decimal("0"),
+                rejected_quantity=Decimal("0"), unit_cost_minor=po_line.unit_price_minor,
+            ))
+        db.flush()
+        all_lines = list(db.scalars(select(PurchaseOrderLine).where(
+            PurchaseOrderLine.purchase_order_id == order.id
+        )))
+        fully_received = True
+        for po_line in all_lines:
+            received = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.quantity), 0)).join(
+                PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id
+            ).where(
+                PurchaseReceiptLine.purchase_order_line_id == po_line.id,
+                PurchaseReceipt.status != "cancelled",
+            )) or Decimal("0")
+            if Decimal(str(received)) < Decimal(str(po_line.ordered_quantity)):
+                fully_received = False
+                break
+        order.status = "received" if fully_received else "partially_received"
+        db.add(AuditEvent(
+            organization_id=order.organization_id, actor_user_id=actor_user_id,
+            event_code="purchasing.goods.received", entity_type="purchase_receipt",
+            entity_id=receipt.id,
+            details={"receipt_no": number, "purchase_order_id": order.id, "status": receipt.status},
+        ))
+        return receipt.id

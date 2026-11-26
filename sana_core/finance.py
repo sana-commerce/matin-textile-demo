@@ -1,7 +1,7 @@
 """Transactional accounting and treasury services for the SANA foundation.
 
 All money values are stored as integer minor units. Received checks enter custody
-first; allocations are separate, reversible only through explicit future workflows.
+first; allocations are separate and can be released through an audited reversal workflow.
 """
 from __future__ import annotations
 

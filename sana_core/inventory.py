@@ -13,7 +13,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, InventoryReservation,
     StockItem, StockLocation, InventoryTransfer, InventoryTransferLine,
-    InventoryTransferReceiptLine,
+    InventoryTransferReceiptLine, InventoryCount, InventoryCountLine,
 )
 
 
@@ -455,4 +455,215 @@ def cancel_inventory_transfer(
             event_code="inventory.transfer.cancelled",
             entity_type="inventory_transfer", entity_id=transfer.id,
             details={"transfer_no": transfer.transfer_no},
+        ))
+
+
+
+def _count_quantity(value) -> Decimal:
+    try:
+        quantity = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise InventoryRuleError("Counted quantity must be a valid decimal number.")
+    if not quantity.is_finite() or quantity < 0:
+        raise InventoryRuleError("Counted quantity cannot be negative or non-finite.")
+    rounded = quantity.quantize(Decimal("0.001"))
+    if rounded < 0:
+        raise InventoryRuleError("Counted quantity cannot be negative.")
+    return rounded
+
+
+def create_inventory_count(
+    *, organization_id: str, location_id: str, count_no: str,
+    lot_ids: list[str] | None = None, created_by: str | None = None,
+    memo: str | None = None, started_at: datetime | None = None,
+) -> str:
+    """Snapshot lot balances at a location for a controlled physical count."""
+    number = (count_no or "").strip()
+    if not number:
+        raise InventoryRuleError("Inventory count number is required.")
+    if lot_ids is not None and (not lot_ids or len(set(lot_ids)) != len(lot_ids)):
+        raise InventoryRuleError("Selected count lots must be a non-empty list without duplicates.")
+    with session_scope() as db:
+        location = db.scalar(select(StockLocation).where(
+            StockLocation.id == location_id,
+            StockLocation.organization_id == organization_id,
+            StockLocation.is_active.is_(True),
+        ))
+        if location is None:
+            raise InventoryRuleError("Count location must be active and belong to this organization.")
+        query = select(InventoryLot).where(
+            InventoryLot.organization_id == organization_id,
+            InventoryLot.location_id == location_id,
+        ).order_by(InventoryLot.lot_code)
+        if lot_ids is not None:
+            query = query.where(InventoryLot.id.in_(lot_ids))
+        lots = list(db.scalars(query.with_for_update()))
+        if not lots or (lot_ids is not None and {lot.id for lot in lots} != set(lot_ids)):
+            raise InventoryRuleError("Count scope must contain existing lots from the selected location.")
+        when = started_at or datetime.now(timezone.utc)
+        count = InventoryCount(
+            organization_id=organization_id, location_id=location_id,
+            count_no=number, status="open", started_at=when,
+            created_by=created_by, memo=memo,
+        )
+        db.add(count)
+        db.flush()
+        for lot in lots:
+            db.add(InventoryCountLine(
+                count_id=count.id, lot_id=lot.id,
+                system_quantity=Decimal(str(lot.quantity_on_hand)),
+            ))
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=created_by,
+            event_code="inventory.count.created", entity_type="inventory_count",
+            entity_id=count.id,
+            details={"count_no": number, "location_id": location_id, "lot_count": len(lots)},
+        ))
+        return count.id
+
+
+def record_inventory_count(
+    *, count_id: str, organization_id: str, lot_id: str,
+    counted_quantity, notes: str | None = None,
+    actor_user_id: str | None = None,
+) -> None:
+    """Record or correct a physical count while the count session remains open."""
+    amount = _count_quantity(counted_quantity)
+    with session_scope() as db:
+        count = db.scalar(select(InventoryCount).where(
+            InventoryCount.id == count_id,
+            InventoryCount.organization_id == organization_id,
+        ).with_for_update())
+        if count is None or count.status != "open":
+            raise InventoryRuleError("Only an open inventory count can accept count results.")
+        line = db.scalar(select(InventoryCountLine).where(
+            InventoryCountLine.count_id == count.id,
+            InventoryCountLine.lot_id == lot_id,
+        ).with_for_update())
+        if line is None:
+            raise InventoryRuleError("Lot is not included in this inventory count.")
+        line.counted_quantity = amount
+        line.notes = notes
+        line.counted_at = datetime.now(timezone.utc)
+        line.counted_by = actor_user_id
+
+
+def submit_inventory_count(
+    *, count_id: str, organization_id: str, actor_user_id: str | None = None,
+) -> None:
+    """Submit a count only after every scoped lot has a physical count."""
+    with session_scope() as db:
+        count = db.scalar(select(InventoryCount).where(
+            InventoryCount.id == count_id,
+            InventoryCount.organization_id == organization_id,
+        ).with_for_update())
+        if count is None or count.status != "open":
+            raise InventoryRuleError("Only an open inventory count can be submitted.")
+        lines = list(db.scalars(select(InventoryCountLine).where(
+            InventoryCountLine.count_id == count.id
+        ).with_for_update()))
+        if not lines or any(line.counted_quantity is None for line in lines):
+            raise InventoryRuleError("Every lot in the count scope must be counted before submission.")
+        count.status = "submitted"
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.count.submitted", entity_type="inventory_count",
+            entity_id=count.id, details={"line_count": len(lines)},
+        ))
+
+
+def post_inventory_count(
+    *, count_id: str, organization_id: str, actor_user_id: str | None = None,
+) -> dict:
+    """Post stock variances only when no stock movement occurred after the snapshot."""
+    with session_scope() as db:
+        count = db.scalar(select(InventoryCount).where(
+            InventoryCount.id == count_id,
+            InventoryCount.organization_id == organization_id,
+        ).with_for_update())
+        if count is None or count.status != "submitted":
+            raise InventoryRuleError("Only a submitted inventory count can be posted.")
+        lines = list(db.scalars(select(InventoryCountLine).where(
+            InventoryCountLine.count_id == count.id
+        ).with_for_update()))
+        if not lines or any(line.counted_quantity is None for line in lines):
+            raise InventoryRuleError("A complete physical count is required before posting.")
+        now = datetime.now(timezone.utc)
+        adjustments = []
+        positive_total = Decimal("0")
+        negative_total = Decimal("0")
+        for line in lines:
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.lot_id,
+                InventoryLot.organization_id == organization_id,
+                InventoryLot.location_id == count.location_id,
+            ).with_for_update())
+            if lot is None:
+                raise InventoryRuleError("A counted lot moved or disappeared; cancel and recount the location.")
+            later_movement = db.scalar(select(InventoryMovement.id).where(
+                InventoryMovement.organization_id == organization_id,
+                InventoryMovement.lot_id == lot.id,
+                InventoryMovement.occurred_at > count.started_at,
+            ).limit(1))
+            if later_movement or Decimal(str(lot.quantity_on_hand)) != Decimal(str(line.system_quantity)):
+                raise InventoryRuleError("Stock moved after the count snapshot; cancel this count and recount before posting.")
+            counted = Decimal(str(line.counted_quantity))
+            reserved = Decimal(str(lot.quantity_reserved))
+            if counted < reserved:
+                raise InventoryRuleError("Counted stock cannot be lower than quantity already reserved for commitments.")
+            variance = counted - Decimal(str(line.system_quantity))
+            adjustments.append((line, lot, variance))
+            if variance > 0:
+                positive_total += variance
+            elif variance < 0:
+                negative_total += abs(variance)
+        for line, lot, variance in adjustments:
+            line.variance_quantity = variance
+            if variance == 0:
+                continue
+            lot.quantity_on_hand = Decimal(str(line.counted_quantity))
+            db.add(InventoryMovement(
+                organization_id=organization_id, lot_id=lot.id,
+                movement_type="count_adjustment", quantity_delta=variance,
+                from_location_id=count.location_id if variance < 0 else None,
+                to_location_id=count.location_id if variance > 0 else None,
+                source_type="inventory_count", source_id=count.id,
+                occurred_at=now, actor_user_id=actor_user_id,
+                memo=line.notes or f"Physical count adjustment {count.count_no}",
+            ))
+        count.status = "posted"
+        count.posted_at = now
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.count.posted", entity_type="inventory_count",
+            entity_id=count.id,
+            details={
+                "line_count": len(lines),
+                "positive_adjustment": str(positive_total),
+                "negative_adjustment": str(negative_total),
+            },
+        ))
+        return {
+            "status": "posted", "line_count": len(lines),
+            "positive_adjustment": str(positive_total),
+            "negative_adjustment": str(negative_total),
+        }
+
+
+def cancel_inventory_count(
+    *, count_id: str, organization_id: str, actor_user_id: str | None = None,
+) -> None:
+    """Cancel an unposted count without applying any stock adjustment."""
+    with session_scope() as db:
+        count = db.scalar(select(InventoryCount).where(
+            InventoryCount.id == count_id,
+            InventoryCount.organization_id == organization_id,
+        ).with_for_update())
+        if count is None or count.status not in {"open", "submitted"}:
+            raise InventoryRuleError("Only an unposted open or submitted count can be cancelled.")
+        count.status = "cancelled"
+        db.add(AuditEvent(
+            organization_id=organization_id, actor_user_id=actor_user_id,
+            event_code="inventory.count.cancelled", entity_type="inventory_count",
+            entity_id=count.id, details={"count_no": count.count_no},
         ))

@@ -10,6 +10,7 @@
 - Reservations separated from physical on-hand quantity.
 - Atomic receipt, reserve, release and fulfillment service operations.
 - Controlled inter-location transfers with draft, dispatched/in-transit, partially received, received and cancelled states.
+- Full-location or selected-lot cycle counts with system-quantity snapshots, physical count entry, variance review and controlled posting.
 - Transfer receipts create new destination lot identities while preserving source-lot, color, quality status and append-only movement traceability.
 - Audit events for each material stock action.
 
@@ -34,5 +35,6 @@
 - Full production consumption and finished-output integration with inventory.
 - Serial-level roll splitting/merging and traceability.
 - Loss/damage-in-transit workflows and automatic transfer reconciliation.
+- Counts reject posting if the counted stock moved after the snapshot; full-location counts also detect new receipts into the location. A new count is required instead of applying stale variances.
 
 The engine is a domain/service foundation; it is not yet wired into the legacy demo screens or approved for live operations.

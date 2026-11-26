@@ -61,7 +61,7 @@ class ReportingDashboardTests(unittest.TestCase):
             organization_id="trusted-org",
             report_code="production_waste_lifecycle",
             filters={"production_order_id": "PO-1"})
-        self.assertIn(b"گزارش", body)
+        self.assertIn("گزارش".encode("utf-8"), body)
 
     @patch("sana_core.reporting_web.has_permission", return_value=True)
     @patch("sana_core.reporting_web.run_report")

@@ -116,7 +116,7 @@ def test_owner_can_be_deactivated_when_another_active_owner_exists(monkeypatch):
         role = db.scalar(select(Role).where(Role.code == "organization_owner"))
         db.add(Membership(user_id=second.id, organization_id=ids["org_a"], role_id=role.id))
     user_admin.update_membership(
-        actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
+        actor_id=ids["owner"], organization_id=ids["org_a"], branch_id=None,
         membership_id=ids["owner_membership"], is_active=False,
     )
     with scope() as db:

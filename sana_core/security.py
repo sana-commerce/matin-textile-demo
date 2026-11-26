@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, update, delete
 from .config import settings
 from .db import session_scope
-from .models import User, UserSession, Membership, Role, RolePermission, Permission
+from .models import User, UserSession, Membership, Role, RolePermission, Permission, Branch, Organization
 from .events import record_event
 
 def _digest(value: str) -> str:
@@ -101,6 +101,10 @@ def has_permission(user_id: str, organization_id: str, permission_code: str, bra
             Membership.is_active.is_(True), Permission.code == permission_code)
         if branch_id is not None:
             stmt = stmt.where((Membership.branch_id == branch_id) | (Membership.branch_id.is_(None)))
+        else:
+            # "All branches" is granted only by an organization-wide membership.
+            # A permission held only in one branch must never leak into this scope.
+            stmt = stmt.where(Membership.branch_id.is_(None))
         return db.scalar(stmt.limit(1)) is not None
 
 
@@ -145,22 +149,43 @@ def set_session_context(
         ))
         if not session:
             return False
-        membership = db.scalar(select(Membership.id).where(
+        membership = db.scalar(select(Membership.id).join(
+            Organization, Organization.id == Membership.organization_id
+        ).where(
             Membership.user_id == user_id,
             Membership.organization_id == organization_id,
             Membership.is_active.is_(True),
+            Organization.is_active.is_(True),
             ((Membership.branch_id == branch_id) if branch_id else Membership.branch_id.is_(None)),
         ).limit(1))
         if not membership:
             return False
         if branch_id:
-            branch_ok = db.scalar(select(Membership.id).where(
+            branch_ok = db.scalar(select(Branch.id).join(
+                Membership, Membership.branch_id == Branch.id
+            ).where(
+                Branch.id == branch_id,
+                Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
                 Membership.user_id == user_id,
                 Membership.organization_id == organization_id,
                 Membership.is_active.is_(True),
-                Membership.branch_id.is_(None) | (Membership.branch_id == branch_id),
             ).limit(1))
             if not branch_ok:
+                global_membership = db.scalar(select(Membership.id).where(
+                    Membership.user_id == user_id,
+                    Membership.organization_id == organization_id,
+                    Membership.is_active.is_(True),
+                    Membership.branch_id.is_(None),
+                ).limit(1))
+                if not global_membership:
+                    return False
+            branch_org = db.scalar(select(Branch.id).where(
+                Branch.id == branch_id,
+                Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
+            ).limit(1))
+            if not branch_org:
                 return False
         session.active_organization_id = organization_id
         session.active_branch_id = branch_id

@@ -42,3 +42,13 @@
 - End-to-end production tests against PostgreSQL.
 
 This is the initial production domain/service layer, not yet connected to live UI or operationally approved.
+
+## Outsourced processing custody — increment 0006
+
+- Each dispatch is linked to the exact production order, outsourced operation, named subcontractor and source inventory lot.
+- Dispatch requires an active stock location configured as a subcontractor custody location. Quantity is moved out of the internal source lot into a dedicated custody lot at that location.
+- Partial returns are supported. Returned quantity creates a new lot at an internal location with pending-inspection status; it is not immediately sellable.
+- Process loss or shortage is recorded separately from good returned quantity. Return plus loss cannot exceed the quantity still in custody.
+- Dispatch service charge and currency are recorded for later costing/accounting integration; no payable or journal entry is posted yet.
+- Open custody can be reported by subcontractor. An outsourced operation cannot be completed while any dispatch remains unreconciled.
+- This increment establishes lot-level physical custody and quantity reconciliation. Supplier invoices/payables, quality disposition, multiple outputs and live management UI remain separate work.

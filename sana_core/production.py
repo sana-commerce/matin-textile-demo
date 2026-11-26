@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, ProductionMaterialRequirement,
-    ProductionOperation, ProductionOrder, ProductionOutputReceipt, SalesOrder,
+    ProductionOperation, ProductionOrder, ProductionOutputReceipt, ProductionWasteDisposition, SalesOrder,
     StockItem, StockLocation, InventoryReservation, Person,
     ProductionSubcontractorDispatch, ProductionSubcontractorReturn,
     SupplierBill, SupplierBillLine, SupplierAccountingRule, LedgerAccount,
@@ -1088,6 +1088,107 @@ def inspect_production_output_receipt(
             "inspected_at": now.isoformat(),
         }
 
+
+
+def record_production_waste_disposition(
+    *, operation_id: str, reference: str, disposition: str, quantity,
+    reason: str | None = None, recovered_stock_item_id: str | None = None,
+    recovery_location_id: str | None = None, actor_user_id: str | None = None,
+) -> dict:
+    """Classify measured operation waste as recoverable scrap or nonrecoverable loss.
+
+    Recoverable scrap becomes a separate pending-inspection inventory lot;
+    nonrecoverable waste is recorded as a measured loss with no stock increase.
+    """
+    amount = _qty(quantity)
+    ref = (reference or "").strip()
+    kind = (disposition or "").strip().lower()
+    if not ref or kind not in {"recoverable", "nonrecoverable"}:
+        raise ProductionRuleError("A unique reference and recoverable/nonrecoverable disposition are required.")
+    if kind == "recoverable" and (not recovered_stock_item_id or not recovery_location_id):
+        raise ProductionRuleError("Recoverable scrap requires a scrap stock item and an internal recovery location.")
+    if kind == "nonrecoverable" and (recovered_stock_item_id or recovery_location_id):
+        raise ProductionRuleError("Nonrecoverable waste cannot create a recovered inventory lot.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        operation = db.scalar(select(ProductionOperation).where(
+            ProductionOperation.id == operation_id
+        ).with_for_update())
+        if operation is None or operation.status != "completed":
+            raise ProductionRuleError("Waste can only be classified after its production operation is completed.")
+        order = db.get(ProductionOrder, operation.production_order_id)
+        if order is None:
+            raise ProductionRuleError("Production order was not found.")
+        if db.scalar(select(ProductionWasteDisposition.id).where(
+            ProductionWasteDisposition.organization_id == order.organization_id,
+            ProductionWasteDisposition.reference == ref,
+        )):
+            raise ProductionRuleError("This waste reference has already been recorded.")
+        already_classified = Decimal(str(db.scalar(select(
+            func.coalesce(func.sum(ProductionWasteDisposition.quantity), 0)
+        ).where(ProductionWasteDisposition.operation_id == operation.id) or 0))
+        declared_waste = Decimal(str(operation.waste_quantity or 0))
+        if already_classified + amount > declared_waste:
+            raise ProductionRuleError("Classified waste cannot exceed the operation's measured waste quantity.")
+        recovered_lot_id = None
+        if kind == "recoverable":
+            item = db.scalar(select(StockItem).where(
+                StockItem.id == recovered_stock_item_id,
+                StockItem.organization_id == order.organization_id,
+                StockItem.is_active.is_(True),
+            ))
+            location = db.scalar(select(StockLocation).where(
+                StockLocation.id == recovery_location_id,
+                StockLocation.organization_id == order.organization_id,
+                StockLocation.is_active.is_(True),
+                StockLocation.location_type != "subcontractor",
+            ))
+            if item is None or location is None:
+                raise ProductionRuleError("Recovered scrap item and location must be active and belong to this organization.")
+            if item.base_unit != order.base_unit:
+                raise ProductionRuleError("Recovered scrap stock item must use the production order's base unit.")
+            lot_code = f"SCRAP-{ref}"
+            if db.scalar(select(InventoryLot.id).where(
+                InventoryLot.organization_id == order.organization_id,
+                InventoryLot.lot_code == lot_code,
+            )):
+                raise ProductionRuleError("A recovered scrap lot with this reference already exists.")
+            lot = InventoryLot(
+                organization_id=order.organization_id, stock_item_id=item.id,
+                location_id=location.id, lot_code=lot_code,
+                quantity_received=amount, quantity_on_hand=amount,
+                quantity_reserved=Decimal("0"), quality_status="pending_inspection",
+                received_at=now,
+                memo=f"Recoverable production scrap from {order.order_no}/{operation.operation_code}",
+            )
+            db.add(lot)
+            db.flush()
+            recovered_lot_id = lot.id
+            db.add(InventoryMovement(
+                organization_id=order.organization_id, lot_id=lot.id,
+                movement_type="production_scrap_recovery", quantity_delta=amount,
+                to_location_id=location.id, source_type="production_waste_disposition",
+                source_id=ref, occurred_at=now, actor_user_id=actor_user_id,
+                memo=reason,
+            ))
+        record = ProductionWasteDisposition(
+            organization_id=order.organization_id, operation_id=operation.id,
+            reference=ref, disposition=kind, quantity=amount,
+            recovered_stock_item_id=recovered_stock_item_id if kind == "recoverable" else None,
+            recovered_lot_id=recovered_lot_id, reason=reason, created_by=actor_user_id,
+        )
+        db.add(record)
+        db.add(AuditEvent(
+            organization_id=order.organization_id, actor_user_id=actor_user_id,
+            event_code=f"production.waste.{kind}",
+            entity_type="production_operation", entity_id=operation.id,
+            details={"reference": ref, "quantity": str(amount),
+                     "recovered_lot_id": recovered_lot_id, "reason": reason},
+        ))
+        return {"disposition_id": record.id, "reference": ref,
+                "disposition": kind, "quantity": str(amount),
+                "recovered_lot_id": recovered_lot_id,
+                "inventory_quality_status": "pending_inspection" if recovered_lot_id else None}
 
 
 def get_production_order_actual_cost_report(

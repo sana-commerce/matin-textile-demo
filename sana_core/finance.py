@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .db import session_scope
 from .models import (
-    JournalEntry, JournalLine, LedgerAccount,
+    AuditEvent, JournalEntry, JournalLine, LedgerAccount,
     TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 

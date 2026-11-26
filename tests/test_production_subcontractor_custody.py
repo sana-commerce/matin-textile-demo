@@ -15,6 +15,7 @@ from sana_core.production import (
     release_production_order, start_production_operation, complete_production_operation,
     dispatch_outsourced_material, receive_outsourced_material,
     get_subcontractor_custody_report, get_production_subcontracting_cost_summary,
+    get_production_order_actual_cost_report,
 )
 
 
@@ -118,6 +119,15 @@ class SubcontractorCustodyTests(unittest.TestCase):
         self.assertEqual(cost_rows[0]["currency"], "IRR")
         self.assertEqual(cost_rows[0]["service_charge_minor_per_returned_unit"], "25000.000")
         self.assertEqual(cost_rows[0]["accounting_status"], "not_invoiced")
+
+        actual_cost = get_production_order_actual_cost_report(
+            organization_id=self.org_id, production_order_id=self.order_id,
+        )
+        self.assertEqual(actual_cost["order_no"], "DYE-ORDER-01")
+        self.assertEqual(actual_cost["currency_summaries"][0]["currency"], "IRR")
+        self.assertEqual(actual_cost["currency_summaries"][0]["dispatch_estimate_minor"], 125000)
+        self.assertEqual(actual_cost["currency_summaries"][0]["posted_subcontractor_cost_minor"], 0)
+        self.assertEqual(actual_cost["accounting_posting_status"], "report_only_wip_transfer_not_yet_posted")
 
     def test_cumulative_dispatch_cannot_exceed_operation_input(self):
         dispatch_outsourced_material(

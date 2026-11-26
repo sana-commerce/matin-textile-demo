@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
-    AuditEvent, CustomerAccount, InventoryLot, InventoryReservation,
-    PriceList, PriceListItem, SalesOrder, SalesOrderLine,
-    SalesOrderLineReservation, StockItem,
+    AuditEvent, CustomerAccount, InventoryLot, InventoryReservation, Organization, Person,
+    PriceList, PriceListItem, SalesDocumentSequence, SalesInvoice, SalesInvoiceLine,
+    SalesOrder, SalesOrderLine, SalesOrderLineReservation, StockItem,
 )
 
 
@@ -426,3 +426,177 @@ def confirm_sales_order(*, order_id: str, actor_user_id: str | None = None) -> N
             entity_id=order.id,
             details={"order_no": order.order_no, "line_count": len(lines), "total_minor": int(order.total_minor)},
         ))
+
+
+def issue_sales_invoice(
+    *,
+    order_id: str,
+    discount_minor: int = 0,
+    tax_rate_bps: int = 0,
+    freight_minor: int = 0,
+    salesperson_person_id: str | None = None,
+    commission_rate_bps: int = 0,
+    created_by: str | None = None,
+    notes: str | None = None,
+) -> str:
+    """Issue one immutable, sequential invoice from a confirmed order."""
+    discount = int(discount_minor)
+    freight = int(freight_minor)
+    tax_rate = int(tax_rate_bps)
+    commission_rate = int(commission_rate_bps)
+    if discount < 0 or freight < 0:
+        raise SalesRuleError("Discount and freight cannot be negative.")
+    if not 0 <= tax_rate <= 10000 or not 0 <= commission_rate <= 10000:
+        raise SalesRuleError("Tax and commission rates must be between 0 and 10000 basis points.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        order = db.scalar(select(SalesOrder).where(
+            SalesOrder.id == order_id
+        ).with_for_update())
+        if order is None:
+            raise SalesRuleError("Sales order was not found.")
+        if order.status not in {"confirmed", "processing", "partially_delivered", "delivered"}:
+            raise SalesRuleError("Only confirmed orders can be invoiced.")
+        if db.scalar(select(SalesInvoice.id).where(SalesInvoice.sales_order_id == order.id)):
+            raise SalesRuleError("This sales order already has an invoice.")
+        organization = db.scalar(select(Organization).where(
+            Organization.id == order.organization_id
+        ).with_for_update())
+        if organization is None or not organization.is_active:
+            raise SalesRuleError("Active organization was not found.")
+        if order.branch_id:
+            from .models import Branch
+            branch = db.get(Branch, order.branch_id)
+            if branch is None or branch.organization_id != order.organization_id:
+                raise SalesRuleError("Sales order branch does not belong to its organization.")
+        customer = db.get(CustomerAccount, order.customer_account_id)
+        person = db.get(Person, customer.person_id) if customer else None
+        if customer is None or person is None:
+            raise SalesRuleError("Invoice customer identity was not found.")
+        if salesperson_person_id:
+            salesperson = db.get(Person, salesperson_person_id)
+            if salesperson is None or not salesperson.is_active:
+                raise SalesRuleError("Active salesperson identity was not found.")
+        lines = list(db.scalars(select(SalesOrderLine).where(
+            SalesOrderLine.sales_order_id == order.id
+        ).order_by(SalesOrderLine.id)))
+        if not lines:
+            raise SalesRuleError("An invoice requires at least one order line.")
+        subtotal = sum(int(line.line_total_minor) for line in lines)
+        if discount > subtotal:
+            raise SalesRuleError("Invoice discount cannot exceed the subtotal.")
+        taxable = subtotal - discount
+        tax = (taxable * tax_rate + 5000) // 10000
+        commission = (taxable * commission_rate + 5000) // 10000
+        total = taxable + tax + freight
+        year = now.year
+        sequence = db.scalar(select(SalesDocumentSequence).where(
+            SalesDocumentSequence.organization_id == order.organization_id,
+            SalesDocumentSequence.document_type == "invoice",
+            SalesDocumentSequence.fiscal_year == year,
+            SalesDocumentSequence.branch_key == (order.branch_id or "GLOBAL"),
+        ).with_for_update())
+        if sequence is None:
+            sequence = SalesDocumentSequence(
+                organization_id=order.organization_id,
+                document_type="invoice",
+                fiscal_year=year,
+                branch_key=order.branch_id or "GLOBAL",
+                next_number=1,
+            )
+            db.add(sequence)
+            db.flush()
+        number = int(sequence.next_number)
+        sequence.next_number = number + 1
+        invoice_no = f"{organization.code.upper()}-INV-{year}-{number:06d}"
+        invoice = SalesInvoice(
+            organization_id=order.organization_id,
+            branch_id=order.branch_id,
+            sales_order_id=order.id,
+            customer_account_id=customer.id,
+            invoice_no=invoice_no,
+            invoice_date=now,
+            issued_at=now,
+            status="issued",
+            currency=order.currency,
+            customer_name_snapshot=person.display_name,
+            subtotal_minor=subtotal,
+            discount_minor=discount,
+            taxable_minor=taxable,
+            tax_rate_bps=tax_rate,
+            tax_minor=tax,
+            freight_minor=freight,
+            total_minor=total,
+            salesperson_person_id=salesperson_person_id,
+            commission_rate_bps=commission_rate,
+            commission_minor=commission,
+            notes=notes,
+            created_by=created_by,
+        )
+        db.add(invoice)
+        db.flush()
+        for line in lines:
+            db.add(SalesInvoiceLine(
+                invoice_id=invoice.id,
+                sales_order_line_id=line.id,
+                stock_item_id=line.stock_item_id,
+                description_snapshot=line.description,
+                quantity=line.quantity,
+                unit_price_minor=line.unit_price_minor,
+                line_total_minor=line.line_total_minor,
+                currency=line.currency,
+            ))
+        db.add(AuditEvent(
+            organization_id=order.organization_id,
+            actor_user_id=created_by,
+            event_code="sales.invoice.issued",
+            entity_type="sales_invoice",
+            entity_id=invoice.id,
+            details={
+                "invoice_no": invoice_no,
+                "order_id": order.id,
+                "subtotal_minor": subtotal,
+                "discount_minor": discount,
+                "tax_minor": tax,
+                "freight_minor": freight,
+                "total_minor": total,
+                "commission_minor": commission,
+            },
+        ))
+        return invoice.id
+
+
+def get_sales_invoice(invoice_id: str) -> dict:
+    with session_scope() as db:
+        invoice = db.get(SalesInvoice, invoice_id)
+        if invoice is None:
+            raise SalesRuleError("Sales invoice was not found.")
+        lines = list(db.scalars(select(SalesInvoiceLine).where(
+            SalesInvoiceLine.invoice_id == invoice.id
+        ).order_by(SalesInvoiceLine.id)))
+        return {
+            "id": invoice.id,
+            "invoice_no": invoice.invoice_no,
+            "status": invoice.status,
+            "invoice_date": invoice.invoice_date,
+            "customer_name": invoice.customer_name_snapshot,
+            "currency": invoice.currency,
+            "subtotal_minor": int(invoice.subtotal_minor),
+            "discount_minor": int(invoice.discount_minor),
+            "taxable_minor": int(invoice.taxable_minor),
+            "tax_rate_bps": int(invoice.tax_rate_bps),
+            "tax_minor": int(invoice.tax_minor),
+            "freight_minor": int(invoice.freight_minor),
+            "total_minor": int(invoice.total_minor),
+            "salesperson_person_id": invoice.salesperson_person_id,
+            "commission_rate_bps": int(invoice.commission_rate_bps),
+            "commission_minor": int(invoice.commission_minor),
+            "lines": [{
+                "stock_item_id": line.stock_item_id,
+                "description": line.description_snapshot,
+                "quantity": str(line.quantity),
+                "unit_price_minor": int(line.unit_price_minor),
+                "line_total_minor": int(line.line_total_minor),
+                "currency": line.currency,
+            } for line in lines],
+        }

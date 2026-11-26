@@ -30,26 +30,16 @@ def receive_check(*, organization_id: str, check_number: str, amount_minor: int,
 
 def allocate_check(*, check_id: str, target_type: str, target_id: str, amount_minor: int,
                    allocated_by: str | None = None, memo: str | None = None) -> str:
-    if amount_minor <= 0:
-        raise ValueError("Allocation amount must be positive.")
-    with session_scope() as db:
-        check = db.scalar(select(TreasuryCheck).where(TreasuryCheck.id == check_id).with_for_update())
-        if check is None:
-            raise LookupError("Treasury check not found.")
-        if check.direction != "received" or check.status not in {"in_custody", "deposited"}:
-            raise ValueError("Only received checks in custody or deposited can be allocated.")
-        allocated = db.scalar(select(func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)).where(
-            TreasuryCheckAllocation.check_id == check_id)) or 0
-        if allocated + amount_minor > check.amount_minor:
-            raise ValueError("Allocation exceeds the unallocated check balance.")
-        row = TreasuryCheckAllocation(check_id=check_id, target_type=target_type,
-            target_id=target_id, amount_minor=amount_minor, allocated_by=allocated_by, memo=memo)
-        db.add(row)
-        db.flush()
-        db.add(AuditEvent(organization_id=check.organization_id, actor_user_id=allocated_by,
-            event_code="treasury.check.allocated", entity_type="treasury_check", entity_id=check_id,
-            details={"target_type": target_type, "target_id": target_id, "amount_minor": amount_minor}))
-        return row.id
+    """Compatibility entry point; finance owns allocation rules and status transitions."""
+    from .finance import allocate_received_check
+    return allocate_received_check(
+        check_id=check_id,
+        target_type=target_type,
+        target_id=target_id,
+        amount_minor=amount_minor,
+        allocated_by=allocated_by,
+        memo=memo,
+    )
 
 def post_journal_entry(*, organization_id: str, entry_no: str, description: str,
                        lines: list[dict], branch_id: str | None = None,

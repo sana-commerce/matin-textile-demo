@@ -65,7 +65,7 @@ def create_users_wsgi_app():
                     success = "تغییر عضویت با موفقیت ثبت شد."
                 else:
                     raise UserAdminError("عملیات درخواستی معتبر نیست.")
-            except UserAdminError as exc:
+            except (UserAdminError, PasswordRecoveryError) as exc:
                 error = str(exc)
         elif method != "GET":
             return _reply(start_response, 400, _page("درخواست نامعتبر", "روش درخواست پشتیبانی نمی‌شود."))

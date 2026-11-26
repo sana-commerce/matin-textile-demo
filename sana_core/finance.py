@@ -31,6 +31,15 @@ def _allocation_status(check_amount_minor: int, allocated_total_minor: int) -> s
     return "allocated" if allocated_total_minor == check_amount_minor else "partially_allocated"
 
 
+def _net_allocated_total(allocated_total_minor: int, reversed_total_minor: int) -> int:
+    """Calculate live allocations while preserving the original allocation ledger."""
+    allocated = int(allocated_total_minor)
+    reversed_amount = int(reversed_total_minor)
+    if allocated < 0 or reversed_amount < 0 or reversed_amount > allocated:
+        raise FinanceRuleError("Reversed allocation total is outside the original allocation balance.")
+    return allocated - reversed_amount
+
+
 def validate_journal_lines(lines: list[JournalLine]) -> None:
     if len(lines) < 2:
         raise FinanceRuleError("A journal entry requires at least two lines.")
@@ -196,7 +205,7 @@ def reverse_received_check_allocation(
                   TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id)
             .where(TreasuryCheckAllocation.check_id == check.id)
         ) or 0)
-        net_allocated = allocated_total - reversed_total
+        net_allocated = _net_allocated_total(allocated_total, reversed_total)
         previous_state = check.allocation_status
         check.allocation_status = _allocation_status(int(check.amount_minor), net_allocated)
 

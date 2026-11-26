@@ -516,6 +516,19 @@ def dispatch_outsourced_material(
         ))
         if order is None or person is None:
             raise ProductionRuleError("The production order and active subcontractor must exist.")
+        previous = db.scalar(select(ProductionOperation).where(
+            ProductionOperation.production_order_id == order.id,
+            ProductionOperation.sequence_no == operation.sequence_no - 1,
+        )) if operation.sequence_no > 1 else None
+        operation_input_limit = Decimal(str(previous.output_quantity)) if previous else Decimal(str(order.planned_quantity))
+        prior_dispatches = list(db.scalars(select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.operation_id == operation.id
+        )))
+        already_dispatched = sum(
+            (Decimal(str(row.dispatched_quantity)) for row in prior_dispatches), Decimal("0")
+        )
+        if already_dispatched + amount > operation_input_limit:
+            raise ProductionRuleError("Total subcontractor dispatches cannot exceed the quantity available to this operation.")
         source = db.scalar(select(InventoryLot).where(
             InventoryLot.id == source_lot_id,
             InventoryLot.organization_id == order.organization_id,

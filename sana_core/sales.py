@@ -1215,7 +1215,7 @@ def receive_sales_return(
             StockLocation.id == location_id,
             StockLocation.organization_id == invoice.organization_id,
             StockLocation.is_active.is_(True),
-        ))
+        ).with_for_update())
         if location is None:
             raise SalesRuleError("Return inspection location must be active and belong to the invoice organization.")
         unique_line_ids = [str(item.get("invoice_line_id", "")) for item in lines]

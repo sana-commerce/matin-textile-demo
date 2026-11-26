@@ -13,8 +13,8 @@ from sqlalchemy import select
 from .db import session_scope
 from .models import (
     AuditEvent, PurchaseOrder, PurchaseReceipt, SupplierAccount, SupplierBill,
-    SupplierReturn, SupplierCreditNote, SupplierClaim, SupplierClaimEvidence,
-    SupplierClaimActivity,
+    SupplierReturn, SupplierReturnLine, InventoryLot, PurchaseReceiptLine,
+    SupplierCreditNote, SupplierClaim, SupplierClaimEvidence, SupplierClaimActivity,
 )
 
 
@@ -104,8 +104,18 @@ def create_supplier_claim(
                 SupplierReturn.organization_id == organization_id,
                 SupplierReturn.supplier_account_id == supplier_account_id,
             ))
-            if returned is None:
-                raise SupplierClaimRuleError("Claim return must belong to the selected supplier and organization.")
+            origin_order_ids = set(db.scalars(
+                select(PurchaseReceipt.purchase_order_id)
+                .join(PurchaseReceiptLine, PurchaseReceiptLine.receipt_id == PurchaseReceipt.id)
+                .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
+                .join(SupplierReturnLine, SupplierReturnLine.inventory_lot_id == InventoryLot.id)
+                .where(
+                    SupplierReturnLine.supplier_return_id == supplier_return_id,
+                    PurchaseReceipt.organization_id == organization_id,
+                )
+            )) if returned else set()
+            if returned is None or origin_order_ids != {purchase_order_id}:
+                raise SupplierClaimRuleError("Claim return must trace exclusively to the selected purchase order and supplier.")
         bill = None
         if supplier_bill_id:
             bill = db.scalar(select(SupplierBill).where(
@@ -115,7 +125,7 @@ def create_supplier_claim(
             ))
             if bill is None:
                 raise SupplierClaimRuleError("Claim bill must belong to the selected supplier and organization.")
-            if bill.purchase_order_id and bill.purchase_order_id != purchase_order_id:
+            if bill.purchase_order_id != purchase_order_id:
                 raise SupplierClaimRuleError("Claim bill must reference the selected purchase order.")
         row = SupplierClaim(
             organization_id=organization_id, supplier_account_id=supplier_account_id,

@@ -43,7 +43,7 @@ def _cookie(environ, name):
 
 
 def _reply(start_response, status, body, headers=None):
-    phrases = {200: "OK", 302: "Found", 400: "Bad Request", 401: "Unauthorized",
+    phrases = {200: "OK", 302: "Found", 400: "Bad Request", 401: "Unauthorized", 429: "Too Many Requests",
                403: "Forbidden", 404: "Not Found"}
     base = [
         ("Content-Type", "text/html; charset=utf-8"),

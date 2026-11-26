@@ -1084,20 +1084,41 @@ def get_production_order_actual_cost_report(
                 ),
             })
 
+        # Allocate each currency's known cost in integer minor units. The
+        # largest-remainder method prevents per-roll rounding drift and ensures
+        # that the sum of roll allocations equals the order-level known cost.
+        roll_allocations = {receipt.id: {} for receipt in final_receipts}
+        if total_final_output > 0:
+            for row in currency_rows:
+                total_cost = int(row["known_actual_cost_minor"])
+                shares = []
+                base_total = 0
+                for receipt in final_receipts:
+                    exact = Decimal(total_cost) * Decimal(str(receipt.quantity)) / total_final_output
+                    base = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+                    shares.append({
+                        "receipt": receipt, "amount": base,
+                        "fraction": exact - base,
+                    })
+                    base_total += base
+                remainder = total_cost - base_total
+                for share in sorted(
+                    shares, key=lambda x: (-x["fraction"], x["receipt"].id)
+                )[:remainder]:
+                    share["amount"] += 1
+                for share in shares:
+                    roll_allocations[share["receipt"].id][row["currency"]] = share["amount"]
+
         roll_rows = []
         for receipt in final_receipts:
             lot = db.get(InventoryLot, receipt.inventory_lot_id)
-            roll_costs = []
-            for row in currency_rows:
-                per_unit = row["known_actual_cost_per_final_unit_minor"]
-                allocated = (
-                    int((Decimal(per_unit) * Decimal(str(receipt.quantity))).quantize(Decimal("1")))
-                    if per_unit is not None else None
-                )
-                roll_costs.append({
-                    "currency": row["currency"],
-                    "allocated_known_actual_cost_minor": allocated,
-                })
+            roll_costs = [{
+                "currency": row["currency"],
+                "allocated_known_actual_cost_minor": (
+                    roll_allocations[receipt.id].get(row["currency"], 0)
+                    if total_final_output > 0 else None
+                ),
+            } for row in currency_rows]
             roll_rows.append({
                 "receipt_id": receipt.id, "lot_id": receipt.inventory_lot_id,
                 "lot_code": lot.lot_code if lot else None,

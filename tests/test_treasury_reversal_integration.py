@@ -8,10 +8,14 @@ from sqlalchemy.pool import StaticPool
 import sana_core.db as db_module
 from sana_core.finance import (FinanceRuleError, allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
 from sana_core.models import (
-    Base, JournalEntry, JournalLine, LedgerAccount, Organization, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
+    Base, BankStatement, BankStatementLine, JournalEntry, JournalLine, LedgerAccount, Organization, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 from sana_core.treasury import (create_issued_check, receive_check, transition_issued_check, transition_received_check)
 from sana_core.treasury_reports import list_check_balances, get_check_history
+from sana_core.bank_reconciliation import (
+    BankReconciliationError, add_bank_statement_line, confirm_bank_statement_match,
+    create_bank_statement, finalize_bank_statement, suggest_bank_statement_matches,
+)
 
 
 class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
@@ -214,6 +218,108 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             event_id = event.id
         with self.assertRaises(FinanceRuleError):
             post_treasury_event_journal(event_id)
+
+    def test_bank_statement_suggests_matches_and_finalizes_after_confirmation(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            bank = LedgerAccount(
+                organization_id=organization_id, code="1101",
+                title="Bank", account_type="asset", currency="IRR",
+            )
+            clearing = LedgerAccount(
+                organization_id=organization_id, code="1201",
+                title="Checks clearing", account_type="asset", currency="IRR",
+            )
+            db.add_all([bank, clearing])
+            db.flush()
+            bank_id, clearing_id = bank.id, clearing.id
+        configure_treasury_accounting_rule(
+            organization_id=organization_id,
+            event_code="clear",
+            debit_account_id=bank_id,
+            credit_account_id=clearing_id,
+        )
+        check_id = receive_check(
+            organization_id=organization_id,
+            check_number="BANK-REC-01",
+            amount_minor=15000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        transition_received_check(check_id=check_id, action="deposit")
+        transition_received_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            event = db.scalar(select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.check_id == check_id,
+                TreasuryCheckEvent.event_code == "clear",
+            ))
+            event_id = event.id
+        post_treasury_event_journal(event_id)
+        statement_id = create_bank_statement(
+            organization_id=organization_id,
+            ledger_account_id=bank_id,
+            statement_reference="BANK-STMT-001",
+            statement_date=datetime.now(timezone.utc),
+            currency="IRR",
+            opening_balance_minor=50000,
+            closing_balance_minor=65000,
+        )
+        line_id = add_bank_statement_line(
+            statement_id=statement_id,
+            line_number=1,
+            transaction_date=datetime.now(timezone.utc),
+            description="Check BANK-REC-01 cleared",
+            amount_minor=15000,
+            currency="IRR",
+        )
+        suggestions = suggest_bank_statement_matches(statement_id)
+        self.assertEqual(suggestions[0]["line_id"], line_id)
+        self.assertEqual(suggestions[0]["candidates"][0]["event_id"], event_id)
+        self.assertEqual(suggestions[0]["candidates"][0]["confidence"], "high")
+        confirm_bank_statement_match(line_id=line_id, treasury_event_id=event_id)
+        finalize_bank_statement(statement_id)
+        with db_module.session_scope() as db:
+            statement = db.get(BankStatement, statement_id)
+            line = db.get(BankStatementLine, line_id)
+            self.assertEqual(statement.status, "reconciled")
+            self.assertEqual(line.match_status, "matched")
+
+    def test_bank_statement_cannot_finalize_with_wrong_balance(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            bank = LedgerAccount(
+                organization_id=organization_id, code="1102",
+                title="Bank", account_type="asset", currency="IRR",
+            )
+            db.add(bank)
+            db.flush()
+            bank_id = bank.id
+        statement_id = create_bank_statement(
+            organization_id=organization_id,
+            ledger_account_id=bank_id,
+            statement_reference="BANK-STMT-BAD",
+            statement_date=datetime.now(timezone.utc),
+            currency="IRR",
+            opening_balance_minor=10000,
+            closing_balance_minor=14000,
+        )
+        add_bank_statement_line(
+            statement_id=statement_id,
+            line_number=1,
+            transaction_date=datetime.now(timezone.utc),
+            description="Unidentified bank charge",
+            amount_minor=3000,
+            currency="IRR",
+        )
+        from sana_core.bank_reconciliation import ignore_bank_statement_line
+        with db_module.session_scope() as db:
+            line_id = db.scalar(select(BankStatementLine.id).where(BankStatementLine.statement_id == statement_id))
+        ignore_bank_statement_line(line_id=line_id, reason="Bank fee reviewed")
+        with self.assertRaises(BankReconciliationError):
+            finalize_bank_statement(statement_id)
 
     def test_outgoing_check_lifecycle_is_recorded_end_to_end(self):
         with db_module.session_scope() as db:

@@ -1,0 +1,38 @@
+# Separate SANA foundation test deployment. The legacy Matin demo render.yaml is unchanged.
+services:
+  - type: web
+    name: sana-foundation-admin-test
+    runtime: python
+    plan: free
+    region: oregon
+    branch: sana-foundation-v1
+    buildCommand: python -m pip install -r requirements-server.txt
+    startCommand: alembic upgrade head && gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /healthz
+    autoDeployTrigger: off
+    envVars:
+      - key: SANA_DATABASE_URL
+        fromDatabase:
+          name: sana-foundation-db-test
+          property: connectionString
+      - key: SANA_COOKIE_SECURE
+        value: "true"
+      - key: SANA_DEPLOYMENT_MODE
+        value: cloud
+      - key: SANA_SESSION_TTL
+        value: "43200"
+      - key: SANA_PASSWORD_ITERATIONS
+        value: "600000"
+      - key: SANA_SMSIR_API_KEY
+        sync: false
+      - key: SANA_SMSIR_RESET_TEMPLATE_ID
+        sync: false
+      - key: SANA_SMSIR_RESET_PARAMETER_NAME
+        value: CODE
+
+databases:
+  - name: sana-foundation-db-test
+    databaseName: sana_foundation_test
+    plan: free
+    region: oregon
+    postgresMajorVersion: "16"

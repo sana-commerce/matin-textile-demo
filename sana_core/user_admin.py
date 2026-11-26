@@ -286,7 +286,7 @@ def update_membership(
             if value and (len(value) > 254 or "@" not in value):
                 raise UserAdminError("نشانی ایمیل معتبر نیست.")
             membership.email_override = value or None
-        if is_active is False:
+        if is_active is False or role_id is not None or target_branch_id is not _UNSET:
             from datetime import datetime, timezone
             db.execute(update(UserSession).where(
                 UserSession.user_id == membership.user_id,

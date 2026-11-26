@@ -24,7 +24,6 @@
 - Journal entries are linked back to the bill/payment for traceability and audit events are written.
 
 ## Not yet delivered
-- Supplier debit/credit notes, returns to supplier and invoice price/quantity variance workflow.
 - Reversal after a check has cleared, partial check settlement, and replacement-check workflows. Current check settlement requires exact allocation equal to check amount and settles only on bank clearance.
 - Payment cancellation/reversal, supplier advance balances, withholding tax, landed cost and FX revaluation.
 - Inventory-vs-expense account selection by stock category; current bill posting uses the configured purchase/expense account.
@@ -45,7 +44,7 @@ Service entry points:
 - `create_supplier_credit_note(...)`
 - `post_supplier_credit_note(...)`
 
-This increment handles financial supplier credits. Physical return-to-supplier movements, lot/roll traceability, replacement deliveries and supplier claim evidence remain a separate inventory/purchasing workflow.
+This increment handles financial supplier credits. Physical return-to-supplier movements and lot/roll traceability are delivered separately in the Purchasing Engine; replacement deliveries, supplier claim evidence and invoice price/quantity variance workflows remain future work.
 
 - A financial credit note may optionally reference one posted physical supplier return. The link is unique, organization- and supplier-scoped, and cannot point to a draft return.
 - Strong traceability is enforced at both credit-note creation and posting: the bill must reference a purchase order, and every returned lot must trace through its receipt line to that exact order. Returns assembled from another order, a different supplier, an uninspected receipt, or an orphan return record cannot reduce the bill.

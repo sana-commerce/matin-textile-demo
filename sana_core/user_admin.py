@@ -6,9 +6,9 @@ from sqlalchemy import select
 from .db import session_scope
 from .events import record_event
 from .models import (
-    Branch, Membership, Organization, Person, Permission, Role, RolePermission, User,
+    Branch, Membership, Organization, Person, Permission, Role, RolePermission, User, UserSession,
 )
-from .security import has_permission, hash_password
+from .security import has_permission, hash_password\nfrom .user_security import mark_initial_password_change_required
 
 
 class UserAdminError(ValueError):

@@ -362,9 +362,10 @@ def create_supplier_return(
                 InventoryLot.id == lot_id,
                 InventoryLot.organization_id == organization_id,
                 PurchaseOrder.supplier_account_id == supplier_account_id,
+                PurchaseReceipt.status == "inspection_completed",
             ))
             if lot is None:
-                raise PurchasingRuleError("Every returned lot must originate from this supplier's goods receipt.")
+                raise PurchasingRuleError("Every returned lot must originate from this supplier's completed quality-inspected receipt.")
             if quantity > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
                 raise PurchasingRuleError("Return quantity exceeds unreserved on-hand quantity.")
             normalized.append((lot_id, quantity, reason))
@@ -403,11 +404,26 @@ def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> No
             raise PurchasingRuleError("Supplier return must contain at least one line.")
         now = datetime.now(timezone.utc)
         for line in lines:
+            origin_receipt_id = db.scalar(
+                select(PurchaseReceipt.id)
+                .join(PurchaseReceiptLine, PurchaseReceiptLine.receipt_id == PurchaseReceipt.id)
+                .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
+                .join(PurchaseOrder, PurchaseOrder.id == PurchaseReceipt.purchase_order_id)
+                .where(
+                    InventoryLot.id == line.inventory_lot_id,
+                    InventoryLot.organization_id == row.organization_id,
+                    PurchaseReceipt.status == "inspection_completed",
+                    PurchaseOrder.organization_id == row.organization_id,
+                    PurchaseOrder.supplier_account_id == row.supplier_account_id,
+                )
+            )
             lot = db.scalar(select(InventoryLot).where(
                 InventoryLot.id == line.inventory_lot_id,
                 InventoryLot.organization_id == row.organization_id,
             ).with_for_update())
             amount = Decimal(str(line.quantity))
+            if origin_receipt_id is None:
+                raise PurchasingRuleError("Every posted return line must still trace to this supplier's completed inspected receipt.")
             if lot is None or amount > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
                 raise PurchasingRuleError("Return quantity is no longer available; no return movements were posted.")
             lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount

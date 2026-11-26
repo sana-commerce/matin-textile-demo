@@ -76,6 +76,22 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         history = get_check_history(check_id)
         self.assertIn("allocation_reversed", [event["event_code"] for event in history])
 
+    def test_partial_reversal_preserves_remaining_allocation_and_blocks_over_release(self):
+        organization_id, check_id, allocation_id = self._allocated_bounced_check()
+        reverse_received_check_allocation(
+            allocation_id, 3000, "Release part after bank return",
+        )
+        with self.assertRaises(ValueError):
+            reverse_received_check_allocation(
+                allocation_id, 5000, "Attempt to release more than remains",
+            )
+        with db_module.session_scope() as db:
+            check = db.get(TreasuryCheck, check_id)
+            reversals = list(db.scalars(select(TreasuryCheckAllocationReversal)))
+            self.assertEqual(check.allocation_status, "partially_allocated")
+            self.assertEqual(sum(row.amount_minor for row in reversals), 3000)
+        self.assertEqual(list_check_balances(organization_id)[0]["allocated_minor"], 4000)
+
     def test_reversal_is_rejected_before_bounce(self):
         with db_module.session_scope() as db:
             organization_id = db.scalar(

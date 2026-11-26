@@ -85,3 +85,10 @@ This increment posts invoice receivable/revenue and the separately calculated co
 - Cash and bank accounts are organization-specific settings on the sales invoice accounting rule; no account codes are hard-coded.
 
 This increment covers cash and bank transfers. Received checks are deliberately not treated as cash receipts merely because they are held or allocated in treasury; check settlement must be tied to the bank-cleared event. Receipt refunds, reversals, bank statement matching automation and receipt allocation to customer advances remain subsequent work.
+
+
+## Receivables due dates and aging — Migration 0015
+
+Invoices now snapshot a due date from the customer's payment terms when issued. `get_customer_receivables_report(...)` returns invoice-level open balances and currency-separated totals in five aging groups: not due, 1–30, 31–60, 61–90 and over 90 days. Partial customer receipts reduce the invoice balance and aging totals; fully paid invoices are excluded. An explicit `as_of` date can be supplied for reproducible reports and tests.
+
+Aging is based on calendar dates and the invoice due date. Disputed balances, promises to pay, expected check collection and foreign-exchange revaluation are not yet modeled in this report.

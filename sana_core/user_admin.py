@@ -37,7 +37,7 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
     if not has_permission(actor_id, organization_id, "users.view", branch_id):
         raise UserAdminError("اجازه مشاهده کاربران را ندارید.")
     with session_scope() as db:
-        stmt = select(User, Membership, Role, Branch).join(
+        stmt = select(User, Membership, Role, Branch, Person).join(
             Membership, Membership.user_id == User.id
         ).join(Role, Role.id == Membership.role_id).outerjoin(
             Branch, Branch.id == Membership.branch_id

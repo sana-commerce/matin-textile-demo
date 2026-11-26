@@ -810,7 +810,7 @@ def get_production_subcontracting_cost_summary(
                 "returned_quantity": str(returned),
                 "loss_quantity": str(row.loss_quantity),
                 "remaining_in_custody": str(custody.quantity_on_hand if custody else Decimal("0")),
-                "charge_per_returned_unit": (
+                "service_charge_minor_per_returned_unit": (
                     str((Decimal(row.service_charge_minor) / returned).quantize(Decimal("0.001")))
                     if returned > 0 else None
                 ),

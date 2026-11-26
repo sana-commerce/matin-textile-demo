@@ -48,7 +48,7 @@ def _reply(start_response, status, body, headers=None):
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "same-origin"),
         ("Cache-Control", "no-store"),
-        ("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
+        ("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
     ]
     start_response(f"{status} {phrases.get(status, 'Error')}", base + (headers or []) + [
         ("Content-Length", str(len(body.encode("utf-8"))))
@@ -229,14 +229,14 @@ def create_management_wsgi_app():
             if method == "POST" and path == "/manage/login":
                 form = _form(environ)
                 if not csrf_cookie or not secrets.compare_digest(csrf_cookie, form.get("csrf_token", "")):
-                    return _reply(start_response, 400, _login_page(_csrf_token(), "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."))
+                    fresh = _csrf_token()\n                    return _reply(start_response, 400, _login_page(fresh, "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."), [("Set-Cookie", _csrf_cookie(fresh))])
                 username, password = form.get("username", "").strip(), form.get("password", "")
                 with session_scope() as db:
                     user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
                     valid = bool(user and verify_password(password, user.password_hash))
                     uid = user.id if valid else None
                 if not valid:
-                    return _reply(start_response, 401, _login_page(_csrf_token(), "نام کاربری یا گذرواژه صحیح نیست."))
+                    fresh = _csrf_token()\n                    return _reply(start_response, 401, _login_page(fresh, "نام کاربری یا گذرواژه صحیح نیست."), [("Set-Cookie", _csrf_cookie(fresh))])
                 raw_token, csrf_token = create_session(
                     uid, ip_address=environ.get("REMOTE_ADDR"),
                     user_agent=environ.get("HTTP_USER_AGENT"),

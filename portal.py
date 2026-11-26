@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """MATIN TEXTILE customer portal. Uses the same SQLite database as app.py."""
-import os, sqlite3, secrets, hashlib, hmac, html, json, mimetypes, time
+import os, sqlite3, secrets, hashlib, hmac, html, json, mimetypes, time, urllib.request, urllib.error
 from pathlib import Path
 from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,6 +89,11 @@ def init():
       quantity_m REAL NOT NULL, unit_price INTEGER NOT NULL, notes TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_portal_web_orders_customer ON portal_web_orders(customer_id, id);
+    CREATE TABLE IF NOT EXISTS portal_registration_otps(
+      phone TEXT PRIMARY KEY, code_hash TEXT NOT NULL, payload_json TEXT NOT NULL,
+      expires_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+      last_sent_at REAL NOT NULL, created_at TEXT NOT NULL
+    );
     ''')
     c.commit()
     c.close()
@@ -112,6 +117,67 @@ CSS = r'''<style>
 @media(max-width:900px){.catalog-tools{grid-template-columns:1fr 1fr}.hero{min-height:390px}.hero-stamp{display:none}}
 @media(max-width:650px){.topbar{justify-content:center}.head{padding:10px 4%;}.nav{gap:10px}.nav a{font-size:11px}.main{padding:14px 12px 50px}.hero{padding:32px 7%;min-height:370px;background-position:43% center}.hero h1{font-size:26px}.hero p{font-size:12px}.hero-points{gap:8px;flex-direction:column}.about{grid-template-columns:1fr}.footer-grid{grid-template-columns:1fr}.catalog-tools{grid-template-columns:1fr}.fabric-grid{grid-template-columns:1fr}.variant-row{grid-template-columns:1fr auto;gap:5px}.variant-row .qty-cell{grid-column:1/-1;display:flex;gap:8px;align-items:center;justify-content:space-between}.qty-tools input{width:82px}.cart-dock{right:10px;bottom:10px;width:calc(100vw - 20px);max-height:46vh}.search-strip{margin-top:-12px}.section{margin:32px 0}}
 </style>'''
+
+
+
+def normalize_iran_mobile(raw):
+    digits = ''.join(ch for ch in str(raw or '') if ch.isdigit())
+    if digits.startswith('0098'):
+        digits = digits[4:]
+    elif digits.startswith('98') and len(digits) == 12:
+        digits = digits[2:]
+    if len(digits) == 10 and digits.startswith('9'):
+        digits = '0' + digits
+    if len(digits) != 11 or not digits.startswith('09'):
+        raise ValueError('شماره موبایل معتبر ایران را با ۰۹ وارد کنید.')
+    return digits
+
+
+def send_smsir_otp(mobile, code):
+    api_key = os.environ.get('SMSIR_API_KEY', '').strip()
+    template_id = int(os.environ.get('SMSIR_TEMPLATE_ID', '139167'))
+    parameter = os.environ.get('SMSIR_TEMPLATE_PARAM', 'CODE').strip()
+    if not api_key:
+        raise RuntimeError('تنظیمات اتصال پیامک هنوز در سامانه ثبت نشده است.')
+    if not parameter:
+        raise RuntimeError('نام متغیر قالب پیامک تنظیم نشده است.')
+    payload = json.dumps({
+        'mobile': mobile,
+        'templateId': template_id,
+        'parameters': [{'name': parameter, 'value': str(code)}]
+    }).encode('utf-8')
+    req = urllib.request.Request(
+        'https://api.sms.ir/v1/send/verify',
+        data=payload,
+        headers={'Content-Type':'application/json','Accept':'application/json','X-API-KEY':api_key},
+        method='POST'
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            result = json.loads(response.read().decode('utf-8', 'replace') or '{}')
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode('utf-8', 'replace')[:500]
+        raise RuntimeError('درخواست ارسال پیامک از طرف سرویس‌دهنده پذیرفته نشد. کد خطا: ' + str(exc.code)) from None
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        raise RuntimeError('ارتباط با سرویس پیامک برقرار نشد؛ کمی بعد دوباره تلاش کنید.') from None
+    if result.get('status') != 1:
+        msg = str(result.get('message') or 'خطای نامشخص سرویس پیامک')
+        raise RuntimeError('ارسال پیامک انجام نشد: ' + msg[:180])
+    return result
+
+
+def otp_registration_page(handler, message=''):
+    phone = handler.sess().get('pending_phone', '')
+    notice = '<div class="notice">' + esc(message) + '</div>' if message else ''
+    body = ('<section class="panel auth"><h1>تأیید شماره موبایل</h1>' + notice +
+      '<p class="muted">کد یک‌بارمصرف ارسال‌شده به شماره ' + esc(phone) + ' را وارد کنید. اعتبار کد ۵ دقیقه است.</p>'
+      '<form method="post" action="/verify-phone">' + handler.token() +
+      '<label class="field">کد تأیید پیامکی<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9۰-۹]{4,8}" maxlength="8" required></label>'
+      '<button class="btn">تأیید شماره و ایجاد حساب</button></form>'
+      '<form method="post" action="/resend-otp">' + handler.token() + '<button class="btn light">ارسال دوباره کد</button></form>'
+      '<p><a href="/register">اصلاح اطلاعات ثبت‌نام</a></p></section>')
+    handler.page('تأیید شماره موبایل', body)
+
 
 
 def color_hex(name):
@@ -361,9 +427,14 @@ class H(BaseHTTPRequestHandler):
             self.product_catalog(cust)
             return
         if path == '/register':
-            fields = [('نام / نام فروشگاه','name','required'),('شماره تماس','phone',''),('نام کاربری','username','required'),('گذرواژه (حداقل ۸ نویسه)','password','type="password" minlength="8" required'),('ایمیل','email','type="email"'),('شهر','city',''),('نشانی','address','')]
+            fields = [('نام / نام فروشگاه','name','required'),('شماره موبایل ایران','phone','type="tel" inputmode="tel" placeholder="0912xxxxxxx" required'),('نام کاربری','username','required'),('گذرواژه (حداقل ۸ نویسه)','password','type="password" minlength="8" required'),('ایمیل','email','type="email"'),('شهر','city',''),('نشانی','address','')]
             html_fields = ''.join('<label class="field">' + lab + '<input name="' + key + '" ' + req + '></label>' for lab,key,req in fields)
-            self.page('ایجاد حساب مشتری', '<section class="panel auth"><h1>ایجاد حساب مشتری</h1><p class="muted">با ساخت حساب می‌توانید سفارش‌ها و فاکتورهای خود را در همین درگاه پیگیری کنید.</p><form method="post">' + self.token() + '<div class="grid">' + html_fields + '</div><button class="btn">ایجاد حساب و ادامه</button></form></section>')
+            self.page('ایجاد حساب مشتری', '<section class="panel auth"><h1>ایجاد حساب مشتری</h1><p class="muted">پس از واردکردن اطلاعات، کد تأیید به شماره موبایل شما ارسال می‌شود و حساب بعد از تأیید ساخته خواهد شد.</p><form method="post">' + self.token() + '<div class="grid">' + html_fields + '</div><button class="btn">ارسال کد تأیید</button></form></section>')
+            return
+        if path == '/verify-phone':
+            if not self.sess().get('pending_phone'):
+                self.redir('/register'); return
+            otp_registration_page(self)
             return
         if path == '/login':
             cart_notice = '<div class="notice">سبد انتخابی شما حفظ شده است؛ پس از ورود، به کاتالوگ برمی‌گردید تا درخواست را نهایی کنید.</div>' if self.sess().get('pending_cart') else ''
@@ -465,17 +536,84 @@ class H(BaseHTTPRequestHandler):
             name = d.get('name', '').strip()
             username = d.get('username', '').strip().lower()
             password = d.get('password', '')
+            try:
+                phone = normalize_iran_mobile(d.get('phone', ''))
+            except ValueError as exc:
+                self.page('شماره موبایل نامعتبر', '<section class="panel"><div class="notice">' + esc(str(exc)) + '</div><a href="/register">بازگشت</a></section>')
+                return
             if not name or not username or len(password) < 8:
                 self.page('خطا', '<section class="panel">نام و نام کاربری لازم است و گذرواژه باید حداقل ۸ نویسه باشد.</section>')
                 return
             c = db()
             try:
-                code = 'WEB-' + datetime.now().strftime('%y%m%d%H%M%S%f')
+                if c.execute('SELECT 1 FROM portal_accounts WHERE username=?', (username,)).fetchone():
+                    raise ValueError('این نام کاربری قبلاً ثبت شده است.')
+                if c.execute('SELECT 1 FROM customers WHERE phone=?', (phone,)).fetchone():
+                    raise ValueError('برای این شماره موبایل قبلاً حسابی ثبت شده است؛ از ورود مشتری استفاده کنید.')
+                now = time.time()
+                existing = c.execute('SELECT last_sent_at FROM portal_registration_otps WHERE phone=?', (phone,)).fetchone()
+                if existing and now - float(existing['last_sent_at']) < 60:
+                    raise ValueError('برای ارسال دوباره کد، حداقل ۶۰ ثانیه صبر کنید.')
+                otp = str(secrets.randbelow(900000) + 100000)
+                payload_data = {
+                    'name': name, 'username': username, 'password_hash': hashpw(password),
+                    'phone': phone, 'email': d.get('email','').strip(),
+                    'city': d.get('city','').strip(), 'address': d.get('address','').strip()
+                }
+                c.execute('''INSERT INTO portal_registration_otps(phone,code_hash,payload_json,expires_at,attempts,last_sent_at,created_at)
+                    VALUES(?,?,?,?,0,?,?) ON CONFLICT(phone) DO UPDATE SET
+                    code_hash=excluded.code_hash,payload_json=excluded.payload_json,expires_at=excluded.expires_at,
+                    attempts=0,last_sent_at=excluded.last_sent_at,created_at=excluded.created_at''',
+                    (phone, hashpw(otp), json.dumps(payload_data, ensure_ascii=False), now+300, now, datetime.now().isoformat()))
+                c.commit()
+                send_smsir_otp(phone, otp)
+                s['pending_phone'] = phone
+                otp_registration_page(self, 'کد تأیید ارسال شد. پیامک را بررسی کنید.')
+            except ValueError as exc:
+                c.rollback()
+                self.page('ثبت‌نام انجام نشد', '<section class="panel"><div class="notice">' + esc(str(exc)) + '</div><a href="/register">بازگشت</a></section>')
+            except RuntimeError as exc:
+                c.rollback()
+                c.execute('DELETE FROM portal_registration_otps WHERE phone=?', (phone,))
+                c.commit()
+                self.page('ارسال پیامک ناموفق بود', '<section class="panel"><div class="notice">' + esc(str(exc)) + '</div><a href="/register">تلاش دوباره</a></section>')
+            finally:
+                c.close()
+            return
+        if path == '/verify-phone':
+            phone = s.get('pending_phone')
+            if not phone:
+                self.redir('/register'); return
+            code = ''.join(ch for ch in str(d.get('otp','')) if ch.isdigit())
+            c = db()
+            try:
+                c.execute('BEGIN IMMEDIATE')
+                row = c.execute('SELECT * FROM portal_registration_otps WHERE phone=?', (phone,)).fetchone()
+                if not row:
+                    raise ValueError('درخواست تأیید پیدا نشد؛ ثبت‌نام را دوباره آغاز کنید.')
+                if time.time() > float(row['expires_at']):
+                    c.execute('DELETE FROM portal_registration_otps WHERE phone=?', (phone,))
+                    c.commit()
+                    raise ValueError('اعتبار کد تمام شده است؛ دوباره ثبت‌نام کنید.')
+                if int(row['attempts']) >= 5:
+                    raise ValueError('تعداد تلاش مجاز تمام شده است؛ دوباره کد درخواست کنید.')
+                if not verify(code, row['code_hash']):
+                    c.execute('UPDATE portal_registration_otps SET attempts=attempts+1 WHERE phone=?', (phone,))
+                    c.commit()
+                    otp_registration_page(self, 'کد واردشده صحیح نیست. دوباره بررسی کنید.')
+                    return
+                payload_data = json.loads(row['payload_json'])
+                if c.execute('SELECT 1 FROM portal_accounts WHERE username=?', (payload_data['username'],)).fetchone():
+                    raise ValueError('این نام کاربری در این فاصله ثبت شده است؛ ثبت‌نام را دوباره انجام دهید.')
+                if c.execute('SELECT 1 FROM customers WHERE phone=?', (phone,)).fetchone():
+                    raise ValueError('برای این شماره قبلاً حساب ساخته شده است؛ از ورود استفاده کنید.')
+                cust_code = 'WEB-' + datetime.now().strftime('%y%m%d%H%M%S%f')
                 c.execute('INSERT INTO customers(code,name,phone,email,city,address,credit_limit,created_at) VALUES(?,?,?,?,?,?,0,?)',
-                          (code, name, d.get('phone',''), d.get('email',''), d.get('city',''), d.get('address',''), date.today().isoformat()))
+                    (cust_code,payload_data['name'],phone,payload_data['email'],payload_data['city'],payload_data['address'],date.today().isoformat()))
                 cid = c.execute('SELECT last_insert_rowid()').fetchone()[0]
                 c.execute('INSERT INTO portal_accounts(customer_id,username,password_hash,created_at) VALUES(?,?,?,?)',
-                          (cid, username, hashpw(password), datetime.now().isoformat()))
+                    (cid,payload_data['username'],payload_data['password_hash'],datetime.now().isoformat()))
+                c.execute('DELETE FROM portal_registration_otps WHERE phone=?', (phone,))
                 c.commit()
                 old_sid = getattr(self, 'sid', None)
                 new_sid = secrets.token_urlsafe(32)
@@ -486,9 +624,35 @@ class H(BaseHTTPRequestHandler):
                 SESS[new_sid] = new_sess
                 self.sid = new_sid; self.s = new_sess; self.new = new_sid
                 self.redir('/products?restore=1' if new_sess.get('pending_cart') else '/')
+            except ValueError as exc:
+                c.rollback()
+                otp_registration_page(self, str(exc))
             except sqlite3.IntegrityError:
                 c.rollback()
-                self.page('خطا', '<section class="panel"><div class="notice">نام کاربری تکراری است. نام دیگری انتخاب کنید.</div><a href="/register">بازگشت به ثبت‌نام</a></section>')
+                otp_registration_page(self, 'نام کاربری یا شماره موبایل تکراری است؛ ثبت‌نام را دوباره انجام دهید.')
+            finally:
+                c.close()
+            return
+        if path == '/resend-otp':
+            phone = s.get('pending_phone')
+            if not phone:
+                self.redir('/register'); return
+            c = db()
+            try:
+                row = c.execute('SELECT * FROM portal_registration_otps WHERE phone=?', (phone,)).fetchone()
+                if not row:
+                    raise ValueError('درخواست تأیید پیدا نشد؛ ثبت‌نام را دوباره آغاز کنید.')
+                now = time.time()
+                if now - float(row['last_sent_at']) < 60:
+                    raise ValueError('برای ارسال دوباره کد، حداقل ۶۰ ثانیه صبر کنید.')
+                otp = str(secrets.randbelow(900000) + 100000)
+                c.execute('UPDATE portal_registration_otps SET code_hash=?,expires_at=?,attempts=0,last_sent_at=? WHERE phone=?',
+                    (hashpw(otp),now+300,now,phone))
+                c.commit()
+                send_smsir_otp(phone, otp)
+                otp_registration_page(self, 'کد تازه ارسال شد.')
+            except (ValueError, RuntimeError) as exc:
+                otp_registration_page(self, str(exc))
             finally:
                 c.close()
             return

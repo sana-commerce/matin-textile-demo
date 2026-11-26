@@ -113,6 +113,8 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
 
     def test_waste_is_classified_and_recoverable_scrap_enters_quarantine(self):
         order_id, operation_id, _ = self._make_order("PROD-WASTE-001")
+        reserve_production_materials(production_order_id=order_id)
+        issue_production_materials(production_order_id=order_id)
         start_production_operation(operation_id=operation_id)
         complete_production_operation(
             operation_id=operation_id, input_quantity="5",

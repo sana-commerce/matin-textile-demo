@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -103,7 +104,7 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             db.add(other_person)
             db.flush()
             other_person_id = other_person.id
-        other_supplier_id = __import__("sana_core.purchasing", fromlist=["create_supplier_account"]).create_supplier_account(
+        other_supplier_id = create_supplier_account(
             organization_id=self.org_id, person_id=other_person_id,
             account_code="SUP-OTHER-SUB", payment_terms_days=15, currency="IRR",
         )

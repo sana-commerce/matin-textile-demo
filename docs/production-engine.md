@@ -1,0 +1,36 @@
+# SANA Production Engine — increment 0005
+
+## Delivered domain foundation
+
+- Organization-scoped production orders linked optionally to a confirmed sales workflow.
+- Configurable ordered production operations.
+- Internal or outsourced operations with a named processor/subcontractor.
+- Material requirement records linked to stock items.
+- Sequential operation release and execution controls.
+- Per-operation input, output and waste quantities.
+- Final-stage output receipt creates a new inventory lot and stock movement.
+- Production output is received in a pending-inspection quality state and is not immediately available for sale.
+
+## Invariants
+
+- Production output item and material items must belong to the same organization.
+- A production order cannot be released without operations.
+- Operation sequence numbers must be continuous from 1.
+- An outsourced operation must identify its processor.
+- An operation cannot start before its preceding operation is complete.
+- Output plus waste cannot exceed the operation input.
+- Operation input cannot exceed the previous stage's output (or planned quantity at stage one).
+- Final operation requires an active output location and unique lot code.
+- Final production receipt, inventory lot, movement and audit event are committed atomically.
+
+## Not yet delivered
+
+- Material reservation and issue from inventory against production requirements.
+- Work-in-progress stock tracking and inter-stage locations.
+- Subcontractor dispatch, custody, service charges, delivery and reconciliation.
+- Partial batch processing and multiple output lots per operation.
+- Quality inspection, defect disposition, rework and scrap workflows.
+- Cost roll-up, labor, overhead and production variance accounting.
+- End-to-end production tests against PostgreSQL.
+
+This is the initial production domain/service layer, not yet connected to live UI or operationally approved.

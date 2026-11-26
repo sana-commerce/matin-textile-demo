@@ -197,3 +197,15 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Both journal lines use the same configured currency; the WIP and destination accounts must be active, distinct, organization-scoped, and of the correct account types.
 - The posting is atomic, audited, and idempotent. A disposition can have only one accounting journal entry. The reviewed amount and currency are retained on the disposition record.
 - The value must be established by the business's documented costing review before posting. This service does not yet automatically derive operation-level waste cost from exact material-consumption and process-cost layers; this avoids assigning invented or misleading values. Full automatic cost-layer allocation and reversals for scrap sale/consumption remain future work.
+
+
+## Recovered scrap reuse as production input — increment 0021
+
+- Quality-accepted recovered scrap lots can now be reserved through the normal FIFO production-material reservation workflow when a new production requirement references the scrap stock item.
+- Before issue, the recovered lot must be linked to a recoverable waste disposition that has a posted valuation journal and a recorded currency. Unvalued, uninspected, quarantined or rejected recovered scrap is blocked from production consumption.
+- The issue service recognizes recovered-scrap provenance separately from purchased receipt lots. It does not incorrectly require a supplier purchase order, receipt valuation or posted supplier invoice for recovered material.
+- On issue, the new production order is debited to WIP and the dedicated recoverable-waste inventory asset is credited. Purchased inputs in the same issue continue to credit the raw-material inventory asset; mixed issues produce one balanced journal with separate credit lines by source inventory account.
+- Partial issues allocate the recovered lot's carrying amount cumulatively using integer minor currency units. The final issue relieves the remaining carrying value exactly, preventing rounding drift or value above the original scrap capitalization.
+- Physical quantity movement, reservation fulfillment, production requirement issued quantity, journal and audit allocation are committed atomically. The audit record retains the recovered lot and original waste disposition references.
+- Currency must match the configured WIP and recovered-scrap asset accounts. If the required mapping or source valuation is missing, the material issue is rejected rather than silently expensed or assigned an estimated value.
+- This increment completes the production-reuse route. Sale of recovered scrap through the standard sales order, delivery, invoice and cost-of-goods-sold workflow, plus controlled non-sale stock write-off, remain subsequent integrations.

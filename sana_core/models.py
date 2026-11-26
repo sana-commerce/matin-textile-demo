@@ -216,6 +216,61 @@ class TreasuryAccountingRule(Base):
     )
 
 
+class BankStatement(Base, TimestampMixin):
+    """Imported bank statement header used for controlled reconciliation."""
+    __tablename__ = "bank_statements"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    ledger_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    statement_reference: Mapped[str] = mapped_column(String(100), nullable=False)
+    statement_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    opening_balance_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    closing_balance_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    imported_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reconciled_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "ledger_account_id", "statement_reference",
+            name="uq_bank_statement_account_reference",
+        ),
+    )
+
+
+class BankStatementLine(Base):
+    """A signed bank transaction; positive values increase the bank balance."""
+    __tablename__ = "bank_statement_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    statement_id: Mapped[str] = mapped_column(
+        ForeignKey("bank_statements.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    line_number: Mapped[int] = mapped_column(nullable=False)
+    transaction_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    bank_reference: Mapped[str | None] = mapped_column(String(160))
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    matched_treasury_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("treasury_check_events.id", ondelete="RESTRICT"), unique=True
+    )
+    match_status: Mapped[str] = mapped_column(String(20), default="unmatched", nullable=False)
+    matched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    matched_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("statement_id", "line_number", name="uq_bank_statement_line_number"),
+    )
+
+
 class TreasuryCheckAllocation(Base):
     __tablename__ = "treasury_check_allocations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

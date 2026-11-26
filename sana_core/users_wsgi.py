@@ -1,18 +1,14 @@
 """Persian RTL user administration page mounted inside the trusted SANA shell."""
 from __future__ import annotations
-
 from sqlalchemy import select
 
 
 def create_users_wsgi_app():
-    # Imported lazily to avoid a module cycle with the parent management shell.
     from .management_wsgi import _e, _form, _page, _reply
     from .db import session_scope
     from .models import Branch
     from .security import verify_csrf
-    from .user_admin import (
-        UserAdminError, assignable_roles, create_or_assign_user, list_users,
-    )
+    from .user_admin import UserAdminError, assignable_roles, create_or_assign_user, list_users, update_membership
 
     def application(environ, start_response):
         user_id = environ.get("sana.user_id")
@@ -28,25 +24,40 @@ def create_users_wsgi_app():
         if not can_view and not can_manage:
             return _reply(start_response, 403, _page("دسترسی رد شد", "مجوز مشاهده یا مدیریت کاربران را ندارید."))
 
-        error = ""
-        success = ""
-        if environ.get("REQUEST_METHOD", "GET").upper() == "POST":
+        error, success = "", ""
+        method = environ.get("REQUEST_METHOD", "GET").upper()
+        if method == "POST":
             form = _form(environ)
             token = form.get("csrf_token", "")
             if not csrf_cookie or token != csrf_cookie or not verify_csrf(raw_session, token):
                 return _reply(start_response, 403, _page("درخواست نامعتبر", "اعتبار فرم تأیید نشد."))
             try:
-                create_or_assign_user(
-                    actor_id=user_id, organization_id=organization_id,
-                    branch_id=branch_id, username=form.get("username", ""),
-                    display_name=form.get("display_name", ""),
-                    password=form.get("password", ""), role_id=form.get("role_id", ""),
-                    target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)),
-                )
-                success = "کاربر یا عضویت او با موفقیت ثبت شد."
+                if not can_manage:
+                    raise UserAdminError("اجازه تغییر کاربران را ندارید.")
+                operation = form.get("operation", "create")
+                if operation == "create":
+                    create_or_assign_user(
+                        actor_id=user_id, organization_id=organization_id,
+                        branch_id=branch_id, username=form.get("username", ""),
+                        display_name=form.get("display_name", ""),
+                        password=form.get("password", ""), role_id=form.get("role_id", ""),
+                        target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)),
+                    )
+                    success = "کاربر یا عضویت او با موفقیت ثبت شد."
+                elif operation in {"update", "deactivate", "reactivate"}:
+                    update_membership(
+                        actor_id=user_id, organization_id=organization_id,
+                        branch_id=branch_id, membership_id=form.get("membership_id", ""),
+                        role_id=form.get("role_id") if operation == "update" else None,
+                        target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)) if operation == "update" else None,
+                        is_active=(False if operation == "deactivate" else True if operation == "reactivate" else None),
+                    )
+                    success = "تغییر عضویت با موفقیت ثبت شد."
+                else:
+                    raise UserAdminError("عملیات درخواستی معتبر نیست.")
             except UserAdminError as exc:
                 error = str(exc)
-        elif environ.get("REQUEST_METHOD", "GET").upper() != "GET":
+        elif method != "GET":
             return _reply(start_response, 400, _page("درخواست نامعتبر", "روش درخواست پشتیبانی نمی‌شود."))
 
         rows = []
@@ -71,33 +82,51 @@ def create_users_wsgi_app():
         elif branch_id:
             branch_options = '<p class="small">عضویت فقط در شعبه فعال شما ثبت می‌شود.</p>'
 
-        row_html = "".join(
-            f'<tr><td>{_e(row["username"])}</td><td>{_e(row["role"])}</td><td>{_e(row["branch"])}</td><td>{"فعال" if row["active"] else "غیرفعال"}</td></tr>'
-            for row in rows
-        ) or '<tr><td colspan="4">کاربری برای نمایش وجود ندارد یا مجوز مشاهده فهرست صادر نشده است.</td></tr>'
+        row_html = ""
+        for row in rows:
+            active_label = "فعال" if row["membership_active"] else "غیرفعال"
+            account_label = "فعال" if row["active"] else "حساب غیرفعال"
+            actions = ""
+            if can_manage:
+                edit_options = "".join(
+                    f'<option value="{_e(role["id"])}" {"selected" if role["title"] == row["role"] else ""}>{_e(role["title"])}</option>'
+                    for role in roles
+                )
+                edit_form = f'''<form method="post" action="/manage/users" class="inline-form">
+<input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="update">
+<input type="hidden" name="membership_id" value="{_e(row["membership_id"])}">
+<select name="role_id" aria-label="نقش جدید">{edit_options}</select><button type="submit">ذخیره نقش</button></form>''' if edit_options else ""
+                state_op = "deactivate" if row["membership_active"] else "reactivate"
+                state_label = "غیرفعال‌سازی عضویت" if row["membership_active"] else "فعال‌سازی مجدد"
+                state_form = f'''<form method="post" action="/manage/users" class="inline-form">
+<input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="{state_op}">
+<input type="hidden" name="membership_id" value="{_e(row["membership_id"])}"><button type="submit" class="secondary">{state_label}</button></form>'''
+                actions = edit_form + state_form
+            row_html += f'<tr><td>{_e(row["username"])}</td><td>{_e(row["role"])}</td><td>{_e(row["branch"])}</td><td>{active_label} / {account_label}</td><td>{actions}</td></tr>'
+        row_html = row_html or '<tr><td colspan="5">کاربری برای نمایش وجود ندارد یا مجوز مشاهده فهرست صادر نشده است.</td></tr>'
+
         form_html = ""
-        if can_manage:
+        if can_manage and roles:
             form_html = f"""
 <section class="card"><h2>افزودن کاربر یا واگذاری نقش</h2>
-<p class="small">اگر نام کاربری از قبل در SANA وجود داشته باشد، فقط عضویت سازمانی اضافه می‌شود و گذرواژه تغییر نمی‌کند. برای حساب جدید، گذرواژه اولیه حداقل ۱۲ نویسه‌ای تعیین کنید و آن را از مسیر امن به صاحب حساب برسانید.</p>
+<p class="small">اگر نام کاربری از قبل در SANA وجود داشته باشد، فقط عضویت سازمانی اضافه می‌شود و گذرواژه تغییر نمی‌کند. حساب جدید پس از ورود اول باید گذرواژه اولیه خود را تغییر دهد.</p>
 <form method="post" action="/manage/users">
-<input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}">
+<input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="create">
 <div class="grid"><div><label>نام کاربری</label><input name="username" minlength="3" maxlength="100" required autocomplete="off"></div>
 <div><label>نام و نام خانوادگی / عنوان نمایشی</label><input name="display_name" minlength="2" maxlength="180" required></div>
 <div><label>گذرواژه اولیه (فقط برای حساب جدید)</label><input type="password" name="password" minlength="12" autocomplete="new-password"></div>
 <div><label>نقش قابل واگذاری</label><select name="role_id" required>{role_options}</select></div></div>
-{branch_options}
-<button type="submit">ثبت کاربر و عضویت</button></form></section>"""
-            if not roles:
-                form_html = '<section class="card"><h2>مدیریت کاربران</h2><p class="muted">نقشی با سطح دسترسی قابل واگذاری برای حساب شما تعریف نشده است.</p></section>'
+{branch_options}<button type="submit">ثبت کاربر و عضویت</button></form></section>"""
+        elif can_manage:
+            form_html = '<section class="card"><h2>مدیریت کاربران</h2><p class="muted">نقشی با سطح دسترسی قابل واگذاری برای حساب شما تعریف نشده است.</p></section>'
+
         notice = (f'<p class="error">{_e(error)}</p>' if error else "") + (f'<p class="success">{_e(success)}</p>' if success else "")
         content = f"""
-<header class="top card"><div><h1>مدیریت کاربران و دسترسی‌ها</h1><p class="muted">عضویت‌ها و نقش‌ها در محدوده همین کسب‌وکار مدیریت می‌شوند.</p></div><a href="/manage">بازگشت به داشبورد</a></header>
-{notice}
-{form_html}
-<section class="card"><h2>فهرست کاربران و عضویت‌ها</h2><div style="overflow-x:auto"><table><thead><tr><th>نام کاربری</th><th>نقش</th><th>محدوده</th><th>وضعیت حساب</th></tr></thead><tbody>{row_html}</tbody></table></div></section>"""
+<header class="top card"><div><h1>مدیریت کاربران و دسترسی‌ها</h1><p class="muted">ویرایش نقش و فعال‌سازی عضویت در محدوده همین کسب‌وکار؛ سوابق حذف نمی‌شوند.</p></div><a href="/manage">بازگشت به داشبورد</a></header>
+{notice}{form_html}
+<section class="card"><h2>فهرست کاربران و عضویت‌ها</h2><div style="overflow-x:auto"><table><thead><tr><th>نام کاربری</th><th>نقش</th><th>محدوده</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>{row_html}</tbody></table></div></section>"""
         page = _page("مدیریت کاربران", content)
-        page = page.replace("</style>", ".success{background:#e8f5ef;color:#17623d;padding:10px;border-radius:9px}table{width:100%;border-collapse:collapse}th,td{text-align:right;padding:10px;border-bottom:1px solid #e3e9ed;white-space:nowrap}</style>")
+        page = page.replace("</style>", ".success{background:#e8f5ef;color:#17623d;padding:10px;border-radius:9px}table{width:100%;border-collapse:collapse}th,td{text-align:right;padding:10px;border-bottom:1px solid #e3e9ed;white-space:nowrap}.inline-form{display:inline-flex;gap:6px;align-items:center;margin:3px}.inline-form select{min-width:110px}.secondary{background:#687887}</style>")
         return _reply(start_response, 200, page)
 
     return application

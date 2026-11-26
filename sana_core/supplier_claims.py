@@ -273,6 +273,10 @@ def settle_supplier_claim(
         ).with_for_update())
         if claim is None or note is None:
             raise SupplierClaimRuleError("Claim or supplier credit note was not found.")
+        if claim.supplier_credit_note_id == note.id and claim.status == "settled":
+            return
+        if claim.supplier_credit_note_id:
+            raise SupplierClaimRuleError("Claim is already linked to a settlement credit note.")
         if claim.status not in {"accepted", "partially_accepted"}:
             raise SupplierClaimRuleError("Only an accepted claim can be financially settled.")
         if note.status != "posted" or note.organization_id != claim.organization_id:
@@ -285,10 +289,6 @@ def settle_supplier_claim(
             raise SupplierClaimRuleError("Credit note must reference the claim's physical return.")
         if note.currency != claim.currency or int(note.total_minor) > int(claim.approved_amount_minor):
             raise SupplierClaimRuleError("Credit note currency or amount exceeds the approved claim.")
-        if claim.supplier_credit_note_id:
-            if claim.supplier_credit_note_id == note.id and claim.status == "settled":
-                return
-            raise SupplierClaimRuleError("Claim is already linked to a settlement credit note.")
         claim.supplier_credit_note_id = note.id
         claim.status = "settled"
         claim.resolution = (claim.resolution or "") + f" Settled by supplier credit note {note.credit_note_no}."

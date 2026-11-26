@@ -125,7 +125,7 @@ def transition_received_check(*, check_id: str, action: str,
             from_allocation_status=check.allocation_status,
             to_allocation_status=check.allocation_status,
             from_custodian=check.current_custodian, to_custodian=check.current_custodian,
-            amount_minor=int(check.amount_minor) if action == "clear" else None,
+            amount_minor=int(check.amount_minor) if action in {"clear", "bounce", "return"} else None,
             occurred_at=datetime.now(timezone.utc), actor_user_id=actor_user_id, memo=memo,
         ))
         db.add(AuditEvent(
@@ -282,7 +282,7 @@ def transition_issued_check(
             to_allocation_status=check.allocation_status,
             from_custodian=previous_custodian,
             to_custodian=next_custodian,
-            amount_minor=int(check.amount_minor) if action == "clear" else None,
+            amount_minor=int(check.amount_minor) if action in {"clear", "bounce"} else None,
             occurred_at=datetime.now(timezone.utc),
             actor_user_id=actor_user_id,
             memo=memo,

@@ -1,5 +1,6 @@
 import unittest
 from decimal import Decimal
+from datetime import datetime, timezone
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -8,9 +9,12 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, Organization, StockItem, StockLocation, InventoryLot,
     InventoryReservation, InventoryMovement, ProductionMaterialRequirement,
-    ProductionOutputReceipt, AuditEvent, ProductionOperation,
+    ProductionOutputReceipt, AuditEvent, ProductionOperation, Person, LedgerAccount,
+    PurchaseOrderLine, JournalEntry, JournalLine,
 )
 from sana_core.inventory import receive_lot
+from sana_core.purchasing import create_supplier_account, create_purchase_order, receive_purchase_order, inspect_purchase_receipt
+from sana_core.payables import configure_supplier_accounting_rule, create_supplier_bill, post_supplier_bill
 from sana_core.production import (
     ProductionRuleError, create_production_order, add_production_operation,
     add_material_requirement, release_production_order,
@@ -242,6 +246,91 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             self.assertEqual(db.get(InventoryLot, self.lot_b).quantity_reserved, Decimal("0.000"))
             self.assertEqual(db.get(ProductionMaterialRequirement, requirement_id).issued_quantity,
                              Decimal("0.000"))
+
+
+    def test_accounted_material_issue_transfers_actual_cost_from_inventory_to_wip(self):
+        now = datetime.now(timezone.utc)
+        with db_module.session_scope() as db:
+            supplier_person = Person(person_type="company", display_name="Raw material supplier")
+            ap = LedgerAccount(organization_id=self.org_id, code="2100", title="AP", account_type="liability", currency="IRR", is_active=True)
+            expense = LedgerAccount(organization_id=self.org_id, code="5100", title="Purchases", account_type="expense", currency="IRR", is_active=True)
+            raw_inventory = LedgerAccount(organization_id=self.org_id, code="1300", title="Raw materials", account_type="asset", currency="IRR", is_active=True)
+            wip = LedgerAccount(organization_id=self.org_id, code="1305", title="Production WIP", account_type="asset", currency="IRR", is_active=True)
+            db.add_all([supplier_person, ap, expense, raw_inventory, wip])
+            db.flush()
+            supplier_person_id = supplier_person.id
+            ap_id, expense_id, raw_id, wip_id = ap.id, expense.id, raw_inventory.id, wip.id
+            raw_stock = StockItem(organization_id=self.org_id, sku="BILLED-RAW", title="Billed raw fabric", base_unit="meter")
+            db.add(raw_stock)
+            db.flush()
+            raw_stock_id = raw_stock.id
+        supplier_id = create_supplier_account(
+            organization_id=self.org_id, person_id=supplier_person_id,
+            account_code="SUP-RAW-ISSUE", payment_terms_days=30, currency="IRR",
+        )
+        configure_supplier_accounting_rule(
+            organization_id=self.org_id, accounts_payable_account_id=ap_id,
+            purchase_expense_account_id=expense_id,
+            raw_material_inventory_account_id=raw_id,
+            production_wip_account_id=wip_id,
+        )
+        purchase_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=supplier_id,
+            order_no="PO-PROD-ISSUE-01",
+            lines=[{"stock_item_id": raw_stock_id, "quantity": "5", "unit_price_minor": 1000}],
+        )
+        with db_module.session_scope() as db:
+            po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == purchase_id))
+        receipt_id = receive_purchase_order(
+            purchase_order_id=purchase_id, location_id=self.location_id,
+            receipt_no="GRN-PROD-ISSUE-01",
+            lines=[{"purchase_order_line_id": po_line_id, "quantity": "5", "lot_code": "BILLED-RAW-LOT"}],
+        )
+        with db_module.session_scope() as db:
+            from sana_core.models import PurchaseReceiptLine
+            receipt_line_id = db.scalar(select(PurchaseReceiptLine.id).where(
+                PurchaseReceiptLine.receipt_id == receipt_id))
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=supplier_id,
+            supplier_invoice_no="INV-PROD-ISSUE-01", invoice_date=now,
+            purchase_order_id=purchase_id,
+            lines=[{"description": "Raw fabric", "quantity": "5",
+                    "unit_price_minor": 1000, "purchase_order_line_id": po_line_id}],
+        )
+        post_supplier_bill(bill_id)
+
+        order_id, operation_id, requirement_id = self._make_order(
+            "PROD-ACCOUNTED-ISSUE", required_quantity="5"
+        )
+        # The production requirement is switched to the specifically purchased item.
+        with db_module.session_scope() as db:
+            requirement = db.get(ProductionMaterialRequirement, requirement_id)
+            requirement.stock_item_id = raw_stock_id
+        reserve_production_materials(production_order_id=order_id)
+        issued = issue_production_materials(production_order_id=order_id)
+        self.assertEqual(issued[requirement_id], "5.000")
+        with db_module.session_scope() as db:
+            entries = list(db.scalars(select(JournalEntry).where(
+                JournalEntry.organization_id == self.org_id,
+                JournalEntry.source_type == "production_material_issue",
+                JournalEntry.source_id == order_id,
+            )))
+            self.assertEqual(len(entries), 1)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == entries[0].id)))
+            self.assertEqual(sum(x.debit_minor for x in lines if x.account_id == wip_id), 5000)
+            self.assertEqual(sum(x.credit_minor for x in lines if x.account_id == raw_id), 5000)
+        self.assertEqual(issue_production_materials(production_order_id=order_id), {})
+        with db_module.session_scope() as db:
+            self.assertEqual(db.scalar(select(func.count(JournalEntry.id)).where(
+                JournalEntry.source_type == "production_material_issue",
+                JournalEntry.source_id == order_id,
+            )), 1)
 
 
 if __name__ == "__main__":

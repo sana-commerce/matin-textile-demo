@@ -121,7 +121,9 @@ CSS = r'''<style>
 
 
 def normalize_iran_mobile(raw):
-    digits = ''.join(ch for ch in str(raw or '') if ch.isdigit())
+    translation = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+    raw = str(raw or '').translate(translation)
+    digits = ''.join(ch for ch in raw if ch.isdigit())
     if digits.startswith('0098'):
         digits = digits[4:]
     elif digits.startswith('98') and len(digits) == 12:

@@ -16,6 +16,10 @@ def upgrade():
         "current_custodian", sa.String(180), nullable=True
     ))
     op.execute(
+        "UPDATE treasury_checks SET current_custodian = "
+        "CASE WHEN status = 'deposited' THEN 'bank' ELSE 'business_custody' END"
+    )
+    op.execute(
         "UPDATE treasury_checks SET allocation_status = "
         "CASE WHEN status = 'allocated' THEN 'allocated' "
         "WHEN status = 'partially_allocated' THEN 'partially_allocated' "
@@ -32,6 +36,8 @@ def upgrade():
         sa.Column("event_code", sa.String(40), nullable=False),
         sa.Column("from_status", sa.String(24)),
         sa.Column("to_status", sa.String(24)),
+        sa.Column("from_allocation_status", sa.String(24)),
+        sa.Column("to_allocation_status", sa.String(24)),
         sa.Column("from_custodian", sa.String(180)),
         sa.Column("to_custodian", sa.String(180)),
         sa.Column("amount_minor", sa.BigInteger()),

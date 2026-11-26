@@ -53,7 +53,10 @@ def _identity(scope):
         manage = Permission(code="users.manage", title="Manage users")
         db.add_all([org_a, org_b, manager_role, owner_role, staff_role, manage])
         db.flush()
-        db.add(RolePermission(role_id=manager_role.id, permission_id=manage.id))
+        db.add_all([
+            RolePermission(role_id=manager_role.id, permission_id=manage.id),
+            RolePermission(role_id=owner_role.id, permission_id=manage.id),
+        ])
         manager = User(username="manager", password_hash=hash_password("manager-password-123"))
         owner = User(username="owner", password_hash=hash_password("owner-password-123"))
         shared = User(username="shared-user", password_hash=hash_password("shared-password-123"))
@@ -133,7 +136,7 @@ def test_password_reset_is_hashed_single_use_and_revokes_sessions(monkeypatch):
             expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         ))
     token = issue_password_reset(
-        actor_id=ids["manager"], organization_id=ids["org_a"],
+        actor_id=ids["owner"], organization_id=ids["org_a"],
         target_user_id=ids["shared"],
     )
     with scope() as db:
@@ -214,7 +217,7 @@ def test_password_reset_code_is_sent_to_membership_contact_without_exposing_it(m
         return "sms-message-1"
     monkeypatch.setattr(sms, "send_verification_code", fake_send)
     masked = user_security.send_password_reset_code(
-        actor_id=ids["manager"], organization_id=ids["org_a"],
+        actor_id=ids["owner"], organization_id=ids["org_a"],
         target_user_id=ids["shared"],
     )
     assert masked.endswith("6789")

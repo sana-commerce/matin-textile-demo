@@ -29,3 +29,11 @@ Only `available` lots can be reserved by the inventory reservation service. Quar
 - The receipt and all affected lots are locked during inspection. The operation is committed as one transaction, so a failed validation leaves every lot on inspection hold.
 - A receipt can be inspected only once. Repeated submissions are rejected rather than silently changing a previous quality decision.
 - Automated integration tests cover mixed outcomes, incomplete-decision rollback, and duplicate-inspection rejection.
+
+## Supplier physical returns — increment 0021
+
+- A return is prepared against inventory lots that can be traced through goods receipt to the exact supplier.
+- Each line records a lot/roll, quantity and reason. Quantities are checked against unreserved on-hand stock both when drafted and again when posted.
+- Posting decreases lot on-hand quantity and writes a negative, source-linked `supplier_return` inventory movement plus audit event.
+- Return posting is atomic and cannot be repeated. Existing reservations are protected.
+- The physical stock return and the financial supplier credit note are separate controlled steps; posting a return does not silently change accounts payable. The approved credit note is posted through the Supplier Payables Engine.

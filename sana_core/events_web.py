@@ -92,7 +92,7 @@ def events_response(*, user_id: str, organization_id: str, filters: dict, branch
         parsed["page_size"] = page_size
         allowed = {
             "start_at", "end_at", "event_code", "category", "actor_type",
-            "outcome", "entity_type", "entity_id", "keyword", "page_size",
+            "outcome", "entity_type", "entity_id", "keyword", "page_size", "branch_id",
         }
         query = {k: v for k, v in parsed.items() if k in allowed and v not in ("", None)}
         result = search_events(organization_id=organization_id, page=page, **query)

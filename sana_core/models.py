@@ -822,6 +822,30 @@ class PurchaseReceiptLine(Base):
     accepted_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
     rejected_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
     unit_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    landed_cost_minor_per_unit: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 6), default=0, nullable=False)
+
+
+class PurchaseLandedCost(Base, TimestampMixin):
+    """A separately invoiced freight/insurance/customs charge allocated to one receipt."""
+    __tablename__ = "purchase_landed_costs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    receipt_id: Mapped[str] = mapped_column(ForeignKey("purchase_receipts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    journal_entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("organization_id", "reference", name="uq_purchase_landed_cost_reference"),)
+
+
+class PurchaseLandedCostAllocation(Base):
+    __tablename__ = "purchase_landed_cost_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    landed_cost_id: Mapped[str] = mapped_column(ForeignKey("purchase_landed_costs.id", ondelete="CASCADE"), nullable=False, index=True)
+    receipt_line_id: Mapped[str] = mapped_column(ForeignKey("purchase_receipt_lines.id", ondelete="RESTRICT"), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    __table_args__ = (UniqueConstraint("landed_cost_id", "receipt_line_id", name="uq_landed_cost_receipt_line"),)
 
 
 class SupplierBill(Base, TimestampMixin):

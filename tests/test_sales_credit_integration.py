@@ -8,14 +8,16 @@ from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
 from sana_core.models import (
-    Base, CustomerAccount, InventoryLot, InventoryReservation, Organization,
-    Person, SalesInvoice, SalesOrder, StockItem, StockLocation,
+    Base, CustomerAccount, InventoryLot, InventoryReservation, JournalEntry,
+    JournalLine, LedgerAccount, Organization, Person, SalesInvoice, SalesOrder,
+    StockItem, StockLocation,
 )
 from sana_core.sales import (
     SalesRuleError, add_sales_order_line, approve_sales_order_credit,
     configure_customer_credit_terms, confirm_sales_order, create_sales_order,
-    evaluate_sales_order_credit, get_customer_credit_summary, get_sales_invoice,
-    issue_sales_invoice, reject_sales_order_credit,
+    configure_sales_invoice_accounting, evaluate_sales_order_credit,
+    get_customer_credit_summary, get_sales_invoice, issue_sales_invoice,
+    post_sales_invoice_journal, reject_sales_order_credit,
 )
 
 
@@ -155,6 +157,71 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         second_invoice_id = issue_sales_invoice(order_id=second_order)
         second_invoice = get_sales_invoice(second_invoice_id)
         self.assertTrue(second_invoice["invoice_no"].endswith("000002"))
+
+    def test_invoice_journal_is_balanced_and_idempotent(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=0,
+            credit_currency="IRR",
+            enabled=False,
+        )
+        account_ids = {}
+        account_specs = [
+            ("AR", "Receivable", "asset"),
+            ("REV", "Sales revenue", "revenue"),
+            ("TAX", "Tax payable", "liability"),
+            ("FRT", "Freight revenue", "revenue"),
+            ("COMPEXP", "Commission expense", "expense"),
+            ("COMPPAY", "Commission payable", "liability"),
+        ]
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(select(Organization.id).where(
+                Organization.code == "CREDIT-TEST"
+            ))
+            for code, title, account_type in account_specs:
+                account = LedgerAccount(
+                    organization_id=organization_id,
+                    code=code,
+                    title=title,
+                    account_type=account_type,
+                    currency="IRR",
+                )
+                db.add(account)
+                db.flush()
+                account_ids[code] = account.id
+        configure_sales_invoice_accounting(
+            organization_id=organization_id,
+            receivable_account_id=account_ids["AR"],
+            sales_revenue_account_id=account_ids["REV"],
+            tax_payable_account_id=account_ids["TAX"],
+            freight_revenue_account_id=account_ids["FRT"],
+            commission_expense_account_id=account_ids["COMPEXP"],
+            commission_payable_account_id=account_ids["COMPPAY"],
+        )
+        order_id = self._new_order(order_no="ORD-POST-INVOICE", qty="2", price=7500)
+        confirm_sales_order(order_id=order_id)
+        invoice_id = issue_sales_invoice(
+            order_id=order_id,
+            discount_minor=1000,
+            tax_rate_bps=900,
+            freight_minor=500,
+            salesperson_person_id=self.person_id,
+            commission_rate_bps=500,
+        )
+        entry_id = post_sales_invoice_journal(invoice_id=invoice_id)
+        self.assertEqual(post_sales_invoice_journal(invoice_id=invoice_id), entry_id)
+        with db_module.session_scope() as db:
+            entry = db.get(JournalEntry, entry_id)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == entry_id
+            )))
+            invoice = db.get(SalesInvoice, invoice_id)
+            self.assertEqual(entry.status, "posted")
+            self.assertEqual(entry.source_type, "sales_invoice")
+            self.assertEqual(invoice.accounting_journal_entry_id, entry_id)
+            self.assertEqual(sum(line.debit_minor for line in lines), 16460)
+            self.assertEqual(sum(line.credit_minor for line in lines), 16460)
+            self.assertEqual(len(lines), 6)
 
     def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
         configure_customer_credit_terms(

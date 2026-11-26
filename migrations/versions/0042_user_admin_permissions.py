@@ -46,6 +46,13 @@ def upgrade():
 
 
 def downgrade():
+    op.execute(sa.text("""
+        DELETE FROM roles
+        WHERE code IN ('organization_manager', 'branch_manager', 'employee_basic')
+          AND NOT EXISTS (
+            SELECT 1 FROM memberships WHERE memberships.role_id = roles.id
+          )
+    """))
     op.execute(sa.text(
         "DELETE FROM role_permissions WHERE permission_id IN "
         "(SELECT id FROM permissions WHERE code IN ('users.view', 'users.manage'))"

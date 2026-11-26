@@ -6,9 +6,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.finance import allocate_received_check, reverse_received_check_allocation
+from sana_core.finance import (allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
 from sana_core.models import (
-    Base, Organization, TreasuryCheck, TreasuryCheckAllocationReversal,
+    Base, JournalEntry, JournalLine, LedgerAccount, Organization, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 from sana_core.treasury import (create_issued_check, receive_check, transition_issued_check, transition_received_check)
 from sana_core.treasury_reports import list_check_balances, get_check_history
@@ -91,6 +91,61 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             self.assertEqual(check.allocation_status, "partially_allocated")
             self.assertEqual(sum(row.amount_minor for row in reversals), 3000)
         self.assertEqual(list_check_balances(organization_id)[0]["allocated_minor"], 4000)
+
+    def test_clearing_event_posts_balanced_journal_once(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            debit = LedgerAccount(
+                organization_id=organization_id,
+                code="1101",
+                title="Bank",
+                account_type="asset",
+                currency="IRR",
+            )
+            credit = LedgerAccount(
+                organization_id=organization_id,
+                code="1201",
+                title="Checks receivable clearing",
+                account_type="asset",
+                currency="IRR",
+            )
+            db.add_all([debit, credit])
+            db.flush()
+            debit_id, credit_id = debit.id, credit.id
+        configure_treasury_accounting_rule(
+            organization_id=organization_id,
+            event_code="clear",
+            debit_account_id=debit_id,
+            credit_account_id=credit_id,
+        )
+        check_id = receive_check(
+            organization_id=organization_id,
+            check_number="ACC-001",
+            amount_minor=15000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=7),
+        )
+        transition_received_check(check_id=check_id, action="deposit")
+        transition_received_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            event = db.scalar(select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.check_id == check_id,
+                TreasuryCheckEvent.event_code == "clear",
+            ))
+            self.assertEqual(event.amount_minor, 15000)
+            event_id = event.id
+        journal_id = post_treasury_event_journal(event_id)
+        self.assertEqual(post_treasury_event_journal(event_id), journal_id)
+        with db_module.session_scope() as db:
+            entry = db.get(JournalEntry, journal_id)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal_id
+            )))
+            self.assertEqual(entry.status, "posted")
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(sum(line.debit_minor for line in lines), 15000)
+            self.assertEqual(sum(line.credit_minor for line in lines), 15000)
 
     def test_outgoing_check_lifecycle_is_recorded_end_to_end(self):
         with db_module.session_scope() as db:

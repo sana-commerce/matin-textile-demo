@@ -20,6 +20,22 @@ def upgrade():
         {"id": "sana-perm-users-manage", "code": "users.manage", "title": "Manage organization users"},
     ])
     op.execute(sa.text("""
+        INSERT INTO roles (id, code, title, is_system)
+        VALUES
+          ('sana-role-organization-manager', 'organization_manager', 'مدیر سازمان', TRUE),
+          ('sana-role-branch-manager', 'branch_manager', 'مدیر شعبه', TRUE),
+          ('sana-role-employee-basic', 'employee_basic', 'کارمند', TRUE)
+        ON CONFLICT (code) DO NOTHING
+    """))
+    op.execute(sa.text("""
+        INSERT INTO role_permissions (role_id, permission_id)
+        SELECT r.id, p.id
+        FROM roles r CROSS JOIN permissions p
+        WHERE r.code IN ('organization_manager', 'branch_manager')
+          AND p.code IN ('reports.view', 'events.view', 'users.view', 'users.manage')
+        ON CONFLICT DO NOTHING
+    """))
+    op.execute(sa.text("""
         INSERT INTO role_permissions (role_id, permission_id)
         SELECT r.id, p.id
         FROM roles r CROSS JOIN permissions p

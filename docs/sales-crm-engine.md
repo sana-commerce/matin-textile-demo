@@ -46,3 +46,6 @@ Credit enforcement is opt-in per customer account to preserve existing cash-sale
 - An approved exception can then be confirmed and reserve stock; a rejected order cannot be confirmed.
 
 Current exposure includes confirmed, processing and partially delivered sales orders. It does not yet include posted invoices, payments, credit notes, overdue receivables or external guarantees; those will be integrated with the receivables/payables and invoicing engines before this is used as a complete credit-risk calculation.
+
+
+**مجوزها:** سرویس‌های تأیید/رد، شناسه عامل عملیات را در ممیزی ثبت می‌کنند؛ کنترل اینکه عامل واقعاً مجوز `sales.credit.approve` یا `sales.credit.reject` دارد باید در لایه احراز هویت/مجوز API یا رابط مدیریتی اعمال شود. فراخوانی مستقیم این سرویس‌ها بدون لایه مجوز، برای محیط عملیاتی مجاز نیست.

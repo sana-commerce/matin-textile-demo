@@ -430,7 +430,7 @@ def create_supplier_credit_note(
             SupplierAccountingRule.tax_receivable_account_id.is_not(None),
         )):
             raise PayablesRuleError("A recoverable-tax account must be configured for tax-bearing credit notes.")
-        outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
+        outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _reserved_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
         if subtotal + tax > outstanding:
             raise PayablesRuleError("Credit note exceeds the supplier bill's uncredited outstanding balance.")
         note = SupplierCreditNote(

@@ -14,3 +14,9 @@ services:
         sync: false
       - key: MATIN_DB_PATH
         value: /tmp/matin_textile.sqlite3
+      - key: SMSIR_API_KEY
+        sync: false
+      - key: SMSIR_TEMPLATE_ID
+        value: '139167'
+      - key: SMSIR_TEMPLATE_PARAM
+        value: CODE

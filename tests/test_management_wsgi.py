@@ -61,6 +61,15 @@ class ManagementShellTests(unittest.TestCase):
         self.assertIn("env(safe-area-inset-bottom)", page)
         self.assertIn('href="#main-content"', page)
 
+    @patch("sana_core.management_wsgi.has_permission", return_value=False)
+    def test_mobile_navigation_does_not_advertise_unavailable_modules(self, _permission):
+        page = _dashboard("user-2", "org-2", None, "Business", "", "csrf")
+        nav = page.split('<nav class="mobile-nav"', 1)[1].split("</nav>", 1)[0]
+        self.assertIn('href="/manage"', nav)
+        self.assertIn('href="/manage/select"', nav)
+        self.assertNotIn('href="/manage/users"', nav)
+        self.assertNotIn('href="/manage/events"', nav)
+
 
 if __name__ == "__main__":
     unittest.main()

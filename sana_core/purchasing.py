@@ -6,7 +6,7 @@ Supplier invoices and payable recognition are intentionally a separate workflow.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from sqlalchemy import func, select
 
 from .db import session_scope
@@ -14,7 +14,8 @@ from .models import (
     AuditEvent, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, PurchaseReceiptLine,
     StockItem, StockLocation, SupplierAccount, PurchaseReceiptLine,
-    SupplierReturn, SupplierReturnLine,
+    SupplierReturn, SupplierReturnLine, SupplierAccountingRule, LedgerAccount,
+    JournalEntry, JournalLine, PurchaseLandedCost, PurchaseLandedCostAllocation,
 )
 
 
@@ -439,3 +440,134 @@ def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> No
             event_code="purchasing.supplier_return.posted", entity_type="supplier_return",
             entity_id=row.id, details={"line_count": len(lines)}))
 
+
+
+def allocate_purchase_landed_cost(
+    *, receipt_id: str, reference: str, amount_minor: int,
+    actor_user_id: str | None = None,
+) -> str:
+    """Capitalize freight/insurance/customs over accepted receipt quantity.
+
+    The charge must already be recognized in purchase expense; this posting
+    reclassifies it to raw-material inventory. Allocation is blocked after
+    any production issue from the receipt to avoid retroactive WIP distortion.
+    """
+    ref = (reference or "").strip()
+    amount = int(amount_minor)
+    if not ref or amount <= 0:
+        raise PurchasingRuleError("A unique charge reference and positive amount are required.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        receipt = db.scalar(select(PurchaseReceipt).where(
+            PurchaseReceipt.id == receipt_id
+        ).with_for_update())
+        if receipt is None or receipt.status != "inspection_completed":
+            raise PurchasingRuleError("Landed costs can only be allocated to a quality-inspected receipt.")
+        if db.scalar(select(PurchaseLandedCost.id).where(
+            PurchaseLandedCost.organization_id == receipt.organization_id,
+            PurchaseLandedCost.reference == ref,
+        )):
+            raise PurchasingRuleError("This landed-cost reference has already been recorded.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == receipt.organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ))
+        if rule is None or not rule.raw_material_inventory_account_id:
+            raise PurchasingRuleError("Configure a raw-material inventory account before landed-cost allocation.")
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_([
+                rule.raw_material_inventory_account_id,
+                rule.purchase_expense_account_id,
+            ]),
+            LedgerAccount.organization_id == receipt.organization_id,
+            LedgerAccount.is_active.is_(True),
+        ))}
+        inventory = accounts.get(rule.raw_material_inventory_account_id)
+        expense = accounts.get(rule.purchase_expense_account_id)
+        if (inventory is None or expense is None or inventory.account_type != "asset"
+                or expense.account_type != "expense" or inventory.id == expense.id
+                or inventory.currency != expense.currency):
+            raise PurchasingRuleError("Landed-cost posting requires distinct active inventory-asset and purchase-expense accounts.")
+        lines = list(db.scalars(select(PurchaseReceiptLine).where(
+            PurchaseReceiptLine.receipt_id == receipt.id,
+            PurchaseReceiptLine.accepted_quantity > 0,
+        ).with_for_update()))
+        if not lines:
+            raise PurchasingRuleError("The receipt has no quality-accepted quantities to receive landed costs.")
+        weighted = []
+        total_qty = Decimal("0")
+        for line in lines:
+            po_line = db.get(PurchaseOrderLine, line.purchase_order_line_id)
+            po = db.get(PurchaseOrder, po_line.purchase_order_id) if po_line else None
+            if po is None or po.currency != inventory.currency:
+                raise PurchasingRuleError("All allocated receipt lines must match the inventory account currency.")
+            if db.scalar(select(InventoryMovement.id).where(
+                InventoryMovement.organization_id == receipt.organization_id,
+                InventoryMovement.lot_id == line.inventory_lot_id,
+                InventoryMovement.movement_type == "production_issue",
+            ).limit(1)):
+                raise PurchasingRuleError("Landed costs must be allocated before any receipt lot is issued to production.")
+            qty = Decimal(str(line.accepted_quantity))
+            weighted.append((line, qty))
+            total_qty += qty
+        shares = []
+        allocated = 0
+        for line, qty in weighted:
+            exact = Decimal(amount) * qty / total_qty
+            base = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+            shares.append([line, base, exact - Decimal(base)])
+            allocated += base
+        remainder = amount - allocated
+        for item in sorted(shares, key=lambda x: (-x[2], x[0].id))[:remainder]:
+            item[1] += 1
+
+        entry = JournalEntry(
+            organization_id=receipt.organization_id,
+            entry_no=f"LANDCOST-{receipt.id[:8]}-{ref[:12]}",
+            entry_date=now,
+            description=f"Landed cost allocation {ref} for receipt {receipt.receipt_no}",
+            status="posted", source_type="purchase_landed_cost",
+            source_id=receipt.id, posted_at=now, created_by=actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(journal_entry_id=entry.id, account_id=inventory.id,
+                description=f"Capitalized landed costs {ref}",
+                debit_minor=amount, credit_minor=0, currency=inventory.currency),
+            JournalLine(journal_entry_id=entry.id, account_id=expense.id,
+                description=f"Reclassification of landed costs {ref}",
+                debit_minor=0, credit_minor=amount, currency=inventory.currency),
+        ])
+        charge = PurchaseLandedCost(
+            organization_id=receipt.organization_id, receipt_id=receipt.id,
+            reference=ref, amount_minor=amount, currency=inventory.currency,
+            journal_entry_id=entry.id, created_by=actor_user_id,
+        )
+        db.add(charge)
+        db.flush()
+        allocation_details = []
+        for line, share, fraction in shares:
+            qty = Decimal(str(line.accepted_quantity))
+            line.landed_cost_minor_per_unit = (
+                Decimal(str(line.landed_cost_minor_per_unit))
+                + (Decimal(share) / qty)
+            )
+            db.add(PurchaseLandedCostAllocation(
+                landed_cost_id=charge.id, receipt_line_id=line.id,
+                amount_minor=share,
+            ))
+            allocation_details.append({
+                "receipt_line_id": line.id, "lot_id": line.inventory_lot_id,
+                "accepted_quantity": str(qty), "allocated_minor": share,
+                "landed_cost_minor_per_unit": str(line.landed_cost_minor_per_unit),
+            })
+        db.add(AuditEvent(
+            organization_id=receipt.organization_id, actor_user_id=actor_user_id,
+            event_code="purchasing.landed_cost.allocated",
+            entity_type="purchase_receipt", entity_id=receipt.id,
+            details={"reference": ref, "amount_minor": amount,
+                     "currency": inventory.currency, "journal_entry_id": entry.id,
+                     "allocations": allocation_details},
+        ))
+        return charge.id

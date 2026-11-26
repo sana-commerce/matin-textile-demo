@@ -101,3 +101,66 @@ def has_permission(user_id: str, organization_id: str, permission_code: str, bra
         if branch_id is not None:
             stmt = stmt.where((Membership.branch_id == branch_id) | (Membership.branch_id.is_(None)))
         return db.scalar(stmt.limit(1)) is not None
+
+
+def get_session_context(raw_token: str) -> dict | None:
+    """Return the authenticated user's persisted organization/branch context."""
+    if not raw_token:
+        return None
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        row = db.scalar(select(UserSession).join(
+            User, User.id == UserSession.user_id
+        ).where(
+            UserSession.token_hash == _digest(raw_token),
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+            User.is_active.is_(True),
+        ))
+        if not row:
+            return None
+        return {
+            "user_id": row.user_id,
+            "organization_id": row.active_organization_id,
+            "branch_id": row.active_branch_id,
+        }
+
+
+def set_session_context(
+    raw_token: str, user_id: str, organization_id: str,
+    branch_id: str | None = None,
+) -> bool:
+    """Persist active scope only when it is covered by an active membership."""
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        session = db.scalar(select(UserSession).join(
+            User, User.id == UserSession.user_id
+        ).where(
+            UserSession.token_hash == _digest(raw_token),
+            UserSession.user_id == user_id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+            User.is_active.is_(True),
+        ))
+        if not session:
+            return False
+        membership = db.scalar(select(Membership.id).where(
+            Membership.user_id == user_id,
+            Membership.organization_id == organization_id,
+            Membership.is_active.is_(True),
+            ((Membership.branch_id == branch_id) if branch_id else Membership.branch_id.is_(None)),
+        ).limit(1))
+        if not membership:
+            return False
+        if branch_id:
+            branch_ok = db.scalar(select(Membership.id).where(
+                Membership.user_id == user_id,
+                Membership.organization_id == organization_id,
+                Membership.is_active.is_(True),
+                Membership.branch_id.is_(None) | (Membership.branch_id == branch_id),
+            ).limit(1))
+            if not branch_ok:
+                return False
+        session.active_organization_id = organization_id
+        session.active_branch_id = branch_id
+        return True

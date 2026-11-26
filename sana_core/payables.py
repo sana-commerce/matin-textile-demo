@@ -43,8 +43,8 @@ def _reserved_supplier_payments(db, bill_id: str) -> int:
                SupplierPayment.status == "pending_clear")) or 0)
 
 
-def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id: str) -> None:
-    """Ensure every physical return line originates from the exact bill purchase order."""
+def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id: str) -> int:
+    """Validate exact PO provenance and return the maximum creditable goods value."""
     if not bill.purchase_order_id:
         raise PayablesRuleError("A return-linked credit note requires a bill matched to a purchase order.")
     returned = db.scalar(select(SupplierReturn).where(
@@ -55,8 +55,12 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
     ).with_for_update())
     if returned is None:
         raise PayablesRuleError("A linked credit note requires a posted physical return from the same supplier.")
-    origin_order_ids = set(db.scalars(
-        select(PurchaseOrderLine.purchase_order_id)
+    rows = list(db.execute(
+        select(
+            PurchaseOrderLine.purchase_order_id,
+            SupplierReturnLine.quantity,
+            PurchaseReceiptLine.unit_cost_minor,
+        )
         .join(PurchaseReceiptLine, PurchaseReceiptLine.purchase_order_line_id == PurchaseOrderLine.id)
         .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
         .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
@@ -67,10 +71,15 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
             PurchaseReceipt.organization_id == bill.organization_id,
         )
     ))
+    origin_order_ids = {row[0] for row in rows}
     if not origin_order_ids or origin_order_ids != {bill.purchase_order_id}:
         raise PayablesRuleError(
             "The physical return must contain only goods received against this exact supplier bill purchase order."
         )
+    return sum(
+        int((Decimal(str(quantity)) * int(unit_cost)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        for _, quantity, unit_cost in rows
+    )
 
 
 def configure_supplier_accounting_rule(
@@ -456,10 +465,12 @@ def create_supplier_credit_note(
         if bill is None or bill.status not in {"posted", "partially_paid"}:
             raise PayablesRuleError("Credit note must reference an open posted bill of this supplier.")
         if supplier_return_id:
-            _validate_return_bill_link(
+            return_value = _validate_return_bill_link(
                 db, bill=bill, supplier_account_id=supplier_account_id,
                 return_id=supplier_return_id,
             )
+            if subtotal > return_value:
+                raise PayablesRuleError("Credit subtotal exceeds the value of goods in the linked physical return.")
         if tax and not db.scalar(select(SupplierAccountingRule.id).where(
             SupplierAccountingRule.organization_id == organization_id,
             SupplierAccountingRule.is_active.is_(True),
@@ -502,10 +513,12 @@ def post_supplier_credit_note(credit_note_id: str, created_by: str | None = None
         if bill is None or bill.status not in {"posted", "partially_paid"}:
             raise PayablesRuleError("The referenced supplier bill is not open.")
         if note.supplier_return_id:
-            _validate_return_bill_link(
+            return_value = _validate_return_bill_link(
                 db, bill=bill, supplier_account_id=note.supplier_account_id,
                 return_id=note.supplier_return_id,
             )
+            if int(note.subtotal_minor) > return_value:
+                raise PayablesRuleError("Credit subtotal exceeds the value of goods in the linked physical return.")
         outstanding = int(bill.total_minor) - _posted_supplier_payments(db, bill.id) - _posted_supplier_credits(db, bill.id)
         if note.total_minor > outstanding:
             raise PayablesRuleError("Credit note now exceeds the uncredited outstanding balance.")

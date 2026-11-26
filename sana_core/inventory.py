@@ -26,7 +26,7 @@ def _quantity(value) -> Decimal:
         raise InventoryRuleError("Quantity must be a valid decimal number.")
     if not quantity.is_finite() or quantity <= 0:
         raise InventoryRuleError("Quantity must be greater than zero.")
-    return quantity.quantize(Decimal("0.001"))
+    rounded = quantity.quantize(Decimal("0.001"))\n    if rounded <= 0:\n        raise InventoryRuleError("Quantity is below the supported precision of 0.001.")\n    return rounded
 
 
 def receive_lot(
@@ -108,7 +108,7 @@ def reserve_lot(
     expires_at: datetime | None = None,
 ) -> str:
     amount = _quantity(quantity)
-    if not reserved_for_type.strip() or not reserved_for_id.strip():
+    if not isinstance(reserved_for_type, str) or not reserved_for_type.strip() or not isinstance(reserved_for_id, str) or not reserved_for_id.strip():
         raise InventoryRuleError("Reservation purpose and reference are required.")
     with session_scope() as db:
         lot = db.scalar(select(InventoryLot).where(

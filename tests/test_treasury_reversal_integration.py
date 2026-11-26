@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.finance import (allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
+from sana_core.finance import (FinanceRuleError, allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
 from sana_core.models import (
     Base, JournalEntry, JournalLine, LedgerAccount, Organization, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
@@ -146,6 +146,74 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertEqual(sum(line.debit_minor for line in lines), 15000)
             self.assertEqual(sum(line.credit_minor for line in lines), 15000)
+
+    def test_issued_check_clearing_can_post_configured_journal(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            bank = LedgerAccount(
+                organization_id=organization_id, code="2101",
+                title="Supplier payable", account_type="liability", currency="IRR",
+            )
+            cash = LedgerAccount(
+                organization_id=organization_id, code="1101",
+                title="Bank", account_type="asset", currency="IRR",
+            )
+            db.add_all([bank, cash])
+            db.flush()
+            debit_id, credit_id = bank.id, cash.id
+        configure_treasury_accounting_rule(
+            organization_id=organization_id,
+            event_code="issued_clear",
+            debit_account_id=debit_id,
+            credit_account_id=credit_id,
+        )
+        check_id = create_issued_check(
+            organization_id=organization_id,
+            check_number="ACC-OUT-01",
+            amount_minor=22000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=9),
+        )
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            event = db.scalar(select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.check_id == check_id,
+                TreasuryCheckEvent.event_code == "issued_clear",
+            ))
+            self.assertEqual(event.amount_minor, 22000)
+            event_id = event.id
+        journal_id = post_treasury_event_journal(event_id)
+        with db_module.session_scope() as db:
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == journal_id
+            )))
+            self.assertEqual(sum(line.debit_minor for line in lines), 22000)
+            self.assertEqual(sum(line.credit_minor for line in lines), 22000)
+
+    def test_treasury_event_posting_requires_explicit_account_mapping(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+        check_id = receive_check(
+            organization_id=organization_id,
+            check_number="ACC-NOMAP",
+            amount_minor=9000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=6),
+        )
+        transition_received_check(check_id=check_id, action="deposit")
+        transition_received_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            event = db.scalar(select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.check_id == check_id,
+                TreasuryCheckEvent.event_code == "clear",
+            ))
+            event_id = event.id
+        with self.assertRaises(FinanceRuleError):
+            post_treasury_event_journal(event_id)
 
     def test_outgoing_check_lifecycle_is_recorded_end_to_end(self):
         with db_module.session_scope() as db:

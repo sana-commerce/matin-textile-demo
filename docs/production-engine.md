@@ -273,3 +273,27 @@ A framework-neutral Persian management screen and response adapter are now avail
 The legacy Matin prototype in `app.py` and `gateway.py` uses a separate SQLite database and in-memory sessions. It is intentionally not wired to this SQLAlchemy reporting service: doing so would mix unrelated data stores and bypass SANA's organization-scoped membership and permission checks. The host SANA management application should mount these adapter responses under `/manage/reports` and `/manage/reports/export/{xlsx|pdf}` after its persistent-session middleware is in place. This module is the reusable screen/controller integration layer, not a claim that the old Matin demo server has become the production SANA admin host.
 
 Tests cover RTL rendering, responsive filters, safe HTML escaping, trusted organization scope, view denial, separate export authorization and Excel response headers.
+
+
+## Mountable SANA management reports application — increment 0026
+
+A WSGI mount point is now provided in `sana_core/reporting_wsgi.py`.
+
+### Routes
+- `GET /manage/reports` — Persian RTL reports dashboard.
+- `GET /manage/reports/export/xlsx?report_code=...` — Excel attachment.
+- `GET /manage/reports/export/pdf?report_code=...` — PDF attachment.
+- The optional `production_order_id` filter is passed to the selected report generator.
+
+### Authentication and organization context
+The WSGI adapter accepts trusted upstream environ values `sana.user_id` and `sana.organization_id`. If these are not supplied, it resolves the persistent SANA session cookie and infers the organization only when the user has exactly one active organization membership. For multi-organization users, the authenticated host must supply the active organization context; a browser query parameter is never used to select or override the organization.
+
+Every request is still checked against SANA's `reports.view` permission, and file downloads additionally require `reports.export`. Unknown routes and non-GET requests are rejected. Responses set no-store, nosniff and a restrictive content security policy. The adapter does not create its own login/session system and does not use the legacy prototype's SQLite or in-memory sessions.
+
+### Mount example
+A WSGI host can mount the callable under the `/` prefix using its normal dispatcher, or route the three paths above directly to `create_reports_wsgi_app()`. The host authentication middleware should populate the two trusted environ values after validating its own persistent session and active organization membership. The SANA session cookie path can be used for a standalone single-organization deployment.
+
+### Generic engine report registration
+Any engine can register a report at application startup with `register_report(code=..., title=..., description=..., filters={...}, generator=...)` in `sana_core.reporting`. The generator receives the trusted `organization_id` plus only its declared filter keywords. The same dashboard catalogue, permission checks, Excel export and PDF export then work without report-specific web code. Duplicate report codes and invalid filter declarations are rejected.
+
+The host application's existing `app.py`/ `gateway.py` files remain the earlier Matin demo prototype, not the SANA persistent-session host. This WSGI adapter is a deployable integration boundary, but it is not represented as a complete login-enabled management application until a production host mounts it and provides trusted user/organization context.

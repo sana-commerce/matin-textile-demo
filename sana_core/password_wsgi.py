@@ -55,9 +55,10 @@ def create_password_reset_wsgi_app():
             if login_is_throttled("password-reset-code", ip_address):
                 return _reply(start_response, 429, _page("تلاش بیش از حد", "<section class='card'>تعداد تلاش‌ها بیش از حد مجاز است؛ ۱۵ دقیقه دیگر دوباره تلاش کنید.</section>"), [("Retry-After", "900")])
             form = _form(environ)
+            token = form.get("code", "")
             try:
                 consume_password_reset(
-                    token=form.get("code", ""),
+                    token=token,
                     new_password=form.get("new_password", ""),
                 )
                 clear_login_failures("password-reset-code", ip_address)

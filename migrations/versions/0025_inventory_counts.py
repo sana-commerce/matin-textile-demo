@@ -15,6 +15,7 @@ def upgrade():
         sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("location_id", sa.String(36), sa.ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("count_no", sa.String(100), nullable=False),
+        sa.Column("scope_type", sa.String(16), nullable=False, server_default="location"),
         sa.Column("status", sa.String(24), nullable=False, server_default="open"),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("posted_at", sa.DateTime(timezone=True)),

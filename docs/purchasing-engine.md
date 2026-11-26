@@ -20,6 +20,16 @@
 - `create_supplier_return(...)`
 - `post_supplier_return(...)`
 
+### Supplier claims and recovery
+
+- `create_supplier_claim(...)` opens a supplier claim against a purchase order and optionally links the exact goods receipt, supplier return and supplier bill.
+- `add_supplier_claim_evidence(...)` records evidence metadata, a managed-storage key or external reference, and an optional SHA-256 digest for photographs, videos, inspection reports, delivery documents and samples.
+- `record_supplier_claim_communication(...)` keeps inbound/outbound email, SMS, phone, meeting and portal correspondence with timestamps and next follow-up dates.
+- `transition_supplier_claim(...)` controls submission, acceptance, partial acceptance, rejection and closure. Approved amounts cannot exceed the requested amount.
+- `settle_supplier_claim(...)` settles an accepted claim only against a posted supplier credit note from the same supplier and organization, with matching bill/return references and an amount within the approved limit.
+
+Claims do not silently change inventory or accounts payable. Physical goods return and supplier credit-note posting remain separate controlled documents; the claim tracks the investigation, evidence, supplier response and recovery outcome.
+
 Purchase orders are currently created as approved records after complete line validation; a separate draft-edit/approval workflow and role authorization layer remain future work.
 
 ## Accounting boundary
@@ -30,9 +40,10 @@ Supplier bills, invoice matching against purchase orders and receipts, organizat
 
 ## Current limitations
 
-- Supplier debit notes/claims, replacement deliveries, freight and landed-cost allocation, and multi-currency FX remain future work.
+- Replacement deliveries, freight and landed-cost allocation, and multi-currency FX remain future work.
 - Purchase-order draft editing, approval delegation and role authorization remain future work.
-- The current return workflow is whole-lot traceable and quantity-based; partial physical roll splitting and supplier claim evidence capture are not yet delivered.
+- The current return workflow is whole-lot traceable and quantity-based; partial physical roll splitting remains future work.
+- Claim evidence records support storage keys and external references, but binary upload, virus scanning, retention and access-control integration with the deployment's file-storage service remain to be implemented.
 - Role/permission checks must be enforced at the API boundary before commercial use.
 
 This is a backend foundation increment, not a production-ready purchasing module.

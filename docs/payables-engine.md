@@ -49,4 +49,5 @@ This increment handles financial supplier credits. Physical return-to-supplier m
 
 - A financial credit note may optionally reference one posted physical supplier return. The link is unique, organization- and supplier-scoped, and cannot point to a draft return.
 - Strong traceability is enforced at both credit-note creation and posting: the bill must reference a purchase order, and every returned lot must trace through its receipt line to that exact order. Returns assembled from another order, a different supplier, an uninspected receipt, or an orphan return record cannot reduce the bill.
+- The credit-note goods subtotal is capped at the traceable acquisition value of the returned quantities, using the originating receipt-line unit costs; it cannot be inflated beyond the physical return value. Tax reversal remains separately stated.
 - The physical-return posting and financial credit-note posting remain separate controlled documents: stock leaves on the return posting; AP changes only when the matching supplier credit note is posted.

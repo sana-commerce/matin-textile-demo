@@ -7,7 +7,8 @@ from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
     AuditEvent, CustomerAccount, CustomerReceipt, CustomerReceiptAllocation, InventoryLot,
-    InventoryReservation, JournalEntry, JournalLine, LedgerAccount, Organization, Person,
+    InventoryMovement, InventoryReservation, JournalEntry, JournalLine, LedgerAccount,
+    Organization, Person, SalesReturn, SalesReturnLine, StockLocation,
     PriceList, PriceListItem, SalesDocumentSequence, SalesInvoice, SalesInvoiceAccountingRule,
     SalesInvoiceLine, SalesOrder, SalesOrderLine,
     SalesOrderLineReservation, StockItem, new_id,
@@ -95,14 +96,20 @@ def _customer_receivable_exposure(db, customer: CustomerAccount) -> int:
         SalesInvoice.organization_id == customer.organization_id,
         SalesInvoice.customer_account_id == customer.id,
         SalesInvoice.currency == customer.credit_currency,
-        SalesInvoice.status.in_({"issued", "partially_paid"}),
+        SalesInvoice.status.in_({"issued", "partially_paid", "partially_credited"}),
     )))
     invoice_balance = 0
     for invoice in invoices:
         paid = int(db.scalar(select(
             func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
         ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
-        invoice_balance += max(0, int(invoice.total_minor) - paid)
+        credited = int(db.scalar(select(
+            func.coalesce(func.sum(SalesReturn.total_minor), 0)
+        ).where(
+            SalesReturn.invoice_id == invoice.id,
+            SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"}),
+        )) or 0)
+        invoice_balance += max(0, int(invoice.total_minor) - paid - credited)
     return open_orders + invoice_balance
 
 
@@ -922,7 +929,7 @@ def allocate_customer_receipt(
         ).with_for_update())
         if receipt is None or receipt.status not in {"open", "partially_allocated"}:
             raise SalesRuleError("An open customer receipt was not found.")
-        if invoice is None or invoice.status not in {"issued", "partially_paid"}:
+        if invoice is None or invoice.status not in {"issued", "partially_paid", "partially_credited"}:
             raise SalesRuleError("Only an issued or partially paid invoice can receive a payment.")
         if receipt.organization_id != invoice.organization_id or receipt.customer_account_id != invoice.customer_account_id:
             raise SalesRuleError("Receipt and invoice must belong to the same organization and customer.")
@@ -940,9 +947,16 @@ def allocate_customer_receipt(
         invoice_paid = int(db.scalar(select(
             func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
         ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        invoice_credited = int(db.scalar(select(
+            func.coalesce(func.sum(SalesReturn.total_minor), 0)
+        ).where(
+            SalesReturn.invoice_id == invoice.id,
+            SalesReturn.status.in_({"accepted_restock", "accepted_quarantine"}),
+        )) or 0)
+        invoice_outstanding = max(0, int(invoice.total_minor) - invoice_paid - invoice_credited)
         if amount > int(receipt.amount_minor) - receipt_allocated:
             raise SalesRuleError("Allocation exceeds the unallocated receipt balance.")
-        if amount > int(invoice.total_minor) - invoice_paid:
+        if amount > invoice_outstanding:
             raise SalesRuleError("Allocation exceeds the invoice outstanding balance.")
         rule = db.scalar(select(SalesInvoiceAccountingRule).where(
             SalesInvoiceAccountingRule.organization_id == receipt.organization_id,
@@ -1025,7 +1039,14 @@ def allocate_customer_receipt(
         new_receipt_allocated = receipt_allocated + amount
         receipt.status = "partially_allocated" if new_receipt_allocated < int(receipt.amount_minor) else "allocated"
         invoice_paid += amount
-        invoice.status = "paid" if invoice_paid == int(invoice.total_minor) else "partially_paid"
+        if invoice_paid + invoice_credited >= int(invoice.total_minor):
+            invoice.status = "credited" if invoice_credited >= int(invoice.total_minor) else "paid"
+        elif invoice_credited:
+            invoice.status = "partially_credited"
+        elif invoice_paid:
+            invoice.status = "partially_paid"
+        else:
+            invoice.status = "issued"
         db.add(AuditEvent(
             organization_id=receipt.organization_id,
             actor_user_id=allocated_by,

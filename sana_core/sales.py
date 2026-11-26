@@ -1272,7 +1272,11 @@ def receive_sales_return(
         total = taxable + tax
         if total <= 0:
             raise SalesRuleError("Calculated return credit must be positive.")
-        organization = db.get(Organization, invoice.organization_id)
+        organization = db.scalar(select(Organization).where(
+            Organization.id == invoice.organization_id
+        ).with_for_update())
+        if organization is None or not organization.is_active:
+            raise SalesRuleError("Active organization was not found.")
         sequence = db.scalar(select(SalesDocumentSequence).where(
             SalesDocumentSequence.organization_id == invoice.organization_id,
             SalesDocumentSequence.document_type == "return",

@@ -256,6 +256,11 @@ def update_membership(
         if changing_owner:
             _assert_not_last_owner(db, organization_id, membership)
         final_branch = membership.branch_id if target_branch_id is _UNSET else target_branch_id
+        access_changed = (
+            is_active is False
+            or (role_id is not None and role_id != membership.role_id)
+            or (target_branch_id is not _UNSET and target_branch_id is not ... and target_branch_id != membership.branch_id)
+        )
         duplicate = db.scalar(select(Membership.id).where(
             Membership.user_id == membership.user_id,
             Membership.organization_id == organization_id,
@@ -286,7 +291,7 @@ def update_membership(
             if value and (len(value) > 254 or "@" not in value):
                 raise UserAdminError("نشانی ایمیل معتبر نیست.")
             membership.email_override = value or None
-        if is_active is False or role_id is not None or target_branch_id is not _UNSET:
+        if access_changed:
             from datetime import datetime, timezone
             db.execute(update(UserSession).where(
                 UserSession.user_id == membership.user_id,

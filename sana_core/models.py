@@ -103,6 +103,12 @@ class UserSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ip_address: Mapped[str | None] = mapped_column(String(64))
     user_agent: Mapped[str | None] = mapped_column(String(500))
+    active_organization_id: Mapped[str | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL")
+    )
+    active_branch_id: Mapped[str | None] = mapped_column(
+        ForeignKey("branches.id", ondelete="SET NULL")
+    )
     __table_args__ = (Index("ix_session_user_expiry", "user_id", "expires_at"),)
 
 class AuditEvent(Base):

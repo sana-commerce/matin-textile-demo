@@ -108,7 +108,7 @@ class SubcontractorCustodyTests(unittest.TestCase):
                 InventoryMovement.source_id == dispatch_id,
                 InventoryMovement.source_type == "production_subcontractor_dispatch",
             )))
-            self.assertEqual(len(movements), 5)
+            self.assertEqual(len(movements), 6)
         self.assertEqual(get_subcontractor_custody_report(organization_id=self.org_id), [])
 
     def test_dispatch_requires_active_outsourced_operation_and_subcontractor_location(self):

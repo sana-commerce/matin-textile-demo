@@ -712,6 +712,9 @@ class ProductionOutputReceipt(Base):
     quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     quality_status: Mapped[str] = mapped_column(String(24), default="pending_inspection", nullable=False)
+    inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    inspected_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    inspection_memo: Mapped[str | None] = mapped_column(Text)
 
 
 class ProductionSubcontractorDispatch(Base, TimestampMixin):

@@ -390,6 +390,34 @@ class InventoryTransferReceiptLine(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class InventoryCount(Base, TimestampMixin):
+    __tablename__ = "inventory_counts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    count_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "count_no", name="uq_inventory_count_org_no"),)
+
+
+class InventoryCountLine(Base):
+    __tablename__ = "inventory_count_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    count_id: Mapped[str] = mapped_column(ForeignKey("inventory_counts.id", ondelete="CASCADE"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    system_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    counted_quantity: Mapped[object | None] = mapped_column(__import__("sqlalchemy").Numeric(18, 3))
+    variance_quantity: Mapped[object | None] = mapped_column(__import__("sqlalchemy").Numeric(18, 3))
+    notes: Mapped[str | None] = mapped_column(Text)
+    counted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    counted_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (UniqueConstraint("count_id", "lot_id", name="uq_inventory_count_lot"),)
+
+
 class InventoryReservation(Base, TimestampMixin):
     __tablename__ = "inventory_reservations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

@@ -1,7 +1,7 @@
 """Production routing and outsourced-workflow services."""
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 from datetime import datetime, timezone
 from sqlalchemy import func, select
 from .db import session_scope
@@ -10,7 +10,9 @@ from .models import (
     ProductionOperation, ProductionOrder, ProductionOutputReceipt, SalesOrder,
     StockItem, StockLocation, InventoryReservation, Person,
     ProductionSubcontractorDispatch, ProductionSubcontractorReturn,
-    SupplierBill, SupplierBillLine,
+    SupplierBill, SupplierBillLine, SupplierAccountingRule, LedgerAccount,
+    JournalEntry, JournalLine, PurchaseReceipt, PurchaseReceiptLine,
+    PurchaseOrderLine,
 )
 
 
@@ -339,6 +341,129 @@ def issue_production_materials(
                 issued_by_requirement[requirement.id] = (
                     issued_by_requirement.get(requirement.id, Decimal("0")) + amount
                 )
+        # Optional perpetual-inventory accounting. When both mappings are
+        # configured, every issued unit must be backed by a posted supplier
+        # invoice and an accepted physical receipt; otherwise no journal is
+        # posted and the transaction is rejected.
+        material_cost_minor = 0
+        material_issue_allocations = []
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == order.organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ))
+        if rule and rule.raw_material_inventory_account_id:
+            if not rule.production_wip_account_id:
+                raise ProductionRuleError("Raw-material inventory accounting requires a production WIP asset account.")
+            mapped = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_([
+                    rule.raw_material_inventory_account_id,
+                    rule.production_wip_account_id,
+                ]),
+                LedgerAccount.organization_id == order.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))}
+            raw_account = mapped.get(rule.raw_material_inventory_account_id)
+            wip_account = mapped.get(rule.production_wip_account_id)
+            if (raw_account is None or wip_account is None
+                    or raw_account.account_type != "asset" or wip_account.account_type != "asset"
+                    or raw_account.id == wip_account.id
+                    or raw_account.currency != wip_account.currency):
+                raise ProductionRuleError("Raw-material and WIP mappings must be distinct active asset accounts in one currency.")
+
+            planned_by_po_line = {}
+            for requirement, reservation, lot, amount in issue_plan:
+                receipt_line = db.scalar(select(PurchaseReceiptLine).join(
+                    PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id
+                ).where(
+                    PurchaseReceiptLine.inventory_lot_id == lot.id,
+                    PurchaseReceipt.organization_id == order.organization_id,
+                    PurchaseReceipt.status == "inspection_completed",
+                    PurchaseReceiptLine.accepted_quantity > 0,
+                ))
+                if receipt_line is None:
+                    raise ProductionRuleError(
+                        "Accounted production issues require material lots from quality-accepted purchase receipts."
+                    )
+                po_line = db.get(PurchaseOrderLine, receipt_line.purchase_order_line_id)
+                if po_line is None:
+                    raise ProductionRuleError("The material receipt has no valid purchase-order valuation.")
+                from .models import PurchaseOrder
+                purchase_order = db.get(PurchaseOrder, po_line.purchase_order_id)
+                if purchase_order is None or purchase_order.currency != raw_account.currency:
+                    raise ProductionRuleError("Material purchase currency must match configured raw-material and WIP accounts.")
+                planned_by_po_line[po_line.id] = planned_by_po_line.get(po_line.id, Decimal("0")) + amount
+                unit_cost = int(receipt_line.unit_cost_minor)
+                line_cost = int((amount * Decimal(unit_cost)).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                ))
+                material_cost_minor += line_cost
+                material_issue_allocations.append({
+                    "lot_id": lot.id, "receipt_line_id": receipt_line.id,
+                    "purchase_order_line_id": po_line.id,
+                    "quantity": str(amount), "unit_cost_minor": unit_cost,
+                    "cost_minor": line_cost,
+                })
+            for po_line_id, planned_quantity in planned_by_po_line.items():
+                posted_billed = db.scalar(select(func.coalesce(func.sum(SupplierBillLine.quantity), 0))
+                    .join(SupplierBill, SupplierBill.id == SupplierBillLine.supplier_bill_id)
+                    .where(
+                        SupplierBillLine.purchase_order_line_id == po_line_id,
+                        SupplierBill.organization_id == order.organization_id,
+                        SupplierBill.status == "posted",
+                    )) or 0
+                already_issued = db.scalar(select(func.coalesce(func.sum(-InventoryMovement.quantity_delta), 0))
+                    .join(InventoryLot, InventoryLot.id == InventoryMovement.lot_id)
+                    .join(PurchaseReceiptLine, PurchaseReceiptLine.inventory_lot_id == InventoryLot.id)
+                    .where(
+                        PurchaseReceiptLine.purchase_order_line_id == po_line_id,
+                        InventoryMovement.organization_id == order.organization_id,
+                        InventoryMovement.movement_type == "production_issue",
+                    )) or 0
+                if Decimal(str(already_issued)) + planned_quantity > Decimal(str(posted_billed)):
+                    raise ProductionRuleError(
+                        "Production material issue exceeds quantities covered by posted supplier invoices."
+                    )
+            if material_cost_minor:
+                prior_entries = int(db.scalar(select(func.count(JournalEntry.id)).where(
+                    JournalEntry.organization_id == order.organization_id,
+                    JournalEntry.source_type == "production_material_issue",
+                    JournalEntry.source_id == order.id,
+                )) or 0)
+                entry = JournalEntry(
+                    organization_id=order.organization_id, branch_id=order.branch_id,
+                    entry_no=f"PROD-MAT-{order.id[:8]}-{prior_entries + 1}",
+                    entry_date=now,
+                    description=f"Raw materials issued to production {order.order_no}",
+                    status="posted", source_type="production_material_issue",
+                    source_id=order.id, posted_at=now, created_by=actor_user_id,
+                )
+                db.add(entry)
+                db.flush()
+                db.add_all([
+                    JournalLine(
+                        journal_entry_id=entry.id, account_id=wip_account.id,
+                        description=f"Materials consumed by production {order.order_no}",
+                        debit_minor=material_cost_minor, credit_minor=0,
+                        currency=raw_account.currency,
+                    ),
+                    JournalLine(
+                        journal_entry_id=entry.id, account_id=raw_account.id,
+                        description=f"Raw-material inventory issued to {order.order_no}",
+                        debit_minor=0, credit_minor=material_cost_minor,
+                        currency=raw_account.currency,
+                    ),
+                ])
+                db.add(AuditEvent(
+                    organization_id=order.organization_id, actor_user_id=actor_user_id,
+                    event_code="production.materials.accounted_issue",
+                    entity_type="production_order", entity_id=order.id,
+                    details={
+                        "journal_entry_id": entry.id,
+                        "currency": raw_account.currency,
+                        "amount_minor": material_cost_minor,
+                        "lot_allocations": material_issue_allocations,
+                    },
+                ))
         for requirement, reservation, lot, amount in issue_plan:
             lot.quantity_reserved = Decimal(str(lot.quantity_reserved)) - amount
             lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount

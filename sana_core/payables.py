@@ -1,0 +1,311 @@
+"""Supplier bill recognition, payable aging and cash/bank settlement."""
+from __future__ import annotations
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from sqlalchemy import func, select
+from .db import session_scope
+from .models import (
+    AuditEvent, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
+    PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
+    SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
+)
+
+
+class PayablesRuleError(ValueError):
+    """Supplier invoice or settlement violates an AP business rule."""
+
+
+def _money(value, label):
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise PayablesRuleError(f"{label} must be a non-negative integer minor-unit amount.")
+    return value
+
+
+def configure_supplier_accounting_rule(
+    *, organization_id: str, accounts_payable_account_id: str,
+    purchase_expense_account_id: str, tax_receivable_account_id: str | None = None,
+    cash_account_id: str | None = None, bank_account_id: str | None = None,
+) -> str:
+    ids = {accounts_payable_account_id, purchase_expense_account_id}
+    ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id] if x)
+    with session_scope() as db:
+        accounts = list(db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(ids), LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+        )))
+        if len({a.id for a in accounts}) != len(ids):
+            raise PayablesRuleError("Every mapped ledger account must be active and belong to this organization.")
+        currencies = {a.currency for a in accounts}
+        if len(currencies) != 1:
+            raise PayablesRuleError("All supplier accounting mappings must use one currency.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == organization_id
+        ).with_for_update())
+        if rule is None:
+            rule = SupplierAccountingRule(organization_id=organization_id,
+                accounts_payable_account_id=accounts_payable_account_id,
+                purchase_expense_account_id=purchase_expense_account_id,
+                tax_receivable_account_id=tax_receivable_account_id,
+                cash_account_id=cash_account_id, bank_account_id=bank_account_id,
+                is_active=True)
+            db.add(rule)
+        else:
+            rule.accounts_payable_account_id = accounts_payable_account_id
+            rule.purchase_expense_account_id = purchase_expense_account_id
+            rule.tax_receivable_account_id = tax_receivable_account_id
+            rule.cash_account_id = cash_account_id
+            rule.bank_account_id = bank_account_id
+            rule.is_active = True
+        db.flush()
+        return rule.id
+
+
+def create_supplier_bill(
+    *, organization_id: str, supplier_account_id: str, supplier_invoice_no: str,
+    invoice_date: datetime, lines: list[dict], tax_minor: int = 0,
+    due_date: datetime | None = None, purchase_order_id: str | None = None,
+    created_by: str | None = None, memo: str | None = None,
+) -> str:
+    number = (supplier_invoice_no or "").strip()
+    tax = _money(tax_minor, "Tax")
+    if not number or not lines:
+        raise PayablesRuleError("Supplier invoice number and at least one line are required.")
+    with session_scope() as db:
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == organization_id,
+            SupplierAccount.is_active.is_(True),
+        ).with_for_update())
+        if supplier is None:
+            raise PayablesRuleError("Active supplier was not found in this organization.")
+        order = None
+        if purchase_order_id:
+            from .models import PurchaseOrder
+            order = db.scalar(select(PurchaseOrder).where(
+                PurchaseOrder.id == purchase_order_id,
+                PurchaseOrder.organization_id == organization_id,
+                PurchaseOrder.supplier_account_id == supplier_account_id,
+            ).with_for_update())
+            if order is None:
+                raise PayablesRuleError("Purchase order must belong to this supplier and organization.")
+            if order.currency != supplier.currency:
+                raise PayablesRuleError("Purchase order and supplier currencies do not match.")
+        bill = SupplierBill(
+            organization_id=organization_id, supplier_account_id=supplier_account_id,
+            purchase_order_id=purchase_order_id, supplier_invoice_no=number,
+            invoice_date=invoice_date, due_date=due_date or invoice_date + timedelta(days=supplier.payment_terms_days),
+            currency=supplier.currency, subtotal_minor=0, tax_minor=tax, total_minor=0,
+            status="draft", created_by=created_by, memo=memo,
+        )
+        db.add(bill)
+        db.flush()
+        subtotal = 0
+        for item in lines:
+            description = (item.get("description") or "").strip()
+            qty = Decimal(str(item.get("quantity", 0)))
+            price = _money(item.get("unit_price_minor"), "Unit price")
+            if not description or not qty.is_finite() or qty <= 0:
+                raise PayablesRuleError("Each bill line requires a description and positive quantity.")
+            po_line_id = item.get("purchase_order_line_id")
+            if po_line_id:
+                po_line = db.scalar(select(PurchaseOrderLine).where(
+                    PurchaseOrderLine.id == po_line_id,
+                    PurchaseOrderLine.purchase_order_id == purchase_order_id,
+                ).with_for_update()) if purchase_order_id else None
+                if po_line is None:
+                    raise PayablesRuleError("Matched purchase-order line is not part of this bill's order.")
+                received = db.scalar(select(func.coalesce(func.sum(PurchaseReceiptLine.quantity), 0))
+                    .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
+                    .where(PurchaseReceiptLine.purchase_order_line_id == po_line_id,
+                           PurchaseReceipt.status != "cancelled")) or 0
+                already_billed = db.scalar(select(func.coalesce(func.sum(SupplierBillLine.quantity), 0))
+                    .join(SupplierBill, SupplierBill.id == SupplierBillLine.supplier_bill_id)
+                    .where(SupplierBillLine.purchase_order_line_id == po_line_id,
+                           SupplierBill.status != "cancelled")) or 0
+                if Decimal(str(already_billed)) + qty > Decimal(str(received)):
+                    raise PayablesRuleError("Billed quantity cannot exceed the cumulative received quantity.")
+                if po_line.stock_item_id is None:
+                    raise PayablesRuleError("Invalid purchase-order line.")
+            elif purchase_order_id:
+                raise PayablesRuleError("Every line on a purchase-order bill must be matched to an order line.")
+            line_total = int((qty * price).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            subtotal += line_total
+            db.add(SupplierBillLine(supplier_bill_id=bill.id,
+                purchase_order_line_id=po_line_id, description=description,
+                quantity=qty, unit_price_minor=price, line_total_minor=line_total))
+        bill.subtotal_minor = subtotal
+        bill.total_minor = subtotal + tax
+        if bill.total_minor <= 0:
+            raise PayablesRuleError("Supplier bill total must be positive.")
+        db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_bill.created", entity_type="supplier_bill",
+            entity_id=bill.id, details={"invoice_no": number, "total_minor": bill.total_minor}))
+        return bill.id
+
+
+def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
+    with session_scope() as db:
+        bill = db.scalar(select(SupplierBill).where(SupplierBill.id == bill_id).with_for_update())
+        if bill is None:
+            raise PayablesRuleError("Supplier bill was not found.")
+        if bill.accounting_journal_entry_id:
+            return bill.accounting_journal_entry_id
+        if bill.status != "draft":
+            raise PayablesRuleError("Only draft supplier bills can be posted.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == bill.organization_id,
+            SupplierAccountingRule.is_active.is_(True)))
+        if rule is None:
+            raise PayablesRuleError("Configure supplier accounting mappings before posting bills.")
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_({rule.accounts_payable_account_id,
+                rule.purchase_expense_account_id, *([rule.tax_receivable_account_id] if rule.tax_receivable_account_id else [])}),
+            LedgerAccount.organization_id == bill.organization_id,
+            LedgerAccount.is_active.is_(True)))}
+        if rule.accounts_payable_account_id not in accounts or rule.purchase_expense_account_id not in accounts:
+            raise PayablesRuleError("AP and purchase expense accounts must be active in this organization.")
+        if any(a.currency != bill.currency for a in accounts.values()):
+            raise PayablesRuleError("Bill currency must match all mapped ledger accounts.")
+        if bill.tax_minor and (not rule.tax_receivable_account_id or rule.tax_receivable_account_id not in accounts):
+            raise PayablesRuleError("A tax-receivable account is required for taxable supplier bills.")
+        entry = JournalEntry(organization_id=bill.organization_id,
+            entry_no=f"AP-{bill.supplier_invoice_no}", entry_date=bill.invoice_date,
+            description=f"Supplier invoice {bill.supplier_invoice_no}", status="draft",
+            source_type="supplier_bill", source_id=bill.id, created_by=created_by)
+        db.add(entry)
+        db.flush()
+        db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.purchase_expense_account_id,
+            description="Supplier purchases", debit_minor=bill.subtotal_minor,
+            credit_minor=0, currency=bill.currency))
+        if bill.tax_minor:
+            db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.tax_receivable_account_id,
+                description="Recoverable purchase tax", debit_minor=bill.tax_minor,
+                credit_minor=0, currency=bill.currency))
+        db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.accounts_payable_account_id,
+            description="Supplier payable", debit_minor=0,
+            credit_minor=bill.total_minor, currency=bill.currency))
+        bill.accounting_journal_entry_id = entry.id
+        bill.status = "posted"
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        db.add(AuditEvent(organization_id=bill.organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_bill.posted", entity_type="supplier_bill",
+            entity_id=bill.id, details={"journal_entry_id": entry.id, "total_minor": bill.total_minor}))
+        return entry.id
+
+
+def pay_supplier_bills(
+    *, organization_id: str, supplier_account_id: str, payment_no: str,
+    payment_date: datetime, method: str, allocations: list[dict],
+    created_by: str | None = None, memo: str | None = None,
+) -> str:
+    if method not in {"cash", "bank_transfer"} or not allocations:
+        raise PayablesRuleError("Payment method must be cash or bank_transfer and at least one bill allocation is required.")
+    number = (payment_no or "").strip()
+    if not number:
+        raise PayablesRuleError("Payment number is required.")
+    with session_scope() as db:
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == organization_id,
+            SupplierAccount.is_active.is_(True)))
+        if supplier is None:
+            raise PayablesRuleError("Supplier account was not found.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == organization_id,
+            SupplierAccountingRule.is_active.is_(True)))
+        if rule is None:
+            raise PayablesRuleError("Supplier accounting rule is not configured.")
+        cash_id = rule.cash_account_id if method == "cash" else rule.bank_account_id
+        if not cash_id:
+            raise PayablesRuleError("Configure the matching cash/bank account before settlement.")
+        account = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == cash_id, LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True), LedgerAccount.currency == supplier.currency))
+        if account is None:
+            raise PayablesRuleError("Payment account must be active and match supplier currency.")
+        payment = SupplierPayment(organization_id=organization_id,
+            supplier_account_id=supplier_account_id, payment_no=number,
+            payment_date=payment_date, amount_minor=0, currency=supplier.currency,
+            method=method, status="posted", created_by=created_by, memo=memo)
+        db.add(payment)
+        db.flush()
+        total = 0
+        for allocation in allocations:
+            amount = _money(allocation.get("amount_minor"), "Allocation")
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == allocation.get("supplier_bill_id"),
+                SupplierBill.organization_id == organization_id,
+                SupplierBill.supplier_account_id == supplier_account_id,
+                SupplierBill.currency == supplier.currency,
+                SupplierBill.status.in_({"posted", "partially_paid"}),
+            ).with_for_update())
+            if bill is None or amount <= 0:
+                raise PayablesRuleError("Each allocation must target a posted open bill of this supplier.")
+            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                       SupplierPayment.status == "posted")) or 0
+            if int(paid) + amount > int(bill.total_minor):
+                raise PayablesRuleError("Payment allocation exceeds the bill's outstanding balance.")
+            db.add(SupplierPaymentAllocation(payment_id=payment.id,
+                supplier_bill_id=bill.id, amount_minor=amount))
+            total += amount
+        if total <= 0:
+            raise PayablesRuleError("Payment total must be positive.")
+        payment.amount_minor = total
+        entry = JournalEntry(organization_id=organization_id,
+            entry_no=f"APP-{number}", entry_date=payment_date,
+            description=f"Supplier payment {number}", status="draft",
+            source_type="supplier_payment", source_id=payment.id, created_by=created_by)
+        db.add(entry)
+        db.flush()
+        db.add(JournalLine(journal_entry_id=entry.id,
+            account_id=rule.accounts_payable_account_id, description="Reduce supplier payable",
+            debit_minor=total, credit_minor=0, currency=supplier.currency))
+        db.add(JournalLine(journal_entry_id=entry.id, account_id=cash_id,
+            description="Cash/bank settlement", debit_minor=0, credit_minor=total,
+            currency=supplier.currency))
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        payment.accounting_journal_entry_id = entry.id
+        db.flush()
+        for allocation in allocations:
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == allocation["supplier_bill_id"]).with_for_update())
+            paid = db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                       SupplierPayment.status == "posted")) or 0
+            bill.status = "paid" if int(paid) >= int(bill.total_minor) else "partially_paid"
+        db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
+            event_code="payables.supplier_payment.posted", entity_type="supplier_payment",
+            entity_id=payment.id, details={"amount_minor": total, "method": method}))
+        return payment.id
+
+
+def get_supplier_payables_report(organization_id: str, as_of: datetime | None = None) -> dict:
+    now = as_of or datetime.now(timezone.utc)
+    with session_scope() as db:
+        bills = list(db.scalars(select(SupplierBill).where(
+            SupplierBill.organization_id == organization_id,
+            SupplierBill.status.in_({"posted", "partially_paid"}))))
+        result = {}
+        for bill in bills:
+            paid = int(db.scalar(select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+                .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+                .where(SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                       SupplierPayment.status == "posted")) or 0)
+            outstanding = max(0, int(bill.total_minor) - paid)
+            if not outstanding:
+                continue
+            days = max(0, (now.date() - bill.due_date.date()).days)
+            bucket = "current" if now.date() <= bill.due_date.date() else (
+                "1_30" if days <= 30 else "31_60" if days <= 60 else "61_90" if days <= 90 else "over_90")
+            key = f"{bill.supplier_account_id}:{bill.currency}"
+            row = result.setdefault(key, {"supplier_account_id": bill.supplier_account_id,
+                "currency": bill.currency, "current": 0, "1_30": 0, "31_60": 0,
+                "61_90": 0, "over_90": 0, "total_outstanding_minor": 0})
+            row[bucket] += outstanding
+            row["total_outstanding_minor"] += outstanding
+        return {"as_of": now.isoformat(), "suppliers": list(result.values())}

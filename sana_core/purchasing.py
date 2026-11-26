@@ -13,7 +13,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, Organization, Person,
     PurchaseOrder, PurchaseOrderLine, PurchaseReceipt, PurchaseReceiptLine,
-    StockItem, StockLocation, SupplierAccount,
+    StockItem, StockLocation, SupplierAccount, PurchaseReceiptLine,
 )
 
 
@@ -244,3 +244,85 @@ def receive_purchase_order(
             details={"receipt_no": number, "purchase_order_id": order.id, "status": receipt.status},
         ))
         return receipt.id
+
+
+
+def inspect_purchase_receipt(
+    *, receipt_id: str, decisions: list[dict],
+    actor_user_id: str | None = None, memo: str | None = None,
+) -> dict:
+    """Record a whole-lot quality decision for every line on a receipt.
+
+    Each line outcome is accepted, quarantined, or rejected. Partial-lot splits
+    are deliberately not inferred: they require separate physical lot identities.
+    """
+    if not decisions:
+        raise PurchasingRuleError("At least one inspection decision is required.")
+    normalized = {}
+    for item in decisions:
+        line_id = item.get("receipt_line_id")
+        outcome = (item.get("outcome") or "").strip().lower()
+        if not line_id or outcome not in {"accepted", "quarantined", "rejected"}:
+            raise PurchasingRuleError("Every decision needs a receipt line and a supported outcome.")
+        if line_id in normalized:
+            raise PurchasingRuleError("A receipt line may be inspected only once per decision.")
+        normalized[line_id] = outcome
+
+    with session_scope() as db:
+        receipt = db.scalar(select(PurchaseReceipt).where(
+            PurchaseReceipt.id == receipt_id
+        ).with_for_update())
+        if receipt is None or receipt.status == "cancelled":
+            raise PurchasingRuleError("An active goods receipt was not found.")
+        if receipt.status != "inspection_pending":
+            raise PurchasingRuleError("Only receipts awaiting inspection can be inspected.")
+        lines = list(db.scalars(select(PurchaseReceiptLine).where(
+            PurchaseReceiptLine.receipt_id == receipt_id
+        ).with_for_update()))
+        if not lines or set(normalized) != {line.id for line in lines}:
+            raise PurchasingRuleError("Provide exactly one inspection decision for every receipt line.")
+
+        result = {"accepted_lines": 0, "quarantined_lines": 0, "rejected_lines": 0}
+        for line in lines:
+            lot = db.scalar(select(InventoryLot).where(
+                InventoryLot.id == line.inventory_lot_id,
+                InventoryLot.organization_id == receipt.organization_id,
+            ).with_for_update())
+            if lot is None or lot.quality_status != "inspection_hold":
+                raise PurchasingRuleError("Receipt lot is missing or no longer on inspection hold.")
+            if Decimal(str(lot.quantity_reserved)) != 0:
+                raise PurchasingRuleError("A lot on inspection hold cannot have reservations.")
+            quantity = Decimal(str(line.quantity))
+            outcome = normalized[line.id]
+            line.accepted_quantity = quantity if outcome == "accepted" else Decimal("0")
+            line.rejected_quantity = quantity if outcome == "rejected" else Decimal("0")
+            lot.quality_status = {
+                "accepted": "available",
+                "quarantined": "quarantine",
+                "rejected": "rejected",
+            }[outcome]
+            lot.memo = (lot.memo or "") + f"; quality inspection: {outcome}"
+            result[f"{outcome}_lines"] += 1
+            db.add(AuditEvent(
+                organization_id=receipt.organization_id,
+                actor_user_id=actor_user_id,
+                event_code=f"purchasing.quality.{outcome}",
+                entity_type="inventory_lot",
+                entity_id=lot.id,
+                details={
+                    "receipt_id": receipt.id,
+                    "receipt_line_id": line.id,
+                    "quantity": str(quantity),
+                    "memo": memo,
+                },
+            ))
+        receipt.status = "inspection_completed"
+        db.add(AuditEvent(
+            organization_id=receipt.organization_id,
+            actor_user_id=actor_user_id,
+            event_code="purchasing.goods.inspection_completed",
+            entity_type="purchase_receipt",
+            entity_id=receipt.id,
+            details=result,
+        ))
+        return result

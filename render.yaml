@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     region: oregon
-    buildCommand: python -m py_compile app.py portal.py gateway.py landing.py sana_foundation.py && python -m unittest discover -s tests -v
+    buildCommand: python -m py_compile app.py portal.py gateway.py landing.py sana_foundation.py sana_storage.py && python -m unittest discover -s tests -v
     startCommand: python gateway.py
     healthCheckPath: /healthz
     envVars:

@@ -33,3 +33,15 @@
 - PostgreSQL integration and end-to-end tests against a provisioned database.
 
 This increment is a backend domain/service foundation. It is not yet wired into the legacy demo screens or ready for live commercial operations.
+
+
+## Customer credit control — Migration 0011
+
+Credit enforcement is opt-in per customer account to preserve existing cash-sale workflows. Each enabled account has an explicit credit currency and limit. Before an order reserves inventory, the service calculates exposure from the customer's other open confirmed orders in that currency.
+
+- If projected exposure is within the limit, confirmation proceeds normally.
+- If the limit would be exceeded, or the order currency differs from the account's credit currency, the order moves to `pending_credit_approval` and no stock is reserved.
+- A manager can approve or reject the request only with a recorded reason; the actor, time and decision are audited.
+- An approved exception can then be confirmed and reserve stock; a rejected order cannot be confirmed.
+
+Current exposure includes confirmed, processing and partially delivered sales orders. It does not yet include posted invoices, payments, credit notes, overdue receivables or external guarantees; those will be integrated with the receivables/payables and invoicing engines before this is used as a complete credit-risk calculation.

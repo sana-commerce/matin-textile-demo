@@ -195,7 +195,7 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
     ]
     cards = []
     for permission, title, href, description in modules:
-        if has_permission(user_id, organization_id, permission, branch_id):
+        if has_permission(user_id, organization_id, permission, (branch_id if permission == "events.view" else None)):
             cards.append(f'<a href="{href}"><b>{_e(title)}</b><div class="small">{_e(description)}</div></a>')
     if not cards:
         cards.append('<div class="disabled">هنوز ماژول فعالی برای نقش شما در این محیط تعریف نشده است.</div>')

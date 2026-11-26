@@ -101,6 +101,31 @@ class InventoryCountIntegrationTests(unittest.TestCase):
             self.assertEqual(db.get(InventoryCount, count_id).status, "submitted")
             self.assertEqual(db.get(InventoryLot, self.lot_a).quantity_on_hand, Decimal("9.000"))
 
+
+    def test_full_location_count_detects_new_stock_received_after_snapshot(self):
+        count_id = create_inventory_count(
+            organization_id=self.org_id, location_id=self.location_id,
+            count_no="CNT-NEW-LOT",
+        )
+        record_inventory_count(
+            count_id=count_id, organization_id=self.org_id, lot_id=self.lot_a,
+            counted_quantity="10",
+        )
+        record_inventory_count(
+            count_id=count_id, organization_id=self.org_id, lot_id=self.lot_b,
+            counted_quantity="5",
+        )
+        receive_lot(
+            organization_id=self.org_id, stock_item_id=self.stock_id,
+            location_id=self.location_id, lot_code="COUNT-ROLL-NEW",
+            quantity="2",
+        )
+        submit_inventory_count(count_id=count_id, organization_id=self.org_id)
+        with self.assertRaises(InventoryRuleError):
+            post_inventory_count(count_id=count_id, organization_id=self.org_id)
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(InventoryCount, count_id).status, "submitted")
+
     def test_count_cannot_reduce_stock_below_active_reservations(self):
         count_id = create_inventory_count(
             organization_id=self.org_id, location_id=self.location_id,

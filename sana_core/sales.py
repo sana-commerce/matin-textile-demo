@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
-    AuditEvent, CustomerAccount, InventoryLot, InventoryReservation, JournalEntry, JournalLine,
-    LedgerAccount, Organization, Person, PriceList, PriceListItem, SalesDocumentSequence,
-    SalesInvoice, SalesInvoiceAccountingRule, SalesInvoiceLine, SalesOrder, SalesOrderLine,
-    SalesOrderLineReservation, StockItem,
+    AuditEvent, CustomerAccount, CustomerReceipt, CustomerReceiptAllocation, InventoryLot,
+    InventoryReservation, JournalEntry, JournalLine, LedgerAccount, Organization, Person,
+    PriceList, PriceListItem, SalesDocumentSequence, SalesInvoice, SalesInvoiceAccountingRule,
+    SalesInvoiceLine, SalesOrder, SalesOrderLine,
+    SalesOrderLineReservation, StockItem, new_id,
 )
 
 
@@ -76,17 +77,39 @@ def resolve_customer_price(
 
 
 
-def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
-    active_statuses = {"confirmed", "processing", "partially_delivered"}
-    exposure = int(db.scalar(select(
+
+
+def _customer_receivable_exposure(db, customer: CustomerAccount) -> int:
+    open_orders = int(db.scalar(select(
         func.coalesce(func.sum(SalesOrder.total_minor), 0)
+    ).outerjoin(
+        SalesInvoice, SalesInvoice.sales_order_id == SalesOrder.id
     ).where(
-        SalesOrder.organization_id == order.organization_id,
+        SalesOrder.organization_id == customer.organization_id,
         SalesOrder.customer_account_id == customer.id,
         SalesOrder.currency == customer.credit_currency,
-        SalesOrder.status.in_(active_statuses),
-        SalesOrder.id != order.id,
+        SalesOrder.status.in_({"confirmed", "processing", "partially_delivered"}),
+        SalesInvoice.id.is_(None),
     )) or 0)
+    invoices = list(db.scalars(select(SalesInvoice).where(
+        SalesInvoice.organization_id == customer.organization_id,
+        SalesInvoice.customer_account_id == customer.id,
+        SalesInvoice.currency == customer.credit_currency,
+        SalesInvoice.status.in_({"issued", "partially_paid"}),
+    )))
+    invoice_balance = 0
+    for invoice in invoices:
+        paid = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        invoice_balance += max(0, int(invoice.total_minor) - paid)
+    return open_orders + invoice_balance
+
+
+def _credit_position(db, order: SalesOrder, customer: CustomerAccount) -> dict:
+    exposure = _customer_receivable_exposure(db, customer)
+    if order.status in {"confirmed", "processing", "partially_delivered"} and order.currency == customer.credit_currency:
+        exposure = max(0, exposure - int(order.total_minor))
     same_currency = order.currency == customer.credit_currency
     order_total = int(order.total_minor)
     projected = exposure + order_total if same_currency else None
@@ -154,14 +177,7 @@ def get_customer_credit_summary(customer_account_id: str) -> dict:
         customer = db.get(CustomerAccount, customer_account_id)
         if customer is None:
             raise SalesRuleError("Customer account was not found.")
-        exposure = int(db.scalar(select(
-            func.coalesce(func.sum(SalesOrder.total_minor), 0)
-        ).where(
-            SalesOrder.organization_id == customer.organization_id,
-            SalesOrder.customer_account_id == customer.id,
-            SalesOrder.currency == customer.credit_currency,
-            SalesOrder.status.in_({"confirmed", "processing", "partially_delivered"}),
-        )) or 0)
+        exposure = _customer_receivable_exposure(db, customer)
         limit = int(customer.credit_limit_minor)
         return {
             "customer_account_id": customer.id,
@@ -612,6 +628,8 @@ def configure_sales_invoice_accounting(
     freight_revenue_account_id: str | None = None,
     commission_expense_account_id: str | None = None,
     commission_payable_account_id: str | None = None,
+    cash_account_id: str | None = None,
+    bank_account_id: str | None = None,
 ) -> str:
     """Configure ledger mappings per organization; no global account codes are assumed."""
     if receivable_account_id == sales_revenue_account_id:
@@ -624,6 +642,8 @@ def configure_sales_invoice_accounting(
         *([freight_revenue_account_id] if freight_revenue_account_id else []),
         *([commission_expense_account_id] if commission_expense_account_id else []),
         *([commission_payable_account_id] if commission_payable_account_id else []),
+        *([cash_account_id] if cash_account_id else []),
+        *([bank_account_id] if bank_account_id else []),
     }
     with session_scope() as db:
         accounts = list(db.scalars(select(LedgerAccount).where(
@@ -645,6 +665,8 @@ def configure_sales_invoice_accounting(
             "freight_revenue_account_id": freight_revenue_account_id,
             "commission_expense_account_id": commission_expense_account_id,
             "commission_payable_account_id": commission_payable_account_id,
+            "cash_account_id": cash_account_id,
+            "bank_account_id": bank_account_id,
             "is_active": True,
         }
         if rule is None:
@@ -787,3 +809,237 @@ def post_sales_invoice_journal(
             },
         ))
         return entry.id
+
+
+def record_customer_receipt(
+    *,
+    organization_id: str,
+    customer_account_id: str,
+    amount_minor: int,
+    currency: str,
+    method: str,
+    branch_id: str | None = None,
+    reference: str | None = None,
+    memo: str | None = None,
+    created_by: str | None = None,
+) -> str:
+    amount = int(amount_minor)
+    payment_method = method.strip().lower()
+    currency_code = currency.strip().upper()
+    if amount <= 0 or payment_method not in {"cash", "bank"} or not currency_code:
+        raise SalesRuleError("Receipt amount, currency and cash/bank method must be valid.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        organization = db.scalar(select(Organization).where(
+            Organization.id == organization_id
+        ).with_for_update())
+        if organization is None or not organization.is_active:
+            raise SalesRuleError("Active organization was not found.")
+        customer = db.scalar(select(CustomerAccount).where(
+            CustomerAccount.id == customer_account_id,
+            CustomerAccount.organization_id == organization_id,
+            CustomerAccount.is_active.is_(True),
+        ))
+        if customer is None:
+            raise SalesRuleError("Active customer account was not found.")
+        if branch_id:
+            from .models import Branch
+            branch = db.get(Branch, branch_id)
+            if branch is None or branch.organization_id != organization_id:
+                raise SalesRuleError("Receipt branch must belong to the organization.")
+        sequence = db.scalar(select(SalesDocumentSequence).where(
+            SalesDocumentSequence.organization_id == organization_id,
+            SalesDocumentSequence.document_type == "receipt",
+            SalesDocumentSequence.fiscal_year == now.year,
+            SalesDocumentSequence.branch_key == (branch_id or "GLOBAL"),
+        ).with_for_update())
+        if sequence is None:
+            sequence = SalesDocumentSequence(
+                organization_id=organization_id,
+                document_type="receipt",
+                fiscal_year=now.year,
+                branch_key=branch_id or "GLOBAL",
+                next_number=1,
+            )
+            db.add(sequence)
+            db.flush()
+        number = int(sequence.next_number)
+        sequence.next_number = number + 1
+        receipt = CustomerReceipt(
+            organization_id=organization_id,
+            branch_id=branch_id,
+            customer_account_id=customer_account_id,
+            receipt_no=f"{organization.code.upper()}-RCP-{now.year}-{number:06d}",
+            receipt_date=now,
+            method=payment_method,
+            amount_minor=amount,
+            currency=currency_code,
+            reference=reference,
+            memo=memo,
+            status="open",
+            created_by=created_by,
+        )
+        db.add(receipt)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=created_by,
+            event_code="sales.receipt.recorded",
+            entity_type="customer_receipt",
+            entity_id=receipt.id,
+            details={"receipt_no": receipt.receipt_no, "amount_minor": amount, "currency": currency_code, "method": payment_method},
+        ))
+        return receipt.id
+
+
+def allocate_customer_receipt(
+    *,
+    receipt_id: str,
+    invoice_id: str,
+    amount_minor: int,
+    allocated_by: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Allocate a cash/bank receipt to one invoice and post its settlement journal atomically."""
+    from .finance import validate_journal_lines
+
+    amount = int(amount_minor)
+    if amount <= 0:
+        raise SalesRuleError("Receipt allocation amount must be positive.")
+    with session_scope() as db:
+        receipt = db.scalar(select(CustomerReceipt).where(
+            CustomerReceipt.id == receipt_id
+        ).with_for_update())
+        invoice = db.scalar(select(SalesInvoice).where(
+            SalesInvoice.id == invoice_id
+        ).with_for_update())
+        if receipt is None or receipt.status not in {"open", "partially_allocated"}:
+            raise SalesRuleError("An open customer receipt was not found.")
+        if invoice is None or invoice.status not in {"issued", "partially_paid"}:
+            raise SalesRuleError("Only an issued or partially paid invoice can receive a payment.")
+        if receipt.organization_id != invoice.organization_id or receipt.customer_account_id != invoice.customer_account_id:
+            raise SalesRuleError("Receipt and invoice must belong to the same organization and customer.")
+        if receipt.currency != invoice.currency:
+            raise SalesRuleError("Receipt and invoice currencies do not match.")
+        existing_pair = db.scalar(select(CustomerReceiptAllocation.id).where(
+            CustomerReceiptAllocation.receipt_id == receipt.id,
+            CustomerReceiptAllocation.invoice_id == invoice.id,
+        ))
+        if existing_pair:
+            raise SalesRuleError("This receipt is already allocated to this invoice.")
+        receipt_allocated = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.receipt_id == receipt.id)) or 0)
+        invoice_paid = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)
+        if amount > int(receipt.amount_minor) - receipt_allocated:
+            raise SalesRuleError("Allocation exceeds the unallocated receipt balance.")
+        if amount > int(invoice.total_minor) - invoice_paid:
+            raise SalesRuleError("Allocation exceeds the invoice outstanding balance.")
+        rule = db.scalar(select(SalesInvoiceAccountingRule).where(
+            SalesInvoiceAccountingRule.organization_id == receipt.organization_id,
+            SalesInvoiceAccountingRule.is_active.is_(True),
+        ))
+        if rule is None:
+            raise SalesRuleError("Sales receipt accounting is not configured for this organization.")
+        payment_account_id = rule.cash_account_id if receipt.method == "cash" else rule.bank_account_id
+        if not payment_account_id:
+            raise SalesRuleError(f"A {receipt.method} account must be configured for customer receipts.")
+        accounts = {
+            account.id: account
+            for account in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_({payment_account_id, rule.receivable_account_id}),
+                LedgerAccount.organization_id == receipt.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))
+        }
+        if set(accounts) != {payment_account_id, rule.receivable_account_id}:
+            raise SalesRuleError("Receipt settlement accounts must be active and belong to the organization.")
+        if any(account.currency != receipt.currency for account in accounts.values()):
+            raise SalesRuleError("Receipt settlement account currency does not match the receipt.")
+        allocation_id = new_id()
+        lines = [
+            JournalLine(
+                account_id=payment_account_id,
+                description=f"Customer receipt {receipt.receipt_no}",
+                debit_minor=amount,
+                credit_minor=0,
+                currency=receipt.currency,
+            ),
+            JournalLine(
+                account_id=rule.receivable_account_id,
+                description=f"Settlement of invoice {invoice.invoice_no}",
+                debit_minor=0,
+                credit_minor=amount,
+                currency=receipt.currency,
+            ),
+        ]
+        validate_journal_lines(lines)
+        entry = JournalEntry(
+            organization_id=receipt.organization_id,
+            branch_id=receipt.branch_id,
+            entry_no=f"RC-{allocation_id[:28]}",
+            entry_date=receipt.receipt_date,
+            description=f"Receipt {receipt.receipt_no} allocated to {invoice.invoice_no}",
+            status="draft",
+            source_type="customer_receipt_allocation",
+            source_id=allocation_id,
+            created_by=allocated_by,
+        )
+        db.add(entry)
+        db.flush()
+        for line in lines:
+            line.journal_entry_id = entry.id
+            db.add(line)
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        allocation = CustomerReceiptAllocation(
+            id=allocation_id,
+            receipt_id=receipt.id,
+            invoice_id=invoice.id,
+            amount_minor=amount,
+            journal_entry_id=entry.id,
+            allocated_at=datetime.now(timezone.utc),
+            allocated_by=allocated_by,
+            memo=memo,
+        )
+        db.add(allocation)
+        new_receipt_allocated = receipt_allocated + amount
+        receipt.status = "partially_allocated" if new_receipt_allocated < int(receipt.amount_minor) else "allocated"
+        invoice_paid += amount
+        invoice.status = "paid" if invoice_paid == int(invoice.total_minor) else "partially_paid"
+        db.add(AuditEvent(
+            organization_id=receipt.organization_id,
+            actor_user_id=allocated_by,
+            event_code="sales.receipt.allocated",
+            entity_type="customer_receipt",
+            entity_id=receipt.id,
+            details={
+                "invoice_id": invoice.id,
+                "invoice_no": invoice.invoice_no,
+                "amount_minor": amount,
+                "journal_entry_id": entry.id,
+                "invoice_paid_minor": invoice_paid,
+            },
+        ))
+        return allocation.id
+
+
+def get_customer_receipt_summary(receipt_id: str) -> dict:
+    with session_scope() as db:
+        receipt = db.get(CustomerReceipt, receipt_id)
+        if receipt is None:
+            raise SalesRuleError("Customer receipt was not found.")
+        allocated = int(db.scalar(select(
+            func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
+        ).where(CustomerReceiptAllocation.receipt_id == receipt.id)) or 0)
+        return {
+            "receipt_no": receipt.receipt_no,
+            "status": receipt.status,
+            "amount_minor": int(receipt.amount_minor),
+            "allocated_minor": allocated,
+            "unallocated_minor": int(receipt.amount_minor) - allocated,
+            "currency": receipt.currency,
+            "method": receipt.method,
+        }

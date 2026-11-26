@@ -82,3 +82,12 @@ This is the initial production domain/service layer, not yet connected to live U
 
 
 The subcontracting cost report also resolves the linked supplier-bill line and displays the actual invoiced amount, invoice number/status and variance against the dispatch estimate. Only a non-cancelled supplier bill is treated as an active invoice match; a draft invoice is shown as draft and is not represented as a posted payable.
+
+
+## Subcontractor service cost capitalization — increment 0010
+
+- An optional organization-level production WIP asset account can be configured in supplier accounting mappings.
+- When a supplier bill is posted, the actual amount on each dispatch-linked line is debited to the WIP asset account; ordinary bill lines remain debited to purchase expense.
+- The supplier payable is credited for the full bill total and tax treatment remains unchanged.
+- This creates the accounting-side WIP cost entry and preserves the dispatch-to-production-order reference through the bill line.
+- It is not yet a full per-roll valuation or finished-goods cost transfer: material costs, labor/overhead allocation, WIP-to-finished-goods release and production variance settlement remain future work.

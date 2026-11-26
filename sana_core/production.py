@@ -8,7 +8,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, ProductionMaterialRequirement,
     ProductionOperation, ProductionOrder, ProductionOutputReceipt, SalesOrder,
-    StockItem, StockLocation,
+    StockItem, StockLocation, InventoryReservation,
 )
 
 
@@ -193,6 +193,151 @@ def release_production_order(*, production_order_id: str, actor_user_id: str | N
         ))
 
 
+
+def reserve_production_materials(
+    *, production_order_id: str, actor_user_id: str | None = None,
+) -> dict:
+    """Reserve FIFO available lots for every material requirement atomically."""
+    with session_scope() as db:
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == production_order_id
+        ).with_for_update())
+        if order is None or order.status not in {"draft", "released"}:
+            raise ProductionRuleError("Materials can only be reserved for a draft or released production order.")
+        requirements = list(db.scalars(select(ProductionMaterialRequirement).where(
+            ProductionMaterialRequirement.production_order_id == order.id
+        ).with_for_update()))
+        if not requirements:
+            return {"reservations_created": 0, "reserved_by_requirement": {}}
+        plan, virtual_reserved = [], {}
+        for requirement in requirements:
+            active = list(db.scalars(select(InventoryReservation).where(
+                InventoryReservation.organization_id == order.organization_id,
+                InventoryReservation.reserved_for_type == "production_material_requirement",
+                InventoryReservation.reserved_for_id == requirement.id,
+                InventoryReservation.status == "active",
+            )))
+            already_reserved = sum((Decimal(str(row.quantity)) for row in active), Decimal("0"))
+            remaining = Decimal(str(requirement.required_quantity)) - Decimal(str(requirement.issued_quantity)) - already_reserved
+            if remaining < 0:
+                raise ProductionRuleError("Issued and reserved material exceeds the production requirement.")
+            if remaining == 0:
+                continue
+            lots = list(db.scalars(select(InventoryLot).where(
+                InventoryLot.organization_id == order.organization_id,
+                InventoryLot.stock_item_id == requirement.stock_item_id,
+                InventoryLot.quality_status == "available",
+            ).order_by(InventoryLot.received_at.asc(), InventoryLot.lot_code.asc()).with_for_update()))
+            for lot in lots:
+                virtual = virtual_reserved.get(lot.id, Decimal("0"))
+                available = Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)) - virtual
+                if available <= 0:
+                    continue
+                take = min(remaining, available)
+                if take > 0:
+                    plan.append((requirement, lot, take))
+                    virtual_reserved[lot.id] = virtual + take
+                    remaining -= take
+                if remaining == 0:
+                    break
+            if remaining > 0:
+                raise ProductionRuleError(
+                    f"Insufficient quality-approved stock to reserve material requirement {requirement.id}."
+                )
+        reserved_by_requirement = {}
+        for requirement, lot, amount in plan:
+            lot.quantity_reserved = Decimal(str(lot.quantity_reserved)) + amount
+            reservation = InventoryReservation(
+                organization_id=order.organization_id, lot_id=lot.id,
+                quantity=amount, reserved_for_type="production_material_requirement",
+                reserved_for_id=requirement.id, status="active",
+                created_by=actor_user_id,
+            )
+            db.add(reservation)
+            reserved_by_requirement[requirement.id] = (
+                reserved_by_requirement.get(requirement.id, Decimal("0")) + amount
+            )
+        db.add(AuditEvent(
+            organization_id=order.organization_id, actor_user_id=actor_user_id,
+            event_code="production.materials.reserved",
+            entity_type="production_order", entity_id=order.id,
+            details={"reservation_count": len(plan),
+                     "reserved_by_requirement": {key: str(value) for key, value in reserved_by_requirement.items()}},
+        ))
+        return {
+            "reservations_created": len(plan),
+            "reserved_by_requirement": {key: str(value) for key, value in reserved_by_requirement.items()},
+        }
+
+
+def issue_production_materials(
+    *, production_order_id: str, actor_user_id: str | None = None,
+) -> dict:
+    """Consume reserved FIFO material lots into production in one atomic posting."""
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == production_order_id
+        ).with_for_update())
+        if order is None or order.status != "released":
+            raise ProductionRuleError("Materials can only be issued to a released production order.")
+        requirements = list(db.scalars(select(ProductionMaterialRequirement).where(
+            ProductionMaterialRequirement.production_order_id == order.id
+        ).with_for_update()))
+        issued_by_requirement = {}
+        issue_plan = []
+        for requirement in requirements:
+            already_issued = Decimal(str(requirement.issued_quantity))
+            remaining = Decimal(str(requirement.required_quantity)) - already_issued
+            if remaining <= 0:
+                continue
+            reservations = list(db.scalars(select(InventoryReservation).where(
+                InventoryReservation.organization_id == order.organization_id,
+                InventoryReservation.reserved_for_type == "production_material_requirement",
+                InventoryReservation.reserved_for_id == requirement.id,
+                InventoryReservation.status == "active",
+            ).with_for_update()))
+            reserved_total = sum((Decimal(str(row.quantity)) for row in reservations), Decimal("0"))
+            if reserved_total != remaining:
+                raise ProductionRuleError("Every remaining material requirement must be fully reserved before issue.")
+            for reservation in reservations:
+                lot = db.scalar(select(InventoryLot).where(
+                    InventoryLot.id == reservation.lot_id,
+                    InventoryLot.organization_id == order.organization_id,
+                ).with_for_update())
+                amount = Decimal(str(reservation.quantity))
+                if lot is None or Decimal(str(lot.quantity_reserved)) < amount or Decimal(str(lot.quantity_on_hand)) < amount:
+                    raise ProductionRuleError("Reserved material balance is inconsistent; issue was blocked.")
+                issue_plan.append((requirement, reservation, lot, amount))
+                issued_by_requirement[requirement.id] = (
+                    issued_by_requirement.get(requirement.id, Decimal("0")) + amount
+                )
+        for requirement, reservation, lot, amount in issue_plan:
+            lot.quantity_reserved = Decimal(str(lot.quantity_reserved)) - amount
+            lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount
+            reservation.status = "fulfilled"
+            db.add(InventoryMovement(
+                organization_id=order.organization_id, lot_id=lot.id,
+                movement_type="production_issue", quantity_delta=-amount,
+                from_location_id=lot.location_id,
+                source_type="production_material_requirement",
+                source_id=requirement.id, occurred_at=now,
+                actor_user_id=actor_user_id,
+                memo=f"Material issued to production order {order.order_no}",
+            ))
+        for requirement in requirements:
+            amount = issued_by_requirement.get(requirement.id, Decimal("0"))
+            if amount:
+                requirement.issued_quantity = Decimal(str(requirement.issued_quantity)) + amount
+        db.add(AuditEvent(
+            organization_id=order.organization_id, actor_user_id=actor_user_id,
+            event_code="production.materials.issued",
+            entity_type="production_order", entity_id=order.id,
+            details={"issued_by_requirement": {key: str(value) for key, value in issued_by_requirement.items()}},
+        ))
+        return {key: str(value) for key, value in issued_by_requirement.items()}
+
+
 def start_production_operation(*, operation_id: str, actor_user_id: str | None = None) -> None:
     with session_scope() as db:
         operation = db.scalar(select(ProductionOperation).where(
@@ -207,6 +352,13 @@ def start_production_operation(*, operation_id: str, actor_user_id: str | None =
             raise ProductionRuleError("Production order is not released for work.")
         if operation.status != "pending":
             raise ProductionRuleError("Only pending operations can be started.")
+        if operation.sequence_no == 1:
+            requirements = list(db.scalars(select(ProductionMaterialRequirement).where(
+                ProductionMaterialRequirement.production_order_id == order.id
+            )))
+            if any(Decimal(str(row.issued_quantity)) < Decimal(str(row.required_quantity))
+                   for row in requirements):
+                raise ProductionRuleError("All planned materials must be issued before the first operation starts.")
         previous = db.scalar(select(ProductionOperation).where(
             ProductionOperation.production_order_id == order.id,
             ProductionOperation.sequence_no == operation.sequence_no - 1,

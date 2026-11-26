@@ -8,7 +8,7 @@ from .models import (
     AuditEvent, InventoryLot, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
-    SupplierCreditNote, SupplierReturn, TreasuryCheck, Person,
+    SupplierCreditNote, SupplierReturn, SupplierReturnLine, TreasuryCheck, Person,
 )
 
 

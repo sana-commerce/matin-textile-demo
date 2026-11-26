@@ -104,6 +104,10 @@ def create_users_wsgi_app():
         row_html = ""
         for row in rows:
             active_label = "فعال" if row["membership_active"] else "غیرفعال"
+            row_branch_options = '<option value="" ' + ('selected' if row["scope_branch_id"] is None else '') + '>همه شعب سازمان</option>' + "".join(
+                f'<option value="{_e(bid)}" {"selected" if bid == row["scope_branch_id"] else ""}>{_e(name)}</option>'
+                for bid, name in (edit_branches if can_manage and branch_id is None else [])
+            )
             account_label = "فعال" if row["active"] else "حساب غیرفعال"
             actions = ""
             if can_manage:
@@ -119,7 +123,7 @@ def create_users_wsgi_app():
 <label>شماره تماس این کسب‌وکار</label><input name="phone" maxlength="40" value="{_e(row["phone"] or "")}">
 <label>ایمیل این کسب‌وکار</label><input name="email" type="email" maxlength="254" value="{_e(row["email"] or "")}">
 <label>نقش</label><select name="role_id" aria-label="نقش جدید">{edit_options}</select>
-{f'<label>محدوده شعبه</label><select name="target_branch_id">{edit_branch_options}</select>' if branch_id is None else '<p class="small">محدوده شعبه قابل تغییر توسط مدیر شعبه نیست.</p>'}
+{f'<label>محدوده شعبه</label><select name="target_branch_id">{row_branch_options}</select>' if branch_id is None else '<p class="small">محدوده شعبه قابل تغییر توسط مدیر شعبه نیست.</p>'}
 <button type="submit">ذخیره تغییرات</button></form></details>''' if edit_options else ""
                 state_op = "deactivate" if row["membership_active"] else "reactivate"
                 state_label = "غیرفعال‌سازی عضویت" if row["membership_active"] else "فعال‌سازی مجدد"

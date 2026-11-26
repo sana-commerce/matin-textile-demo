@@ -102,11 +102,14 @@ def configure_supplier_accounting_rule(
     *, organization_id: str, accounts_payable_account_id: str,
     purchase_expense_account_id: str, tax_receivable_account_id: str | None = None,
     cash_account_id: str | None = None, bank_account_id: str | None = None,
+    production_wip_account_id: str | None = None,
 ) -> str:
     ids = {accounts_payable_account_id, purchase_expense_account_id}
-    ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id] if x)
+    ids.update(x for x in [tax_receivable_account_id, cash_account_id, bank_account_id, production_wip_account_id] if x)
     if accounts_payable_account_id == purchase_expense_account_id:
         raise PayablesRuleError("Accounts payable and purchase expense must be different ledger accounts.")
+    if production_wip_account_id and production_wip_account_id in {accounts_payable_account_id, purchase_expense_account_id}:
+        raise PayablesRuleError("Production WIP must use a separate asset account.")
     with session_scope() as db:
         accounts = list(db.scalars(select(LedgerAccount).where(
             LedgerAccount.id.in_(ids), LedgerAccount.organization_id == organization_id,
@@ -117,6 +120,8 @@ def configure_supplier_accounting_rule(
         currencies = {a.currency for a in accounts}
         if len(currencies) != 1:
             raise PayablesRuleError("All supplier accounting mappings must use one currency.")
+        if production_wip_account_id and next(a for a in accounts if a.id == production_wip_account_id).account_type != "asset":
+            raise PayablesRuleError("The production WIP account must be an asset account.")
         rule = db.scalar(select(SupplierAccountingRule).where(
             SupplierAccountingRule.organization_id == organization_id
         ).with_for_update())
@@ -124,6 +129,7 @@ def configure_supplier_accounting_rule(
             rule = SupplierAccountingRule(organization_id=organization_id,
                 accounts_payable_account_id=accounts_payable_account_id,
                 purchase_expense_account_id=purchase_expense_account_id,
+                production_wip_account_id=production_wip_account_id,
                 tax_receivable_account_id=tax_receivable_account_id,
                 cash_account_id=cash_account_id, bank_account_id=bank_account_id,
                 is_active=True)
@@ -131,6 +137,7 @@ def configure_supplier_accounting_rule(
         else:
             rule.accounts_payable_account_id = accounts_payable_account_id
             rule.purchase_expense_account_id = purchase_expense_account_id
+            rule.production_wip_account_id = production_wip_account_id
             rule.tax_receivable_account_id = tax_receivable_account_id
             rule.cash_account_id = cash_account_id
             rule.bank_account_id = bank_account_id
@@ -262,13 +269,19 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             SupplierAccountingRule.is_active.is_(True)))
         if rule is None:
             raise PayablesRuleError("Configure supplier accounting mappings before posting bills.")
+        mapped_ids = {rule.accounts_payable_account_id, rule.purchase_expense_account_id}
+        mapped_ids.update(x for x in [rule.tax_receivable_account_id, rule.production_wip_account_id] if x)
         accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
-            LedgerAccount.id.in_({rule.accounts_payable_account_id,
-                rule.purchase_expense_account_id, *([rule.tax_receivable_account_id] if rule.tax_receivable_account_id else [])}),
+            LedgerAccount.id.in_(mapped_ids),
             LedgerAccount.organization_id == bill.organization_id,
             LedgerAccount.is_active.is_(True)))}
         if rule.accounts_payable_account_id not in accounts or rule.purchase_expense_account_id not in accounts:
             raise PayablesRuleError("AP and purchase expense accounts must be active in this organization.")
+        if rule.production_wip_account_id and (
+            rule.production_wip_account_id not in accounts
+            or accounts[rule.production_wip_account_id].account_type != "asset"
+        ):
+            raise PayablesRuleError("Production WIP asset account must be active in this organization.")
         if any(a.currency != bill.currency for a in accounts.values()):
             raise PayablesRuleError("Bill currency must match all mapped ledger accounts.")
         if bill.tax_minor and (not rule.tax_receivable_account_id or rule.tax_receivable_account_id not in accounts):
@@ -279,9 +292,25 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
             source_type="supplier_bill", source_id=bill.id, created_by=created_by)
         db.add(entry)
         db.flush()
-        db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.purchase_expense_account_id,
-            description="Supplier purchases", debit_minor=bill.subtotal_minor,
-            credit_minor=0, currency=bill.currency))
+        bill_lines = list(db.scalars(select(SupplierBillLine).where(
+            SupplierBillLine.supplier_bill_id == bill.id
+        )))
+        wip_cost_minor = 0
+        if rule.production_wip_account_id:
+            wip_cost_minor = sum(
+                line.line_total_minor for line in bill_lines
+                if line.production_subcontractor_dispatch_id is not None
+            )
+        expense_cost_minor = bill.subtotal_minor - wip_cost_minor
+        if wip_cost_minor:
+            db.add(JournalLine(journal_entry_id=entry.id,
+                account_id=rule.production_wip_account_id,
+                description="Outsourced production work-in-progress",
+                debit_minor=wip_cost_minor, credit_minor=0, currency=bill.currency))
+        if expense_cost_minor:
+            db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.purchase_expense_account_id,
+                description="Supplier purchases", debit_minor=expense_cost_minor,
+                credit_minor=0, currency=bill.currency))
         if bill.tax_minor:
             db.add(JournalLine(journal_entry_id=entry.id, account_id=rule.tax_receivable_account_id,
                 description="Recoverable purchase tax", debit_minor=bill.tax_minor,
@@ -295,7 +324,8 @@ def post_supplier_bill(bill_id: str, created_by: str | None = None) -> str:
         entry.posted_at = datetime.now(timezone.utc)
         db.add(AuditEvent(organization_id=bill.organization_id, actor_user_id=created_by,
             event_code="payables.supplier_bill.posted", entity_type="supplier_bill",
-            entity_id=bill.id, details={"journal_entry_id": entry.id, "total_minor": bill.total_minor}))
+            entity_id=bill.id, details={"journal_entry_id": entry.id, "total_minor": bill.total_minor,
+                "production_wip_minor": wip_cost_minor, "purchase_expense_minor": expense_cost_minor}))
         return entry.id
 
 

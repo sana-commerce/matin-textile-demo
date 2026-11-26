@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from sana_core import events, security, user_admin, user_security
 from sana_core.models import (
-    Base, Membership, Organization, Permission, Role, RolePermission, User, UserSession,
+    Base, Branch, Membership, Organization, Permission, Role, RolePermission, User, UserSession,
 )
 from sana_core.security import hash_password, verify_password
 from sana_core.user_security import (
@@ -157,4 +157,70 @@ def test_new_user_security_state_requires_first_login_password_change(monkeypatc
     with scope() as db:
         db.add(UserSecurityState(user_id=ids["shared"], must_change_password=True))
     assert requires_password_change(ids["shared"]) is True
+    engine.dispose()
+
+
+def test_membership_profile_overrides_are_local_to_one_business(monkeypatch):
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    user_admin.update_membership(
+        actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
+        membership_id=ids["shared_a"], display_name="نام مخصوص سازمان الف",
+        phone="09120000001", email="a@example.test",
+    )
+    with scope() as db:
+        a = db.get(Membership, ids["shared_a"])
+        b = db.get(Membership, ids["shared_b"])
+        assert a.display_name_override == "نام مخصوص سازمان الف"
+        assert a.phone_override == "09120000001"
+        assert a.email_override == "a@example.test"
+        assert b.display_name_override is None
+        assert b.phone_override is None
+    engine.dispose()
+
+
+def test_organization_manager_can_move_membership_to_its_own_branch(monkeypatch):
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    with scope() as db:
+        branch = Branch(organization_id=ids["org_a"], code="A-1", name="Branch A1")
+        db.add(branch)
+        db.flush()
+        branch_id = branch.id
+    user_admin.update_membership(
+        actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
+        membership_id=ids["shared_a"], target_branch_id=branch_id,
+    )
+    with scope() as db:
+        assert db.get(Membership, ids["shared_a"]).branch_id == branch_id
+        assert db.get(Membership, ids["shared_b"]).branch_id is None
+    engine.dispose()
+
+
+def test_password_reset_code_is_sent_to_membership_contact_without_exposing_it(monkeypatch):
+    from sana_core import config, sms
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    with scope() as db:
+        membership = db.get(Membership, ids["shared_a"])
+        membership.phone_override = "09123456789"
+    monkeypatch.setattr(config, "settings", lambda: SimpleNamespace(
+        sms_ir_api_key="test-key", sms_ir_reset_template_id=123456,
+        sms_ir_reset_parameter_name="CODE", sms_ir_timeout_seconds=5,
+    ))
+    sent = {}
+    def fake_send(**kwargs):
+        sent.update(kwargs)
+        return "sms-message-1"
+    monkeypatch.setattr(sms, "send_verification_code", fake_send)
+    masked = user_security.send_password_reset_code(
+        actor_id=ids["manager"], organization_id=ids["org_a"],
+        target_user_id=ids["shared"],
+    )
+    assert masked.endswith("6789")
+    assert len(sent["value"]) == 8 and sent["value"].isdigit()
+    assert sent["mobile"] == "09123456789"
+    with pytest.raises(PasswordRecoveryError):
+        consume_password_reset(token="wrong-code", new_password="new-password-12345")
+    consume_password_reset(token=sent["value"], new_password="new-password-12345")
     engine.dispose()

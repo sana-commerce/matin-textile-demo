@@ -9,6 +9,7 @@ def create_users_wsgi_app():
     from .models import Branch
     from .security import verify_csrf
     from .user_admin import UserAdminError, assignable_roles, create_or_assign_user, list_users, update_membership
+    from .user_security import PasswordRecoveryError, send_password_reset_code
 
     def application(environ, start_response):
         user_id = environ.get("sana.user_id")
@@ -44,6 +45,12 @@ def create_users_wsgi_app():
                         target_branch_id=(branch_id if branch_id else (form.get("target_branch_id") or None)),
                     )
                     success = "کاربر یا عضویت او با موفقیت ثبت شد."
+                elif operation == "password_reset":
+                    masked = send_password_reset_code(
+                        actor_id=user_id, organization_id=organization_id,
+                        branch_id=branch_id, target_user_id=form.get("target_user_id", ""),
+                    )
+                    success = f"کد بازیابی به شماره ثبت‌شده {masked} ارسال شد و ۳۰ دقیقه اعتبار دارد."
                 elif operation in {"update", "deactivate", "reactivate"}:
                     update_membership(
                         actor_id=user_id, organization_id=organization_id,
@@ -119,7 +126,10 @@ def create_users_wsgi_app():
                 state_form = f'''<form method="post" action="/manage/users" class="inline-form">
 <input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="{state_op}">
 <input type="hidden" name="membership_id" value="{_e(row["membership_id"])}"><button type="submit" class="secondary">{state_label}</button></form>'''
-                actions = edit_form + state_form
+                reset_form = f'''<form method="post" action="/manage/users" class="inline-form">
+<input type="hidden" name="csrf_token" value="{_e(csrf_cookie)}"><input type="hidden" name="operation" value="password_reset">
+<input type="hidden" name="target_user_id" value="{_e(row["user_id"])}"><button type="submit" class="secondary">ارسال کد بازیابی</button></form>'''
+                actions = edit_form + state_form + reset_form
             row_html += f'<tr><td>{_e(row["username"])}</td><td>{_e(row["display_name"])}</td><td>{_e(row["phone"] or "—")}<br>{_e(row["email"] or "")}</td><td>{_e(row["role"])}</td><td>{_e(row["branch"])}</td><td>{active_label} / {account_label}</td><td>{actions}</td></tr>'
         row_html = row_html or '<tr><td colspan="7">کاربری برای نمایش وجود ندارد یا مجوز مشاهده فهرست صادر نشده است.</td></tr>'
 

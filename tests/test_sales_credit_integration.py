@@ -10,7 +10,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, CustomerAccount, CustomerReceipt, InventoryLot, InventoryReservation,
     JournalEntry, JournalLine, LedgerAccount, Organization, Person, SalesInvoice,
-    SalesInvoiceLine, SalesOrder, SalesReturn,
+    SalesInvoiceLine, SalesOrder, SalesReturn, SalesReturnLine,
     StockItem, StockLocation,
 )
 from sana_core.sales import (
@@ -352,9 +352,7 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         invoice_id = issue_sales_invoice(order_id=order_id)
         post_sales_invoice_journal(invoice_id=invoice_id)
         with db_module.session_scope() as db:
-            invoice_line_id = db.scalar(select(SalesInvoiceLine.id).where(
-                SalesInvoiceLine.sales_order_id == order_id
-            )) if False else db.scalar(
+            invoice_line_id = db.scalar(
                 select(SalesInvoiceLine.id).where(SalesInvoiceLine.invoice_id == invoice_id)
             )
         return_id = receive_sales_return(

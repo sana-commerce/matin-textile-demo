@@ -279,7 +279,7 @@ def complete_production_operation(
                 StockLocation.id == output_location_id,
                 StockLocation.organization_id == order.organization_id,
                 StockLocation.is_active.is_(True),
-            ))
+            ).with_for_update())
             if location is None:
                 raise ProductionRuleError("Output location must be active and belong to this organization.")
             lot = InventoryLot(

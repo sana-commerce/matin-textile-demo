@@ -187,7 +187,7 @@ org.addEventListener('change',loadBranches);if(org.value)loadBranches();
     return _page("انتخاب کسب‌وکار", content)
 
 
-def _dashboard(user_id, organization_id, branch_id, org_name, branch_name):
+def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_token):
     modules = [
         ("reports.view", "گزارش‌های مدیریتی", "/manage/reports", "گزارش‌ها و خروجی Excel/PDF"),
         ("events.view", "رویدادها و سوابق فعالیت", "/manage/events", "ردپای فعالیت کاربران و سامانه"),
@@ -201,7 +201,7 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name):
     branch_label = branch_name or "همه شعب مجاز"
     content = f"""
 <header class="top card"><div class="brand"><div class="mark">S</div><div><h1 style="margin:0">SANA | پنل مدیریت</h1><div class="muted">محیط یکپارچه مدیریت کسب‌وکار</div></div></div>
-<form method="post" action="/manage/logout"><input type="hidden" name="csrf_token" value="{_e(_cookie_value_from_context_placeholder)}"><button>خروج امن</button></form></header>
+<form method="post" action="/manage/logout"><input type="hidden" name="csrf_token" value="{_e(csrf_token)}"><button>خروج امن</button></form></header>
 <section class="card"><div class="top"><div><div class="small">محیط فعال</div><h2 style="margin:2px 0">{_e(org_name)}</h2><div class="muted">شعبه: {_e(branch_label)}</div></div><a class="button" href="/manage/select">تغییر کسب‌وکار / شعبه</a></div></section>
 <section class="grid"><div class="card"><div class="small">وضعیت نشست</div><div class="metric">فعال</div><div class="small">ورود پایدار SANA</div></div><div class="card"><div class="small">محدوده دسترسی</div><div class="metric">محدود و کنترل‌شده</div><div class="small">بر اساس عضویت و نقش</div></div></section>
 <section class="card"><h2>ماژول‌های در دسترس</h2><nav class="menu">{''.join(cards)}</nav></section>
@@ -304,7 +304,7 @@ def create_management_wsgi_app():
                 branch = db.get(Branch, context.get("branch_id")) if context.get("branch_id") else None
             if not org or not org.is_active:
                 return _reply(start_response, 403, _page("دسترسی رد شد", "کسب‌وکار فعال در دسترس نیست."))
-            return _reply(start_response, 200, _dashboard(user_id, org.id, context.get("branch_id"), org.display_name, branch.name if branch else ""))
+            return _reply(start_response, 200, _dashboard(user_id, org.id, context.get("branch_id"), org.display_name, branch.name if branch else "", csrf_cookie or ""))
 
         if path.startswith("/manage/reports") or path == "/manage/events":
             if not context.get("organization_id"):

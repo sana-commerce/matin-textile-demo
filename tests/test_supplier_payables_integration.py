@@ -293,6 +293,13 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                     "unit_price_minor": 1000, "purchase_order_line_id": po_line_id}],
         )
         post_supplier_bill(bill_id)
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, supplier_return_id=return_id,
+                credit_note_no="CN-AP-RETURN-OVER", issued_at=now,
+                subtotal_minor=2001, memo="Overstated return credit",
+            )
         note_id = create_supplier_credit_note(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_bill_id=bill_id, supplier_return_id=return_id,

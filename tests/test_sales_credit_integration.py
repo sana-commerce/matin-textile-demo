@@ -403,6 +403,79 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
                 lines=[{"invoice_line_id": invoice_line_id, "quantity": "2.000"}],
             )
 
+    def test_partial_returns_prorate_discount_and_tax_without_rounding_drift(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=10000,
+            credit_currency="IRR",
+            enabled=False,
+        )
+        account_ids = {}
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(select(Organization.id).where(
+                Organization.code == "CREDIT-TEST"
+            ))
+            for code, title, account_type in [
+                ("AR-PR", "Receivable", "asset"),
+                ("REV-PR", "Sales revenue", "revenue"),
+                ("TAX-PR", "Tax payable", "liability"),
+            ]:
+                account = LedgerAccount(
+                    organization_id=organization_id,
+                    code=code,
+                    title=title,
+                    account_type=account_type,
+                    currency="IRR",
+                )
+                db.add(account)
+                db.flush()
+                account_ids[code] = account.id
+            location_id = db.scalar(select(StockLocation.id).where(
+                StockLocation.organization_id == organization_id
+            ))
+        configure_sales_invoice_accounting(
+            organization_id=organization_id,
+            receivable_account_id=account_ids["AR-PR"],
+            sales_revenue_account_id=account_ids["REV-PR"],
+            tax_payable_account_id=account_ids["TAX-PR"],
+        )
+        order_id = self._new_order(order_no="ORD-RETURN-PR", qty="2", price=7500)
+        confirm_sales_order(order_id=order_id)
+        invoice_id = issue_sales_invoice(
+            order_id=order_id,
+            discount_minor=1000,
+            tax_rate_bps=900,
+        )
+        post_sales_invoice_journal(invoice_id=invoice_id)
+        with db_module.session_scope() as db:
+            invoice_line_id = db.scalar(
+                select(SalesInvoiceLine.id).where(SalesInvoiceLine.invoice_id == invoice_id)
+            )
+        return_ids = []
+        for decision in ("restock", "quarantine"):
+            return_id = receive_sales_return(
+                invoice_id=invoice_id,
+                location_id=location_id,
+                reason="Partial uncut roll return",
+                lines=[{"invoice_line_id": invoice_line_id, "quantity": "1.000"}],
+            )
+            return_ids.append(return_id)
+            complete_sales_return_inspection(
+                return_id=return_id,
+                decision=decision,
+                reason="Inspection decision recorded for partial return",
+            )
+        with db_module.session_scope() as db:
+            returns = [db.get(SalesReturn, return_id) for return_id in return_ids]
+            self.assertEqual([row.discount_minor for row in returns], [500, 500])
+            self.assertEqual([row.tax_minor for row in returns], [630, 630])
+            self.assertEqual([row.total_minor for row in returns], [7630, 7630])
+            self.assertEqual(sum(row.total_minor for row in returns), 15260)
+        invoice = get_sales_invoice(invoice_id)
+        self.assertEqual(invoice["credited_minor"], 15260)
+        self.assertEqual(invoice["outstanding_minor"], 0)
+        self.assertEqual(invoice["status"], "credited")
+
     def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
         configure_customer_credit_terms(
             customer_account_id=self.customer_id,

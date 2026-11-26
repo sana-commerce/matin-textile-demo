@@ -40,6 +40,7 @@ def create_session(
         db.add(UserSession(user_id=user_id, token_hash=_digest(raw_token), csrf_hash=_digest(csrf_token),
                            created_at=now, expires_at=now + timedelta(seconds=settings().session_ttl_seconds),
                            ip_address=ip_address, user_agent=(user_agent or "")[:500] or None))
+        db.execute(update(User).where(User.id == user_id).values(last_login_at=now))
     record_event(
         organization_id=organization_id, actor_user_id=user_id, actor_type=actor_type,
         event_code="auth.login.success", category="security", source="web",
@@ -163,7 +164,14 @@ def set_session_context(
                 return False
         session.active_organization_id = organization_id
         session.active_branch_id = branch_id
-        return True
+    record_event(
+        organization_id=organization_id, branch_id=branch_id,
+        actor_user_id=user_id, actor_type="employee",
+        event_code="auth.organization.selected", category="security",
+        source="web", outcome="success",
+        details={"session_action": "scope_selected"},
+    )
+    return True
 
 # Brute-force protection is deliberately independent of user existence. This avoids
 # disclosing whether a username is registered and limits both account/IP pairs and

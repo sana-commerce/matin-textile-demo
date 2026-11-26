@@ -154,3 +154,14 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - A variance account is mandatory only when a variance exists and raw-material inventory capitalization is enabled. This prevents silently hiding supplier price differences in stock value or ordinary purchase expense.
 - Quantity eligibility remains limited to quality-accepted receipt quantities not already covered by posted supplier invoices. Tax remains separately mapped.
 - This increment handles purchase price differences only. Freight, insurance, customs and other landed costs require a separate allocation workflow across accepted receipt lots and must be carried into later material issue valuations before being treated as fully capitalized.
+
+
+## Freight, insurance and customs landed-cost capitalization — increment 0017
+
+- `allocate_purchase_landed_cost(...)` records a separately referenced freight, insurance, customs or similar landed-cost charge against one fully inspected purchase receipt.
+- The charge is allocated across quality-accepted receipt lines in proportion to accepted quantity. Integer minor currency units are distributed with a deterministic largest-remainder rule, so allocations sum exactly to the entered charge.
+- The accounting entry debits raw-material inventory and credits purchase expense, reclassifying the already-recognized landed-cost charge rather than creating a second payable or duplicating the supplier invoice.
+- The allocated amount per accepted unit is stored at six decimal places on the receipt line. Production material issue valuation adds this rate to the PO-based material unit cost, so landed costs flow into WIP and downstream production costing.
+- Allocation is blocked if any lot from the receipt has already been issued to production; this prevents retroactive valuation changes to material already consumed.
+- The service requires an active raw-material inventory asset and purchase-expense account in the same currency. It is idempotent by organization/reference.
+- Current scope allocates by accepted quantity. Value/weight/volume-based allocation, multiple-currency freight, landed-cost invoice/payable capture, post-issue cost adjustments and return-related landed-cost reversals remain future work.

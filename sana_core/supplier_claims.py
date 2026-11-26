@@ -106,12 +106,15 @@ def create_supplier_claim(
             ))
             origin_order_ids = set(db.scalars(
                 select(PurchaseReceipt.purchase_order_id)
+                .join(PurchaseOrder, PurchaseOrder.id == PurchaseReceipt.purchase_order_id)
                 .join(PurchaseReceiptLine, PurchaseReceiptLine.receipt_id == PurchaseReceipt.id)
                 .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
                 .join(SupplierReturnLine, SupplierReturnLine.inventory_lot_id == InventoryLot.id)
                 .where(
                     SupplierReturnLine.supplier_return_id == supplier_return_id,
                     PurchaseReceipt.organization_id == organization_id,
+                    PurchaseOrder.organization_id == organization_id,
+                    PurchaseOrder.supplier_account_id == supplier_account_id,
                 )
             )) if returned else set()
             if returned is None or origin_order_ids != {purchase_order_id}:
@@ -283,6 +286,13 @@ def settle_supplier_claim(
             raise SupplierClaimRuleError("Claim settlement requires a posted credit note in the same organization.")
         if note.supplier_account_id != claim.supplier_account_id:
             raise SupplierClaimRuleError("Credit note supplier does not match the claim supplier.")
+        bill = db.scalar(select(SupplierBill).where(
+            SupplierBill.id == note.supplier_bill_id,
+            SupplierBill.organization_id == claim.organization_id,
+            SupplierBill.supplier_account_id == claim.supplier_account_id,
+        ))
+        if bill is None or bill.purchase_order_id != claim.purchase_order_id:
+            raise SupplierClaimRuleError("Credit note bill must trace to the claim's exact purchase order.")
         if claim.supplier_bill_id and note.supplier_bill_id != claim.supplier_bill_id:
             raise SupplierClaimRuleError("Credit note bill does not match the claim bill.")
         if claim.supplier_return_id and note.supplier_return_id != claim.supplier_return_id:

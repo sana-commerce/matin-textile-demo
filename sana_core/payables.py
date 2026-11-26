@@ -9,6 +9,7 @@ from .models import (
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
     SupplierCreditNote, SupplierReturn, SupplierReturnLine, TreasuryCheck, Person,
+    ProductionSubcontractorDispatch,
 )
 
 
@@ -186,6 +187,27 @@ def create_supplier_bill(
             if not description or not qty.is_finite() or qty <= 0:
                 raise PayablesRuleError("Each bill line requires a description and positive quantity.")
             po_line_id = item.get("purchase_order_line_id")
+            subcontractor_dispatch_id = item.get("production_subcontractor_dispatch_id")
+            if po_line_id and subcontractor_dispatch_id:
+                raise PayablesRuleError("A bill line cannot link both a purchase-order line and a subcontractor dispatch.")
+            if subcontractor_dispatch_id:
+                if purchase_order_id or qty != Decimal("1"):
+                    raise PayablesRuleError("A subcontractor service line must be a standalone one-unit line without a purchase order.")
+                dispatch = db.scalar(select(ProductionSubcontractorDispatch).where(
+                    ProductionSubcontractorDispatch.id == subcontractor_dispatch_id,
+                    ProductionSubcontractorDispatch.organization_id == organization_id,
+                ).with_for_update())
+                if dispatch is None or dispatch.subcontractor_person_id != supplier.person_id:
+                    raise PayablesRuleError("Subcontractor dispatch must belong to this supplier and organization.")
+                if dispatch.currency != supplier.currency:
+                    raise PayablesRuleError("Subcontractor dispatch and supplier invoice currencies do not match.")
+                if db.scalar(select(SupplierBillLine.id).join(
+                    SupplierBill, SupplierBill.id == SupplierBillLine.supplier_bill_id
+                ).where(
+                    SupplierBillLine.production_subcontractor_dispatch_id == dispatch.id,
+                    SupplierBill.status != "cancelled",
+                ).limit(1)):
+                    raise PayablesRuleError("This subcontractor dispatch is already linked to a supplier invoice.")
             if po_line_id:
                 po_line = db.scalar(select(PurchaseOrderLine).where(
                     PurchaseOrderLine.id == po_line_id,
@@ -213,8 +235,9 @@ def create_supplier_bill(
             line_total = int((qty * price).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
             subtotal += line_total
             db.add(SupplierBillLine(supplier_bill_id=bill.id,
-                purchase_order_line_id=po_line_id, description=description,
-                quantity=qty, unit_price_minor=price, line_total_minor=line_total))
+                purchase_order_line_id=po_line_id,
+                production_subcontractor_dispatch_id=subcontractor_dispatch_id,
+                description=description, quantity=qty, unit_price_minor=price, line_total_minor=line_total))
         bill.subtotal_minor = subtotal
         bill.total_minor = subtotal + tax
         if bill.total_minor <= 0:

@@ -301,8 +301,12 @@ class PurchasingIntegrationTests(unittest.TestCase):
             lines=[{"purchase_order_line_id": po_line_id, "quantity": "5", "lot_code": "ROLL-RETURN-02"}],
         )
         with db_module.session_scope() as db:
-            lot_id = db.scalar(select(PurchaseReceiptLine.inventory_lot_id).where(
+            receipt_line = db.scalar(select(PurchaseReceiptLine).where(
                 PurchaseReceiptLine.receipt_id == receipt_id))
+            lot_id, receipt_line_id = receipt_line.inventory_lot_id, receipt_line.id
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}])
         return_id = create_supplier_return(
             organization_id=self.organization_id, supplier_account_id=supplier_id,
             return_no="SR-RETURN-02",

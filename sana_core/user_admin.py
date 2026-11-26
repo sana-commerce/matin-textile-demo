@@ -214,16 +214,17 @@ def update_membership(
             if not valid_branch:
                 raise UserAdminError("شعبه مقصد معتبر یا فعال نیست.")
         new_role = db.get(Role, role_id) if role_id else db.get(Role, membership.role_id)
-        if not new_role or new_role.code == "organization_owner":
+        if not new_role or (new_role.code == "organization_owner" and role_id):
             raise UserAdminError("نقش مالک از این مسیر قابل واگذاری یا تغییر نیست.")
-        allowed = _actor_permissions(db, actor_id, organization_id, branch_id)
-        role_codes = set(db.scalars(
-            select(Permission.code).join(
-                RolePermission, RolePermission.permission_id == Permission.id
-            ).where(RolePermission.role_id == new_role.id)
-        ).all())
-        if not role_permissions_are_assignable(role_codes, allowed):
-            raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
+        if role_id:
+            allowed = _actor_permissions(db, actor_id, organization_id, branch_id)
+            role_codes = set(db.scalars(
+                select(Permission.code).join(
+                    RolePermission, RolePermission.permission_id == Permission.id
+                ).where(RolePermission.role_id == new_role.id)
+            ).all())
+            if not role_permissions_are_assignable(role_codes, allowed):
+                raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
         old_role = db.get(Role, membership.role_id)
         changing_owner = (
             (is_active is False or (role_id and role_id != membership.role_id))

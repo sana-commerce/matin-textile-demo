@@ -1222,6 +1222,104 @@ def inspect_recovered_scrap_lot(
         return {"lot_id": lot.id, "outcome": outcome, "inventory_quality_status": quality}
 
 
+def post_production_waste_accounting(
+    *, disposition_id: str, amount_minor: int, currency: str,
+    actor_user_id: str | None = None,
+) -> dict:
+    """Post an explicitly reviewed waste value from WIP to scrap inventory or waste expense.
+
+    The amount is supplied by an authorized costing review; no scrap price is
+    inferred from quantity. A disposition can be accounted exactly once.
+    """
+    from .models import SupplierAccountingRule
+    try:
+        amount = int(amount_minor)
+    except (TypeError, ValueError):
+        raise ProductionRuleError("Waste valuation must be a positive integer in minor currency units.")
+    currency_code = (currency or "").strip().upper()
+    if amount <= 0 or not currency_code or amount != amount_minor:
+        raise ProductionRuleError("Waste valuation and currency must be valid and positive.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        record = db.scalar(select(ProductionWasteDisposition).where(
+            ProductionWasteDisposition.id == disposition_id,
+        ).with_for_update())
+        if record is None:
+            raise ProductionRuleError("Production waste disposition was not found.")
+        if record.accounting_journal_entry_id:
+            raise ProductionRuleError("This waste disposition has already been accounted.")
+        operation = db.get(ProductionOperation, record.operation_id)
+        order = db.get(ProductionOrder, operation.production_order_id) if operation else None
+        if operation is None or order is None:
+            raise ProductionRuleError("Waste disposition production source is unavailable.")
+        if record.disposition == "recoverable":
+            lot = db.get(InventoryLot, record.recovered_lot_id) if record.recovered_lot_id else None
+            if lot is None:
+                raise ProductionRuleError("Recoverable waste must have its traceable scrap inventory lot.")
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == record.organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ))
+        if rule is None or not rule.production_wip_account_id:
+            raise ProductionRuleError("Configure the production WIP account before posting waste valuation.")
+        debit_account_id = (
+            rule.recoverable_waste_inventory_account_id
+            if record.disposition == "recoverable"
+            else rule.production_waste_expense_account_id
+        )
+        if not debit_account_id:
+            raise ProductionRuleError(
+                "Configure the recoverable-waste inventory asset account or nonrecoverable-waste expense account."
+            )
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_([rule.production_wip_account_id, debit_account_id]),
+            LedgerAccount.organization_id == record.organization_id,
+            LedgerAccount.is_active.is_(True),
+        ))}
+        wip = accounts.get(rule.production_wip_account_id)
+        debit = accounts.get(debit_account_id)
+        expected_type = "asset" if record.disposition == "recoverable" else "expense"
+        if (wip is None or debit is None or wip.account_type != "asset"
+                or debit.account_type != expected_type or wip.id == debit.id
+                or wip.currency != currency_code or debit.currency != currency_code):
+            raise ProductionRuleError("Waste and WIP accounts must be distinct active accounts of the correct type and currency.")
+        entry = JournalEntry(
+            organization_id=record.organization_id, branch_id=order.branch_id,
+            entry_no=f"PROD-WASTE-{record.id[:12]}",
+            entry_date=now,
+            description=f"{'Recoverable scrap capitalization' if record.disposition == 'recoverable' else 'Production waste expense'} for {order.order_no} ({currency_code})",
+            status="posted", source_type="production_waste_accounting",
+            source_id=record.id, posted_at=now, created_by=actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(
+                journal_entry_id=entry.id, account_id=debit.id,
+                description="Recoverable production scrap inventory" if record.disposition == "recoverable" else "Nonrecoverable production waste",
+                debit_minor=amount, credit_minor=0, currency=currency_code,
+            ),
+            JournalLine(
+                journal_entry_id=entry.id, account_id=wip.id,
+                description=f"Transfer production waste value out of WIP {order.order_no}",
+                debit_minor=0, credit_minor=amount, currency=currency_code,
+            ),
+        ])
+        record.valuation_amount_minor = amount
+        record.currency = currency_code
+        record.accounting_journal_entry_id = entry.id
+        db.add(AuditEvent(
+            organization_id=record.organization_id, actor_user_id=actor_user_id,
+            event_code="production.waste.accounted",
+            entity_type="production_waste_disposition", entity_id=record.id,
+            details={"journal_entry_id": entry.id, "amount_minor": amount,
+                     "currency": currency_code, "disposition": record.disposition},
+        ))
+        return {"disposition_id": record.id, "journal_entry_id": entry.id,
+                "amount_minor": amount, "currency": currency_code,
+                "debit_account_id": debit.id, "credit_account_id": wip.id}
+
+
 def get_production_order_actual_cost_report(
     *, organization_id: str, production_order_id: str,
 ) -> dict:

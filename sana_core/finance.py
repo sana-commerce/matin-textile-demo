@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .db import session_scope
 from .models import (
     JournalEntry, JournalLine, LedgerAccount,
-    TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckEvent,
+    TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 
 
@@ -26,6 +26,8 @@ def _allocation_status(check_amount_minor: int, allocated_total_minor: int) -> s
         raise FinanceRuleError("Check and allocation amounts must be valid positive totals.")
     if allocated_total_minor > check_amount_minor:
         raise FinanceRuleError("Allocation exceeds the check amount.")
+    if allocated_total_minor == 0:
+        return "unallocated"
     return "allocated" if allocated_total_minor == check_amount_minor else "partially_allocated"
 
 
@@ -131,3 +133,95 @@ def allocate_received_check(
             amount_minor=amount, actor_user_id=allocated_by, memo=memo,
         ))
         return allocation.id
+
+
+
+def reverse_received_check_allocation(
+    allocation_id: str,
+    amount_minor: int,
+    reason: str,
+    reversed_by: str | None = None,
+) -> str:
+    """Release an allocation only after a received check bounces or is returned.
+
+    Reversals are append-only; the original allocation is never deleted. The
+    check, allocation, reversal, event log and audit record share one transaction.
+    """
+    amount = int(amount_minor)
+    explanation = reason.strip()
+    if amount <= 0:
+        raise FinanceRuleError("Reversal amount must be positive.")
+    if not explanation:
+        raise FinanceRuleError("A reason is required to reverse an allocation.")
+
+    with session_scope() as db:
+        allocation = db.scalar(
+            select(TreasuryCheckAllocation)
+            .where(TreasuryCheckAllocation.id == allocation_id)
+            .with_for_update()
+        )
+        if allocation is None:
+            raise FinanceRuleError("Check allocation was not found.")
+        check = db.scalar(
+            select(TreasuryCheck)
+            .where(TreasuryCheck.id == allocation.check_id)
+            .with_for_update()
+        )
+        if check is None:
+            raise FinanceRuleError("Treasury check was not found.")
+        if check.direction != "received" or check.status not in {"bounced", "returned"}:
+            raise FinanceRuleError("Allocations can only be released after a check is bounced or returned.")
+
+        already_reversed = int(db.scalar(select(
+            func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0)
+        ).where(TreasuryCheckAllocationReversal.allocation_id == allocation_id)) or 0)
+        allocation_remaining = int(allocation.amount_minor) - already_reversed
+        if amount > allocation_remaining:
+            raise FinanceRuleError("Reversal exceeds the unreversed allocation balance.")
+
+        db.add(TreasuryCheckAllocationReversal(
+            allocation_id=allocation_id,
+            amount_minor=amount,
+            reversed_by=reversed_by,
+            reason=explanation,
+        ))
+        db.flush()
+
+        allocated_total = int(db.scalar(select(
+            func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)
+        ).where(TreasuryCheckAllocation.check_id == check.id)) or 0)
+        reversed_total = int(db.scalar(
+            select(func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0))
+            .join(TreasuryCheckAllocation,
+                  TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id)
+            .where(TreasuryCheckAllocation.check_id == check.id)
+        ) or 0)
+        net_allocated = allocated_total - reversed_total
+        previous_state = check.allocation_status
+        check.allocation_status = _allocation_status(int(check.amount_minor), net_allocated)
+
+        db.add(TreasuryCheckEvent(
+            check_id=check.id,
+            event_code="allocation_reversed",
+            from_status=check.status,
+            to_status=check.status,
+            from_allocation_status=previous_state,
+            to_allocation_status=check.allocation_status,
+            amount_minor=amount,
+            actor_user_id=reversed_by,
+            memo=explanation,
+        ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id,
+            actor_user_id=reversed_by,
+            event_code="treasury.check.allocation_reversed",
+            entity_type="treasury_check",
+            entity_id=check.id,
+            details={
+                "allocation_id": allocation_id,
+                "amount_minor": amount,
+                "net_allocated_minor": net_allocated,
+                "reason": explanation,
+            },
+        ))
+        return allocation_id

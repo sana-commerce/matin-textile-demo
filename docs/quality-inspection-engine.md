@@ -37,3 +37,13 @@ Only `available` lots can be reserved by the inventory reservation service. Quar
 - Posting decreases lot on-hand quantity and writes a negative, source-linked `supplier_return` inventory movement plus audit event.
 - Return posting is atomic and cannot be repeated. Existing reservations are protected.
 - The physical stock return and the financial supplier credit note are separate controlled steps; posting a return does not silently change accounts payable. The approved credit note is posted through the Supplier Payables Engine.
+
+
+## Production finished-goods quality release — increment 0029
+
+- Final production output lots are created with pending_inspection and cannot be reserved or sold.
+- inspect_production_output_receipt(receipt_id=..., outcome=accepted|quarantined|rejected, actor_user_id=..., memo=...) records the first and only whole-lot decision.
+- Accepted output changes the lot to available; quarantined output changes the lot to quarantine; rejected output changes the lot to rejected.
+- Inspection timestamp, inspector, memo and an audit event are recorded. Repeated inspection, missing output lots, non-pending lots and lots with reservations are rejected.
+- Intermediate production WIP remains work_in_progress; it cannot be released as finished goods through this final-output inspection endpoint.
+- Mixed-quality splitting of a single physical roll is not supported; record distinct physical lots or hold the full roll for review.

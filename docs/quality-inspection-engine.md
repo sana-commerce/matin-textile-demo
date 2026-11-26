@@ -22,3 +22,10 @@ This increment applies a single quality outcome to a whole receipt line/lot. It 
 
 ## Operational rule
 Only `available` lots can be reserved by the inventory reservation service. Quarantined and rejected lots remain visible for traceability and must not be treated as sellable stock.
+
+## Validation and transaction safety
+
+- Inspection decisions must cover every receipt line exactly once; missing, duplicate, or extra line decisions are rejected.
+- The receipt and all affected lots are locked during inspection. The operation is committed as one transaction, so a failed validation leaves every lot on inspection hold.
+- A receipt can be inspected only once. Repeated submissions are rejected rather than silently changing a previous quality decision.
+- Automated integration tests cover mixed outcomes, incomplete-decision rollback, and duplicate-inspection rejection.

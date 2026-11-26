@@ -212,9 +212,9 @@ def update_membership(
         if branch_id is not None:
             if membership.branch_id != branch_id:
                 raise UserAdminError("مدیر شعبه فقط می‌تواند عضویت‌های همان شعبه را تغییر دهد.")
-            if target_branch_id is not _UNSET and target_branch_id != branch_id:
+            if target_branch_id is not _UNSET and target_branch_id is not ... and target_branch_id != branch_id:
                 raise UserAdminError("انتقال عضویت به شعبه دیگر مجاز نیست.")
-        elif target_branch_id is not _UNSET and target_branch_id is not None:
+        elif target_branch_id is not _UNSET and target_branch_id is not ... and target_branch_id is not None:
             valid_branch = db.scalar(select(Branch.id).where(
                 Branch.id == target_branch_id,
                 Branch.organization_id == organization_id,
@@ -255,7 +255,7 @@ def update_membership(
         )
         if changing_owner:
             _assert_not_last_owner(db, organization_id, membership)
-        final_branch = membership.branch_id if target_branch_id is _UNSET else target_branch_id
+        final_branch = membership.branch_id if target_branch_id is _UNSET or target_branch_id is ... else target_branch_id
         access_changed = (
             is_active is False
             or (role_id is not None and role_id != membership.role_id)
@@ -274,7 +274,7 @@ def update_membership(
             membership.is_active = is_active
         if role_id:
             membership.role_id = new_role.id
-        if target_branch_id is not _UNSET:
+        if target_branch_id is not _UNSET and target_branch_id is not ...:
             membership.branch_id = target_branch_id
         if display_name is not _UNSET and display_name is not ...:
             value = (display_name or "").strip()

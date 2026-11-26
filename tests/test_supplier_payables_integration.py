@@ -350,6 +350,73 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         report = get_supplier_payables_report(self.org_id, now)
         self.assertEqual(report["suppliers"][0]["total_outstanding_minor"], 8000)
 
+
+    def test_return_from_unbilled_line_of_same_order_cannot_credit_bill(self):
+        now = datetime.now(timezone.utc)
+        with db_module.session_scope() as db:
+            second_stock = StockItem(
+                organization_id=self.org_id, sku="AP-RETURN-UNBILLED",
+                title="Unbilled fabric", base_unit="meter",
+            )
+            db.add(second_stock)
+            db.flush()
+            second_stock_id = second_stock.id
+        order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-AP-UNBILLED-LINE",
+            lines=[
+                {"stock_item_id": self.stock_item_id, "quantity": "5", "unit_price_minor": 1000},
+                {"stock_item_id": second_stock_id, "quantity": "5", "unit_price_minor": 2000},
+            ],
+        )
+        with db_module.session_scope() as db:
+            po_lines = list(db.scalars(select(PurchaseOrderLine).where(
+                PurchaseOrderLine.purchase_order_id == order_id)))
+            line_by_stock = {line.stock_item_id: line.id for line in po_lines}
+        receipt_id = receive_purchase_order(
+            purchase_order_id=order_id, location_id=self.location_id,
+            receipt_no="GRN-AP-UNBILLED-LINE",
+            lines=[
+                {"purchase_order_line_id": line_by_stock[self.stock_item_id],
+                 "quantity": "5", "lot_code": "ROLL-AP-BILLED-LINE"},
+                {"purchase_order_line_id": line_by_stock[second_stock_id],
+                 "quantity": "5", "lot_code": "ROLL-AP-UNBILLED-LINE"},
+            ],
+        )
+        with db_module.session_scope() as db:
+            receipt_lines = list(db.scalars(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == receipt_id)))
+            by_line = {line.purchase_order_line_id: line for line in receipt_lines}
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": line.id, "outcome": "accepted"}
+                       for line in receipt_lines],
+        )
+        unbilled_lot_id = by_line[line_by_stock[second_stock_id]].inventory_lot_id
+        return_id = create_supplier_return(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            return_no="SR-AP-UNBILLED-LINE",
+            lines=[{"inventory_lot_id": unbilled_lot_id, "quantity": "1",
+                    "reason": "Unbilled line return"}],
+        )
+        post_supplier_return(return_id)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-ONLY-FIRST-LINE", invoice_date=now,
+            purchase_order_id=order_id,
+            lines=[{"description": "Only billed first line", "quantity": "5",
+                    "unit_price_minor": 1000,
+                    "purchase_order_line_id": line_by_stock[self.stock_item_id]}],
+        )
+        post_supplier_bill(bill_id)
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, supplier_return_id=return_id,
+                credit_note_no="CN-AP-UNBILLED-LINE", issued_at=now,
+                subtotal_minor=2000,
+            )
+
     def test_credit_note_rejects_orphan_return_without_bill_purchase_order_traceability(self):
         now = datetime.now(timezone.utc)
         bill_id = create_supplier_bill(

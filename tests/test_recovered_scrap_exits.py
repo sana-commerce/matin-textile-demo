@@ -11,7 +11,7 @@ from sana_core.models import (
     Base, CustomerAccount, InventoryLot, InventoryMovement, InventoryReservation,
     JournalEntry, JournalLine, LedgerAccount, Organization, Person,
     ProductionOperation, ProductionOrder, ProductionWasteDisposition,
-    RecoveredScrapStockExit, SalesInvoice, StockItem, StockLocation,
+    RecoveredScrapStockExit, SalesInvoice, StockItem, StockLocation, ProductionMaterialRequirement,
     SupplierAccountingRule,
 )
 from sana_core.sales import (
@@ -19,7 +19,7 @@ from sana_core.sales import (
     create_sales_order, issue_sales_invoice, post_sales_invoice_journal,
 )
 from sana_core.recovered_scrap import (
-    post_recovered_scrap_non_sale_exit, post_recovered_scrap_sale_cogs,
+    get_production_waste_lifecycle_report, post_recovered_scrap_non_sale_exit, post_recovered_scrap_sale_cogs,
 )
 
 
@@ -105,6 +105,29 @@ class RecoveredScrapExitTests(unittest.TestCase):
         db_module._engine, db_module._factory = self.previous_engine, self.previous_factory
 
     def test_non_sale_exit_reduces_stock_and_posts_balanced_writeoff(self):
+        # Simulate two meters already consumed by a later production order.
+        with db_module.session_scope() as db:
+            consumer = ProductionOrder(
+                organization_id=self.org_id, order_no="CONSUMER-1",
+                output_stock_item_id=self.item_id, planned_quantity=Decimal("1"),
+                base_unit="meter", status="in_progress",
+            )
+            db.add(consumer)
+            db.flush()
+            requirement = ProductionMaterialRequirement(
+                production_order_id=consumer.id, stock_item_id=self.item_id,
+                required_quantity=Decimal("2"), issued_quantity=Decimal("2"),
+                base_unit="meter",
+            )
+            db.add(requirement)
+            db.flush()
+            db.add(InventoryMovement(
+                organization_id=self.org_id, lot_id=self.lot_id,
+                movement_type="production_issue", quantity_delta=Decimal("-2"),
+                source_type="production_material_requirement", source_id=requirement.id,
+                occurred_at=datetime.now(timezone.utc),
+            ))
+            db.get(InventoryLot, self.lot_id).quantity_on_hand = Decimal("8")
         result = post_recovered_scrap_non_sale_exit(
             lot_id=self.lot_id, quantity="2", reference="SCRAP-DISPOSE-1",
             exit_type="disposal", reason="Damaged during storage",
@@ -112,7 +135,7 @@ class RecoveredScrapExitTests(unittest.TestCase):
         self.assertEqual(result["amount_minor"], 200)
         with db_module.session_scope() as db:
             lot = db.get(InventoryLot, self.lot_id)
-            self.assertEqual(lot.quantity_on_hand, Decimal("8.000"))
+            self.assertEqual(lot.quantity_on_hand, Decimal("6.000"))
             exit_record = db.get(RecoveredScrapStockExit, result["exit_id"])
             self.assertEqual(exit_record.quantity, Decimal("2.000"))
             lines = list(db.scalars(select(JournalLine).where(
@@ -120,6 +143,12 @@ class RecoveredScrapExitTests(unittest.TestCase):
             )))
             self.assertEqual(sum(x.debit_minor for x in lines), 200)
             self.assertEqual(sum(x.credit_minor for x in lines), 200)
+        report = get_production_waste_lifecycle_report(organization_id=self.org_id)
+        scrap = report["operations"][0]["dispositions"][0]
+        self.assertEqual(scrap["reused_quantity"], "2.000")
+        self.assertEqual(scrap["other_exit_quantity"], "2.000")
+        self.assertEqual(scrap["remaining_carrying_value_minor"], 600)
+        self.assertEqual(report["summary"]["unclassified_quantity"], "0")
 
     def test_sale_uses_standard_invoice_then_posts_scrap_cogs_and_dispatch(self):
         configure_sales_invoice_accounting(

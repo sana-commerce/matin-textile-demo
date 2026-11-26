@@ -335,3 +335,6 @@ Sojan's consequential actions must be recorded with actor type `ai_agent`, sourc
 The event writer and search page are now implemented, but this does not mean every existing business service is already instrumented. Each engine must emit events at its transaction boundary, and the host authentication middleware must emit successful/failed login, logout, session expiry and access-denied events. For business mutations, write the event in the same database transaction as the underlying change where practical; for asynchronous side effects, publish through the planned transactional outbox. Event coverage will be expanded engine-by-engine and verified with tests.
 
 The event table is organization-scoped. Cross-organization platform operations require a separate platform-operator audit scope and must never be exposed through an ordinary organization manager's event search.
+
+
+Authentication hooks now emit `auth.login.success` when a persistent session is created and `auth.logout` when it is revoked. The host should pass the resolved organization and actor type to `create_session(..., organization_id=..., actor_type=...)`, and pass the active organization to `revoke_session(...)`. Failed login attempts and expired sessions must be emitted by the host authentication middleware because they occur before or outside successful session creation.

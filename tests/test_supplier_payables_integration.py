@@ -30,16 +30,17 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.expense = LedgerAccount(organization_id=org.id, code="5100", title="Purchases", account_type="expense", currency="IRR", is_active=True)
             self.cash = LedgerAccount(organization_id=org.id, code="1010", title="Cash", account_type="asset", currency="IRR", is_active=True)
             self.bank = LedgerAccount(organization_id=org.id, code="1020", title="Bank", account_type="asset", currency="IRR", is_active=True)
-            db.add_all([self.ap, self.expense, self.cash, self.bank])
+            self.tax = LedgerAccount(organization_id=org.id, code="1405", title="Recoverable purchase tax", account_type="asset", currency="IRR", is_active=True)
+            db.add_all([self.ap, self.expense, self.cash, self.bank, self.tax])
             db.flush()
-            self.ap_id, self.expense_id, self.cash_id, self.bank_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id
+            self.ap_id, self.expense_id, self.cash_id, self.bank_id, self.tax_id = self.ap.id, self.expense.id, self.cash.id, self.bank.id, self.tax.id
         self.supplier_id = create_supplier_account(
             organization_id=self.org_id, person_id=self.person_id,
             account_code="SUP-AP", payment_terms_days=30, currency="IRR")
         configure_supplier_accounting_rule(
             organization_id=self.org_id, accounts_payable_account_id=self.ap_id,
-            purchase_expense_account_id=self.expense_id, cash_account_id=self.cash_id,
-            bank_account_id=self.bank_id)
+            purchase_expense_account_id=self.expense_id, tax_receivable_account_id=self.tax_id,
+            cash_account_id=self.cash_id, bank_account_id=self.bank_id)
 
     def tearDown(self):
         Base.metadata.drop_all(self.engine)

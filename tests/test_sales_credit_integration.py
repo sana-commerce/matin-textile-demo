@@ -10,7 +10,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, CustomerAccount, CustomerReceipt, InventoryLot, InventoryReservation,
     JournalEntry, JournalLine, LedgerAccount, Organization, Person, SalesInvoice,
-    SalesOrder,
+    SalesInvoiceLine, SalesOrder, SalesReturn,
     StockItem, StockLocation,
 )
 from sana_core.sales import (
@@ -21,6 +21,7 @@ from sana_core.sales import (
     get_customer_receivables_report,
     get_sales_invoice, issue_sales_invoice, post_sales_invoice_journal,
     record_customer_receipt, reject_sales_order_credit,
+    complete_sales_return_inspection, receive_sales_return,
 )
 
 
@@ -310,6 +311,99 @@ class SalesCreditControlIntegrationTests(unittest.TestCase):
         with db_module.session_scope() as db:
             invoice = db.get(SalesInvoice, invoice_id)
             self.assertEqual(invoice.status, "paid")
+
+    def test_return_enters_inspection_hold_then_posts_credit_note(self):
+        configure_customer_credit_terms(
+            customer_account_id=self.customer_id,
+            credit_limit_minor=10000,
+            credit_currency="IRR",
+            enabled=False,
+            payment_terms_days=30,
+        )
+        account_ids = {}
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(select(Organization.id).where(
+                Organization.code == "CREDIT-TEST"
+            ))
+            for code, title, account_type in [
+                ("AR-RET", "Receivable", "asset"),
+                ("REV-RET", "Sales revenue", "revenue"),
+            ]:
+                account = LedgerAccount(
+                    organization_id=organization_id,
+                    code=code,
+                    title=title,
+                    account_type=account_type,
+                    currency="IRR",
+                )
+                db.add(account)
+                db.flush()
+                account_ids[code] = account.id
+            location_id = db.scalar(select(StockLocation.id).where(
+                StockLocation.organization_id == organization_id
+            ))
+        configure_sales_invoice_accounting(
+            organization_id=organization_id,
+            receivable_account_id=account_ids["AR-RET"],
+            sales_revenue_account_id=account_ids["REV-RET"],
+        )
+        order_id = self._new_order(order_no="ORD-RETURN", qty="2", price=7500)
+        confirm_sales_order(order_id=order_id)
+        invoice_id = issue_sales_invoice(order_id=order_id)
+        post_sales_invoice_journal(invoice_id=invoice_id)
+        with db_module.session_scope() as db:
+            invoice_line_id = db.scalar(select(SalesInvoiceLine.id).where(
+                SalesInvoiceLine.sales_order_id == order_id
+            )) if False else db.scalar(
+                select(SalesInvoiceLine.id).where(SalesInvoiceLine.invoice_id == invoice_id)
+            )
+        return_id = receive_sales_return(
+            invoice_id=invoice_id,
+            location_id=location_id,
+            reason="Uncut roll returned for quality inspection",
+            lines=[{"invoice_line_id": invoice_line_id, "quantity": "1.000"}],
+        )
+        with db_module.session_scope() as db:
+            returned = db.get(SalesReturn, return_id)
+            return_line = db.scalar(select(SalesReturnLine).where(
+                SalesReturnLine.sales_return_id == return_id
+            ))
+            lot = db.get(InventoryLot, return_line.inventory_lot_id)
+            self.assertEqual(returned.status, "inspection_pending")
+            self.assertEqual(lot.quality_status, "inspection_hold")
+            self.assertEqual(Decimal(lot.quantity_on_hand), Decimal("1.000"))
+        journal_id = complete_sales_return_inspection(
+            return_id=return_id,
+            decision="restock",
+            reason="Inspection passed; the roll is uncut and saleable",
+        )
+        self.assertIsNotNone(journal_id)
+        invoice = get_sales_invoice(invoice_id)
+        self.assertEqual(invoice["credited_minor"], 7500)
+        self.assertEqual(invoice["outstanding_minor"], 7500)
+        aging = get_customer_receivables_report(
+            organization_id=organization_id,
+            customer_account_id=self.customer_id,
+        )
+        self.assertEqual(aging["rows"][0]["outstanding_minor"], 7500)
+        with db_module.session_scope() as db:
+            returned = db.get(SalesReturn, return_id)
+            return_line = db.scalar(select(SalesReturnLine).where(
+                SalesReturnLine.sales_return_id == return_id
+            ))
+            lot = db.get(InventoryLot, return_line.inventory_lot_id)
+            journal = db.get(JournalEntry, journal_id)
+            self.assertEqual(returned.status, "accepted_restock")
+            self.assertEqual(returned.credit_journal_entry_id, journal_id)
+            self.assertEqual(lot.quality_status, "available")
+            self.assertEqual(journal.status, "posted")
+        with self.assertRaises(SalesRuleError):
+            receive_sales_return(
+                invoice_id=invoice_id,
+                location_id=location_id,
+                reason="Attempt to return more than the remaining invoiced quantity",
+                lines=[{"invoice_line_id": invoice_line_id, "quantity": "2.000"}],
+            )
 
     def test_invoice_rejects_discount_above_subtotal_and_invalid_rates(self):
         configure_customer_credit_terms(

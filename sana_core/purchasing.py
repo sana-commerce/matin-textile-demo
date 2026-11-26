@@ -389,7 +389,7 @@ def create_supplier_return(
 
 
 def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> None:
-    """Post physical return movements; AP credit note is recorded separately."""
+    """Post physical returns and reverse their proportional capitalized landed cost."""
     with session_scope() as db:
         row = db.scalar(select(SupplierReturn).where(
             SupplierReturn.id == return_id
@@ -404,29 +404,46 @@ def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> No
         if not lines:
             raise PurchasingRuleError("Supplier return must contain at least one line.")
         now = datetime.now(timezone.utc)
+        landed_reversal_minor = 0
+        landed_currency = None
+        reversal_details = []
         for line in lines:
-            origin_receipt_id = db.scalar(
-                select(PurchaseReceipt.id)
-                .join(PurchaseReceiptLine, PurchaseReceiptLine.receipt_id == PurchaseReceipt.id)
-                .join(InventoryLot, InventoryLot.id == PurchaseReceiptLine.inventory_lot_id)
+            receipt_line = db.scalar(
+                select(PurchaseReceiptLine)
+                .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptLine.receipt_id)
                 .join(PurchaseOrder, PurchaseOrder.id == PurchaseReceipt.purchase_order_id)
                 .where(
-                    InventoryLot.id == line.inventory_lot_id,
-                    InventoryLot.organization_id == row.organization_id,
+                    PurchaseReceiptLine.inventory_lot_id == line.inventory_lot_id,
+                    PurchaseReceipt.organization_id == row.organization_id,
                     PurchaseReceipt.status == "inspection_completed",
                     PurchaseOrder.organization_id == row.organization_id,
                     PurchaseOrder.supplier_account_id == row.supplier_account_id,
-                )
+                ).with_for_update()
             )
             lot = db.scalar(select(InventoryLot).where(
                 InventoryLot.id == line.inventory_lot_id,
                 InventoryLot.organization_id == row.organization_id,
             ).with_for_update())
             amount = Decimal(str(line.quantity))
-            if origin_receipt_id is None:
-                raise PurchasingRuleError("Every posted return line must still trace to this supplier's completed inspected receipt.")
+            if receipt_line is None:
+                raise PurchasingRuleError("Every posted return line must trace to this supplier's completed inspected receipt.")
             if lot is None or amount > Decimal(str(lot.quantity_on_hand)) - Decimal(str(lot.quantity_reserved)):
                 raise PurchasingRuleError("Return quantity is no longer available; no return movements were posted.")
+            po_line = db.get(PurchaseOrderLine, receipt_line.purchase_order_line_id)
+            order = db.get(PurchaseOrder, po_line.purchase_order_id) if po_line else None
+            if order is None:
+                raise PurchasingRuleError("The returned lot has no valid purchase-order currency.")
+            rate = Decimal(str(receipt_line.landed_cost_minor_per_unit or 0))
+            landed_amount = int((amount * rate).quantize(Decimal("1")))
+            if landed_amount:
+                if landed_currency is not None and landed_currency != order.currency:
+                    raise PurchasingRuleError("A single supplier return cannot reverse landed costs in multiple currencies.")
+                landed_currency = order.currency
+                landed_reversal_minor += landed_amount
+                reversal_details.append({
+                    "lot_id": lot.id, "receipt_line_id": receipt_line.id,
+                    "quantity": str(amount), "landed_cost_reversal_minor": landed_amount,
+                })
             lot.quantity_on_hand = Decimal(str(lot.quantity_on_hand)) - amount
             db.add(InventoryMovement(
                 organization_id=row.organization_id, lot_id=lot.id,
@@ -435,10 +452,52 @@ def post_supplier_return(return_id: str, actor_user_id: str | None = None) -> No
                 source_id=row.id, occurred_at=now, actor_user_id=actor_user_id,
                 memo=line.reason,
             ))
+
+        if landed_reversal_minor:
+            rule = db.scalar(select(SupplierAccountingRule).where(
+                SupplierAccountingRule.organization_id == row.organization_id,
+                SupplierAccountingRule.is_active.is_(True),
+            ))
+            if rule is None or not rule.raw_material_inventory_account_id:
+                raise PurchasingRuleError("A raw-material inventory account is required to reverse capitalized landed costs.")
+            account_ids = {rule.raw_material_inventory_account_id, rule.purchase_expense_account_id}
+            accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+                LedgerAccount.id.in_(account_ids),
+                LedgerAccount.organization_id == row.organization_id,
+                LedgerAccount.is_active.is_(True),
+            ))}
+            inventory = accounts.get(rule.raw_material_inventory_account_id)
+            expense = accounts.get(rule.purchase_expense_account_id)
+            if (inventory is None or expense is None or inventory.account_type != "asset"
+                    or expense.account_type != "expense" or inventory.id == expense.id
+                    or inventory.currency != expense.currency or inventory.currency != landed_currency):
+                raise PurchasingRuleError("Landed-cost reversal requires matching active inventory and expense accounts.")
+            entry = JournalEntry(
+                organization_id=row.organization_id,
+                entry_no=f"SUPRET-LC-{row.id}",
+                entry_date=now, description=f"Landed-cost reversal for supplier return {row.return_no}",
+                status="posted", source_type="supplier_return_landed_cost",
+                source_id=row.id, posted_at=now, created_by=actor_user_id,
+            )
+            db.add(entry)
+            db.flush()
+            db.add_all([
+                JournalLine(journal_entry_id=entry.id, account_id=expense.id,
+                    description="Reverse landed cost on returned goods",
+                    debit_minor=landed_reversal_minor, credit_minor=0, currency=landed_currency),
+                JournalLine(journal_entry_id=entry.id, account_id=inventory.id,
+                    description="Remove returned goods landed cost from inventory",
+                    debit_minor=0, credit_minor=landed_reversal_minor, currency=landed_currency),
+            ])
+            row.landed_cost_reversal_journal_entry_id = entry.id
+
         row.status = "posted"
         db.add(AuditEvent(organization_id=row.organization_id, actor_user_id=actor_user_id,
             event_code="purchasing.supplier_return.posted", entity_type="supplier_return",
-            entity_id=row.id, details={"line_count": len(lines)}))
+            entity_id=row.id, details={"line_count": len(lines),
+                "landed_cost_reversal_minor": landed_reversal_minor,
+                "landed_cost_currency": landed_currency,
+                "landed_cost_allocations": reversal_details}))
 
 
 

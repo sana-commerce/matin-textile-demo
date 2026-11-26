@@ -1124,9 +1124,10 @@ def record_production_waste_disposition(
             ProductionWasteDisposition.reference == ref,
         )):
             raise ProductionRuleError("This waste reference has already been recorded.")
-        already_classified = Decimal(str(db.scalar(select(
+        already_classified_value = db.scalar(select(
             func.coalesce(func.sum(ProductionWasteDisposition.quantity), 0)
-        ).where(ProductionWasteDisposition.operation_id == operation.id) or 0))
+        ).where(ProductionWasteDisposition.operation_id == operation.id))
+        already_classified = Decimal(str(already_classified_value or 0))
         declared_waste = Decimal(str(operation.waste_quantity or 0))
         if already_classified + amount > declared_waste:
             raise ProductionRuleError("Classified waste cannot exceed the operation's measured waste quantity.")

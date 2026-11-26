@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from sqlalchemy import select, func
 from .db import session_scope
-from .models import TreasuryCheck, TreasuryCheckAllocation, JournalEntry, JournalLine, LedgerAccount, AuditEvent
+from .models import TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckEvent, JournalEntry, JournalLine, LedgerAccount, AuditEvent
 
 def receive_check(*, organization_id: str, check_number: str, amount_minor: int,
                   due_date: datetime, received_from_person_id: str | None = None,
@@ -20,9 +20,15 @@ def receive_check(*, organization_id: str, check_number: str, amount_minor: int,
         row = TreasuryCheck(organization_id=organization_id, branch_id=branch_id,
             direction="received", check_number=check_number.strip(), bank_name=bank_name,
             amount_minor=amount_minor, currency=currency, received_from_person_id=received_from_person_id,
-            received_at=now, due_date=due_date, status="in_custody", created_by=created_by, memo=memo)
+            received_at=now, due_date=due_date, status="in_custody",
+            allocation_status="unallocated", current_custodian="business_custody",
+            created_by=created_by, memo=memo)
         db.add(row)
         db.flush()
+        db.add(TreasuryCheckEvent(
+            check_id=row.id, event_code="received", to_status="in_custody",
+            to_custodian="business_custody", occurred_at=now, actor_user_id=created_by, memo=memo,
+        ))
         db.add(AuditEvent(organization_id=organization_id, actor_user_id=created_by,
             event_code="treasury.check.received", entity_type="treasury_check", entity_id=row.id,
             details={"amount_minor": amount_minor, "currency": currency, "check_number": check_number}))
@@ -76,3 +82,76 @@ def post_journal_entry(*, organization_id: str, entry_no: str, description: str,
             event_code="accounting.journal.posted", entity_type="journal_entry", entity_id=entry.id,
             details={"entry_no": entry_no, "debit_minor": debit, "credit_minor": credit}))
         return entry.id
+
+
+_CHECK_TRANSITIONS = {
+    "deposit": ({"in_custody"}, "deposited"),
+    "clear": ({"deposited"}, "cleared"),
+    "bounce": ({"deposited"}, "bounced"),
+    "return": ({"in_custody", "deposited", "bounced"}, "returned"),
+    "redeposit": ({"bounced"}, "deposited"),
+}
+
+
+def transition_received_check(*, check_id: str, action: str,
+                              actor_user_id: str | None = None,
+                              memo: str | None = None) -> str:
+    """Record a controlled lifecycle transition for a received check."""
+    if action not in _CHECK_TRANSITIONS:
+        raise ValueError("Unsupported check lifecycle action.")
+    allowed_from, next_status = _CHECK_TRANSITIONS[action]
+    with session_scope() as db:
+        check = db.scalar(
+            select(TreasuryCheck).where(TreasuryCheck.id == check_id).with_for_update()
+        )
+        if check is None:
+            raise ValueError("Treasury check was not found.")
+        if check.direction != "received":
+            raise ValueError("This lifecycle action is only supported for received checks.")
+        if check.status not in allowed_from:
+            raise ValueError(f"Action '{action}' is not valid from status '{check.status}'.")
+        previous_status = check.status
+        check.status = next_status
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code=action,
+            from_status=previous_status, to_status=next_status,
+            from_custodian=check.current_custodian, to_custodian=check.current_custodian,
+            occurred_at=datetime.now(timezone.utc), actor_user_id=actor_user_id, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id, actor_user_id=actor_user_id,
+            event_code=f"treasury.check.{action}", entity_type="treasury_check",
+            entity_id=check.id, details={"from_status": previous_status, "to_status": next_status},
+        ))
+        return check.id
+
+
+def transfer_check_custody(*, check_id: str, new_custodian: str,
+                           actor_user_id: str | None = None,
+                           memo: str | None = None) -> str:
+    """Transfer physical custody while preserving the check's lifecycle state."""
+    holder = new_custodian.strip()
+    if not holder:
+        raise ValueError("New custodian is required.")
+    with session_scope() as db:
+        check = db.scalar(
+            select(TreasuryCheck).where(TreasuryCheck.id == check_id).with_for_update()
+        )
+        if check is None:
+            raise ValueError("Treasury check was not found.")
+        if check.direction != "received" or check.status in {"cleared", "returned"}:
+            raise ValueError("Custody cannot be transferred for this check.")
+        previous_holder = check.current_custodian
+        check.current_custodian = holder
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code="custody_transferred",
+            from_status=check.status, to_status=check.status,
+            from_custodian=previous_holder, to_custodian=holder,
+            occurred_at=datetime.now(timezone.utc), actor_user_id=actor_user_id, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id, actor_user_id=actor_user_id,
+            event_code="treasury.check.custody_transferred", entity_type="treasury_check",
+            entity_id=check.id, details={"from": previous_holder, "to": holder},
+        ))
+        return check.id

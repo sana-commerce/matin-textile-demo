@@ -70,3 +70,12 @@ This is the initial production domain/service layer, not yet connected to live U
 - The report provides an indicative service charge per good returned unit when a positive returned quantity exists; the value is expressed in the currency's minor units.
 - The report explicitly marks accounting status as not posted. A dispatch estimate/charge is not automatically treated as a supplier invoice, payable or general-ledger posting; actual subcontractor invoices must still be entered and posted through the supplier-payables workflow.
 - Material, labor, overhead and full production cost roll-up remain separate work.
+
+
+## Subcontractor service invoice reconciliation — increment 0009
+
+- Supplier invoice lines can link to one exact production subcontractor dispatch.
+- Organization, named subcontractor/supplier identity and currency are validated; a dispatch cannot be billed twice.
+- Actual invoiced amount is entered separately from the dispatch's recorded service-charge estimate.
+- The invoice follows the existing draft-to-posted supplier-payables workflow and creates the normal AP journal entry on posting.
+- The current accounting mapping posts to the configured supplier purchase-expense account; capitalization into WIP/finished-goods valuation and production cost roll-up remain future work.

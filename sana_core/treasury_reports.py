@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 
 from .db import session_scope
-from .models import TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckEvent
+from .models import (TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckEvent)
 
 
 def summarize_check_balances(items: list[dict], *, as_of: datetime | None = None) -> dict:
@@ -55,10 +55,25 @@ def list_check_balances(organization_id: str) -> list[dict]:
         .group_by(TreasuryCheckAllocation.check_id)
         .subquery()
     )
+    reversed_amounts = (
+        select(
+            TreasuryCheckAllocation.check_id.label("check_id"),
+            func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0).label("reversed_minor"),
+        )
+        .join(TreasuryCheckAllocation,
+              TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id)
+        .group_by(TreasuryCheckAllocation.check_id)
+        .subquery()
+    )
+    net_allocated = (
+        func.coalesce(allocated.c.allocated_minor, 0)
+        - func.coalesce(reversed_amounts.c.reversed_minor, 0)
+    )
     with session_scope() as db:
         rows = db.execute(
-            select(TreasuryCheck, func.coalesce(allocated.c.allocated_minor, 0))
+            select(TreasuryCheck, net_allocated)
             .outerjoin(allocated, allocated.c.check_id == TreasuryCheck.id)
+            .outerjoin(reversed_amounts, reversed_amounts.c.check_id == TreasuryCheck.id)
             .where(TreasuryCheck.organization_id == organization_id)
             .order_by(TreasuryCheck.due_date, TreasuryCheck.created_at)
         ).all()

@@ -111,6 +111,19 @@ class SubcontractorCustodyTests(unittest.TestCase):
             self.assertEqual(len(movements), 6)
         self.assertEqual(get_subcontractor_custody_report(organization_id=self.org_id), [])
 
+    def test_cumulative_dispatch_cannot_exceed_operation_input(self):
+        dispatch_outsourced_material(
+            operation_id=self.operation_id, source_lot_id=self.source_lot_id,
+            subcontractor_location_id=self.subcontractor_location_id,
+            dispatch_no="DYE-SEND-LIMIT-01", quantity="6",
+        )
+        with self.assertRaises(ProductionRuleError):
+            dispatch_outsourced_material(
+                operation_id=self.operation_id, source_lot_id=self.source_lot_id,
+                subcontractor_location_id=self.subcontractor_location_id,
+                dispatch_no="DYE-SEND-LIMIT-02", quantity="5",
+            )
+
     def test_dispatch_requires_active_outsourced_operation_and_subcontractor_location(self):
         with self.assertRaises(ProductionRuleError):
             dispatch_outsourced_material(

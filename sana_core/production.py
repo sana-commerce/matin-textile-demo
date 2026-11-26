@@ -8,7 +8,8 @@ from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, ProductionMaterialRequirement,
     ProductionOperation, ProductionOrder, ProductionOutputReceipt, SalesOrder,
-    StockItem, StockLocation, InventoryReservation,
+    StockItem, StockLocation, InventoryReservation, Person,
+    ProductionSubcontractorDispatch, ProductionSubcontractorReturn,
 )
 
 
@@ -482,3 +483,201 @@ def complete_production_operation(
             details={"order_id": order.id, "input": str(incoming), "output": str(output), "waste": str(waste), "final": is_final},
         ))
         return receipt_id
+
+
+def dispatch_outsourced_material(
+    *, operation_id: str, source_lot_id: str, subcontractor_location_id: str,
+    dispatch_no: str, quantity, service_charge_minor: int = 0,
+    currency: str = "IRR", actor_user_id: str | None = None, memo: str | None = None,
+) -> str:
+    """Move an exact source lot quantity into a named subcontractor custody location."""
+    amount = _qty(quantity)
+    if not dispatch_no or not dispatch_no.strip() or service_charge_minor < 0:
+        raise ProductionRuleError("Dispatch number and a non-negative service charge are required.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        operation = db.scalar(select(ProductionOperation).where(
+            ProductionOperation.id == operation_id
+        ).with_for_update())
+        if operation is None or not operation.is_outsourced or operation.status != "in_progress":
+            raise ProductionRuleError("Only an in-progress outsourced operation can be dispatched.")
+        order = db.scalar(select(ProductionOrder).where(
+            ProductionOrder.id == operation.production_order_id
+        ).with_for_update())
+        person = db.scalar(select(Person).where(
+            Person.id == operation.processor_person_id, Person.is_active.is_(True)
+        ))
+        if order is None or person is None:
+            raise ProductionRuleError("The production order and active subcontractor must exist.")
+        source = db.scalar(select(InventoryLot).where(
+            InventoryLot.id == source_lot_id,
+            InventoryLot.organization_id == order.organization_id,
+        ).with_for_update())
+        custody_location = db.scalar(select(StockLocation).where(
+            StockLocation.id == subcontractor_location_id,
+            StockLocation.organization_id == order.organization_id,
+            StockLocation.location_type == "subcontractor",
+            StockLocation.is_active.is_(True),
+        ).with_for_update())
+        if source is None or custody_location is None:
+            raise ProductionRuleError("Source lot or subcontractor custody location is invalid.")
+        available = Decimal(str(source.quantity_on_hand)) - Decimal(str(source.quantity_reserved))
+        if source.quality_status != "available" or amount > available:
+            raise ProductionRuleError("Dispatch quantity exceeds unreserved, quality-approved stock.")
+        source.quantity_on_hand = Decimal(str(source.quantity_on_hand)) - amount
+        custody_lot = InventoryLot(
+            organization_id=order.organization_id, stock_item_id=source.stock_item_id,
+            location_id=custody_location.id, lot_code=f"SUB-{dispatch_no.strip()}",
+            color_code=source.color_code, quantity_received=amount, quantity_on_hand=amount,
+            quantity_reserved=Decimal("0"), quality_status="subcontractor_custody",
+            received_at=now, memo=f"Custody for {dispatch_no.strip()} from lot {source.lot_code}",
+        )
+        db.add(custody_lot)
+        db.flush()
+        dispatch = ProductionSubcontractorDispatch(
+            organization_id=order.organization_id, production_order_id=order.id,
+            operation_id=operation.id, subcontractor_person_id=person.id,
+            source_lot_id=source.id, custody_lot_id=custody_lot.id,
+            dispatch_no=dispatch_no.strip(), dispatched_quantity=amount,
+            returned_quantity=Decimal("0"), loss_quantity=Decimal("0"),
+            service_charge_minor=service_charge_minor, currency=currency,
+            status="in_custody", dispatched_at=now, memo=memo,
+        )
+        db.add(dispatch)
+        db.flush()
+        db.add_all([
+            InventoryMovement(
+                organization_id=order.organization_id, lot_id=source.id,
+                movement_type="outsourced_dispatch", quantity_delta=-amount,
+                from_location_id=source.location_id, source_type="production_subcontractor_dispatch",
+                source_id=dispatch.id, occurred_at=now, actor_user_id=actor_user_id, memo=memo,
+            ),
+            InventoryMovement(
+                organization_id=order.organization_id, lot_id=custody_lot.id,
+                movement_type="outsourced_custody_receipt", quantity_delta=amount,
+                to_location_id=custody_location.id, source_type="production_subcontractor_dispatch",
+                source_id=dispatch.id, occurred_at=now, actor_user_id=actor_user_id, memo=memo,
+            ),
+        ])
+        db.add(AuditEvent(
+            organization_id=order.organization_id, actor_user_id=actor_user_id,
+            event_code="production.subcontractor.dispatched",
+            entity_type="production_subcontractor_dispatch", entity_id=dispatch.id,
+            details={"operation_id": operation.id, "subcontractor_person_id": person.id,
+                     "source_lot_id": source.id, "custody_lot_id": custody_lot.id,
+                     "quantity": str(amount), "service_charge_minor": service_charge_minor},
+        ))
+        return dispatch.id
+
+
+def receive_outsourced_material(
+    *, dispatch_id: str, return_location_id: str, returned_quantity,
+    loss_quantity="0", return_lot_code: str | None = None,
+    actor_user_id: str | None = None, memo: str | None = None,
+) -> str | None:
+    """Record a partial/full subcontractor return and separately account for process loss."""
+    returned = _qty(returned_quantity, allow_zero=True)
+    loss = _qty(loss_quantity, allow_zero=True)
+    if returned + loss <= 0:
+        raise ProductionRuleError("A return must record returned output or process loss.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        dispatch = db.scalar(select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.id == dispatch_id
+        ).with_for_update())
+        if dispatch is None or dispatch.status == "reconciled":
+            raise ProductionRuleError("Open subcontractor dispatch was not found.")
+        operation = db.scalar(select(ProductionOperation).where(
+            ProductionOperation.id == dispatch.operation_id
+        ).with_for_update())
+        custody = db.scalar(select(InventoryLot).where(
+            InventoryLot.id == dispatch.custody_lot_id
+        ).with_for_update())
+        location = db.scalar(select(StockLocation).where(
+            StockLocation.id == return_location_id,
+            StockLocation.organization_id == dispatch.organization_id,
+            StockLocation.is_active.is_(True),
+            StockLocation.location_type != "subcontractor",
+        ).with_for_update())
+        if operation is None or operation.processor_person_id != dispatch.subcontractor_person_id:
+            raise ProductionRuleError("Dispatch subcontractor does not match the production operation.")
+        if custody is None or location is None:
+            raise ProductionRuleError("Custody lot or internal return location is invalid.")
+        remaining = Decimal(str(custody.quantity_on_hand))
+        accounted = returned + loss
+        if accounted > remaining:
+            raise ProductionRuleError("Returned plus loss quantity exceeds the material still in subcontractor custody.")
+        if returned > 0 and (not return_lot_code or not return_lot_code.strip()):
+            raise ProductionRuleError("A return lot code is required when material is returned.")
+        custody.quantity_on_hand = remaining - accounted
+        returned_lot_id = None
+        if returned > 0:
+            lot = InventoryLot(
+                organization_id=dispatch.organization_id, stock_item_id=custody.stock_item_id,
+                location_id=location.id, lot_code=return_lot_code.strip(),
+                color_code=custody.color_code, quantity_received=returned, quantity_on_hand=returned,
+                quantity_reserved=Decimal("0"), quality_status="pending_inspection",
+                received_at=now, memo=f"Returned from subcontractor dispatch {dispatch.dispatch_no}",
+            )
+            db.add(lot)
+            db.flush()
+            returned_lot_id = lot.id
+            db.add(InventoryMovement(
+                organization_id=dispatch.organization_id, lot_id=lot.id,
+                movement_type="outsourced_return", quantity_delta=returned,
+                to_location_id=location.id, source_type="production_subcontractor_dispatch",
+                source_id=dispatch.id, occurred_at=now, actor_user_id=actor_user_id, memo=memo,
+            ))
+        db.add(InventoryMovement(
+            organization_id=dispatch.organization_id, lot_id=custody.id,
+            movement_type="outsourced_return_or_loss", quantity_delta=-accounted,
+            from_location_id=custody.location_id, source_type="production_subcontractor_dispatch",
+            source_id=dispatch.id, occurred_at=now, actor_user_id=actor_user_id,
+            memo=memo or f"Returned {returned}; loss {loss}",
+        ))
+        dispatch.returned_quantity = Decimal(str(dispatch.returned_quantity)) + returned
+        dispatch.loss_quantity = Decimal(str(dispatch.loss_quantity)) + loss
+        dispatch.status = "reconciled" if custody.quantity_on_hand == 0 else "partially_returned"
+        if dispatch.status == "reconciled":
+            dispatch.reconciled_at = now
+        db.add(ProductionSubcontractorReturn(
+            dispatch_id=dispatch.id, returned_lot_id=returned_lot_id,
+            returned_quantity=returned, loss_quantity=loss, returned_at=now,
+            received_by=actor_user_id, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=dispatch.organization_id, actor_user_id=actor_user_id,
+            event_code="production.subcontractor.returned",
+            entity_type="production_subcontractor_dispatch", entity_id=dispatch.id,
+            details={"returned_quantity": str(returned), "loss_quantity": str(loss),
+                     "remaining_in_custody": str(custody.quantity_on_hand),
+                     "status": dispatch.status, "returned_lot_id": returned_lot_id},
+        ))
+        return returned_lot_id
+
+
+def get_subcontractor_custody_report(*, organization_id: str, subcontractor_person_id: str | None = None) -> list[dict]:
+    """Summarize open subcontractor custody by dispatch and physical lot."""
+    with session_scope() as db:
+        query = select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.organization_id == organization_id,
+            ProductionSubcontractorDispatch.status != "reconciled",
+        ).order_by(ProductionSubcontractorDispatch.dispatched_at)
+        if subcontractor_person_id:
+            query = query.where(ProductionSubcontractorDispatch.subcontractor_person_id == subcontractor_person_id)
+        rows = list(db.scalars(query))
+        result = []
+        for row in rows:
+            custody = db.get(InventoryLot, row.custody_lot_id)
+            result.append({
+                "dispatch_id": row.id, "dispatch_no": row.dispatch_no,
+                "production_order_id": row.production_order_id, "operation_id": row.operation_id,
+                "subcontractor_person_id": row.subcontractor_person_id,
+                "source_lot_id": row.source_lot_id, "custody_lot_id": row.custody_lot_id,
+                "dispatched_quantity": str(row.dispatched_quantity),
+                "returned_quantity": str(row.returned_quantity), "loss_quantity": str(row.loss_quantity),
+                "remaining_quantity": str(custody.quantity_on_hand if custody else Decimal("0")),
+                "service_charge_minor": row.service_charge_minor, "currency": row.currency,
+                "status": row.status,
+            })
+        return result

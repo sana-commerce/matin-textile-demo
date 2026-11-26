@@ -128,9 +128,13 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         bill_id = create_supplier_bill(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_invoice_no="SUB-INV-001", invoice_date=now,
-            lines=[{"description": "Dyeing service — dispatch SUB-AP-DISPATCH-01",
-                    "quantity": "1", "unit_price_minor": 52000,
-                    "production_subcontractor_dispatch_id": dispatch_id}],
+            lines=[
+                {"description": "Dyeing service — dispatch SUB-AP-DISPATCH-01",
+                 "quantity": "1", "unit_price_minor": 52000,
+                 "production_subcontractor_dispatch_id": dispatch_id},
+                {"description": "General workshop supplies",
+                 "quantity": "1", "unit_price_minor": 10000},
+            ],
         )
         with db_module.session_scope() as db:
             bill_line = db.scalar(select(SupplierBillLine).where(
@@ -142,7 +146,7 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
         with db_module.session_scope() as db:
             bill = db.get(SupplierBill, bill_id)
             self.assertEqual(bill.status, "posted")
-            self.assertEqual(bill.total_minor, 52000)
+            self.assertEqual(bill.total_minor, 62000)
             self.assertEqual(bill.accounting_journal_entry_id, journal_id)
             journal_lines = list(db.scalars(select(JournalLine).where(
                 JournalLine.journal_entry_id == journal_id
@@ -151,8 +155,8 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             expense_debit = sum(line.debit_minor for line in journal_lines if line.account_id == self.expense_id)
             payable_credit = sum(line.credit_minor for line in journal_lines if line.account_id == self.ap_id)
             self.assertEqual(wip_debit, 52000)
-            self.assertEqual(expense_debit, 0)
-            self.assertEqual(payable_credit, 52000)
+            self.assertEqual(expense_debit, 10000)
+            self.assertEqual(payable_credit, 62000)
         cost_rows = get_production_subcontracting_cost_summary(
             organization_id=self.org_id,
         )

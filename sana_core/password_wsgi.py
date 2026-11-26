@@ -53,7 +53,7 @@ def create_password_reset_wsgi_app():
             form = _form(environ)
             try:
                 consume_password_reset(
-                    token=form.get("token", ""),
+                    token=form.get("code", ""),
                     new_password=form.get("new_password", ""),
                 )
                 body = '<section class="card"><h1>گذرواژه تغییر کرد</h1><p>اکنون می‌توانید با گذرواژه جدید وارد شوید.</p><a href="/manage/login">ورود به SANA</a></section>'
@@ -62,15 +62,15 @@ def create_password_reset_wsgi_app():
                 error = str(exc)
         elif method == "GET":
             from urllib.parse import parse_qs
-            token = (parse_qs(environ.get("QUERY_STRING", "")).get("token") or [""])[0]
+            token = (parse_qs(environ.get("QUERY_STRING", "")).get("code") or [""])[0]
             error = ""
         else:
             return _reply(start_response, 400, _page("درخواست نامعتبر", "روش درخواست پشتیبانی نمی‌شود."))
         notice = f'<p class="error">{_e(error)}</p>' if error else ""
         body = f'''<section class="card" style="max-width:520px;margin:8vh auto">
-<h1>بازیابی گذرواژه</h1>{notice}
+<h1>بازیابی گذرواژه</h1><p>کد یک‌بارمصرف پیامک‌شده را وارد کنید. کد پس از ۳۰ دقیقه منقضی می‌شود.</p>{notice}
 <form method="post" action="/manage/password/reset">
-<input type="hidden" name="token" value="{_e(token)}">
+<label>کد بازیابی پیامکی</label><input name="code" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required value="{_e(token)}">
 <label>گذرواژه جدید</label><input type="password" name="new_password" minlength="12" autocomplete="new-password" required>
 <button type="submit">ثبت گذرواژه جدید</button></form></section>'''
         return _reply(start_response, 200, _page("بازیابی گذرواژه", body))

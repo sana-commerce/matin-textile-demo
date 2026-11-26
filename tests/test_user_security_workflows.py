@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -33,6 +34,7 @@ def _database(monkeypatch):
         finally:
             db.close()
 
+    monkeypatch.setattr(security, "settings", lambda: SimpleNamespace(password_iterations=1000))
     for module in (events, security, user_admin, user_security):
         monkeypatch.setattr(module, "session_scope", scope)
     monkeypatch.setattr(events, "record_event", lambda **kwargs: "event-id")

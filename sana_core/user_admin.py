@@ -257,17 +257,17 @@ def update_membership(
             membership.role_id = new_role.id
         if target_branch_id is not _UNSET:
             membership.branch_id = target_branch_id
-        if display_name is not _UNSET:
+        if display_name is not _UNSET and display_name is not ...:
             value = (display_name or "").strip()
             if value and len(value) > 240:
                 raise UserAdminError("نام نمایشی حداکثر باید ۲۴۰ نویسه باشد.")
             membership.display_name_override = value or None
-        if phone is not _UNSET:
+        if phone is not _UNSET and phone is not ...:
             value = (phone or "").strip()
             if value and len(value) > 40:
                 raise UserAdminError("شماره تماس معتبر نیست.")
             membership.phone_override = value or None
-        if email is not _UNSET:
+        if email is not _UNSET and email is not ...:
             value = (email or "").strip()
             if value and (len(value) > 254 or "@" not in value):
                 raise UserAdminError("نشانی ایمیل معتبر نیست.")

@@ -93,13 +93,20 @@ _CHECK_TRANSITIONS = {
 }
 
 
+def resolve_check_transition(current_status: str, action: str) -> str:
+    """Pure transition guard shared by tests and the transactional service."""
+    if action not in _CHECK_TRANSITIONS:
+        raise ValueError("Unsupported check lifecycle action.")
+    allowed_from, next_status = _CHECK_TRANSITIONS[action]
+    if current_status not in allowed_from:
+        raise ValueError(f"Action '{action}' is not valid from status '{current_status}'.")
+    return next_status
+
+
 def transition_received_check(*, check_id: str, action: str,
                               actor_user_id: str | None = None,
                               memo: str | None = None) -> str:
     """Record a controlled lifecycle transition for a received check."""
-    if action not in _CHECK_TRANSITIONS:
-        raise ValueError("Unsupported check lifecycle action.")
-    allowed_from, next_status = _CHECK_TRANSITIONS[action]
     with session_scope() as db:
         check = db.scalar(
             select(TreasuryCheck).where(TreasuryCheck.id == check_id).with_for_update()
@@ -108,9 +115,8 @@ def transition_received_check(*, check_id: str, action: str,
             raise ValueError("Treasury check was not found.")
         if check.direction != "received":
             raise ValueError("This lifecycle action is only supported for received checks.")
-        if check.status not in allowed_from:
-            raise ValueError(f"Action '{action}' is not valid from status '{check.status}'.")
         previous_status = check.status
+        next_status = resolve_check_transition(previous_status, action)
         check.status = next_status
         db.add(TreasuryCheckEvent(
             check_id=check.id, event_code=action,

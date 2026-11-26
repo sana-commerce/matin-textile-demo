@@ -73,11 +73,13 @@ small{{color:#637383}}
 """
 
 
-def events_response(*, user_id: str, organization_id: str, filters: dict):
-    if not has_permission(user_id, organization_id, "events.view"):
+def events_response(*, user_id: str, organization_id: str, filters: dict, branch_id: str | None = None):
+    if not has_permission(user_id, organization_id, "events.view", branch_id):
         return 403, [("Content-Type", "text/plain; charset=utf-8")], "دسترسی مشاهده رویدادها ندارید.".encode()
     try:
         parsed = dict(filters)
+        if branch_id:
+            parsed["branch_id"] = branch_id
         for key in ("start_at", "end_at"):
             if parsed.get(key):
                 parsed[key] = datetime.fromisoformat(parsed[key])

@@ -8,7 +8,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, Organization, StockItem, StockLocation, InventoryLot,
     InventoryReservation, InventoryMovement, ProductionMaterialRequirement,
-    ProductionOutputReceipt, AuditEvent,
+    ProductionOutputReceipt, AuditEvent, ProductionOperation,
 )
 from sana_core.inventory import receive_lot
 from sana_core.production import (
@@ -166,9 +166,9 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
         )
         release_production_order(production_order_id=order_id)
         with db_module.session_scope() as db:
-            first = db.scalar(select(__import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation).where(
-                __import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation.production_order_id == order_id,
-                __import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation.sequence_no == 1,
+            first = db.scalar(select(ProductionOperation).where(
+                ProductionOperation.production_order_id == order_id,
+                ProductionOperation.sequence_no == 1,
             ))
             first_id = first.id
         start_production_operation(operation_id=first_id)

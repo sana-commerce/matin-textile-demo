@@ -25,9 +25,9 @@
 ## Not yet delivered
 
 - Full customer lifecycle automation, sales activities and opportunity pipeline.
-- Discounts, taxes, commissions, freight and multi-currency conversion.
-- Credit exposure calculation and approval workflow against customer credit limits.
-- Quote/proforma/invoice generation and sequential document numbering.
+- Multi-currency conversion and organization-specific tax/accounting policy mapping.
+- Full receivables-based credit exposure including posted invoices, payments, returns and checks.
+- Quote/proforma documents and credit notes; the initial sequential invoice engine is delivered in increment 0012.
 - Dispatch, delivery confirmation, returns and credit notes.
 - Customer portal/API integration and permissions.
 - PostgreSQL integration and end-to-end tests against a provisioned database.
@@ -49,3 +49,18 @@ Current exposure includes confirmed, processing and partially delivered sales or
 
 
 **مجوزها:** سرویس‌های تأیید/رد، شناسه عامل عملیات را در ممیزی ثبت می‌کنند؛ کنترل اینکه عامل واقعاً مجوز `sales.credit.approve` یا `sales.credit.reject` دارد باید در لایه احراز هویت/مجوز API یا رابط مدیریتی اعمال شود. فراخوانی مستقیم این سرویس‌ها بدون لایه مجوز، برای محیط عملیاتی مجاز نیست.
+
+
+## Sequential sales invoicing — Migration 0012
+
+The first invoice issuance service is implemented in `issue_sales_invoice(...)` and `get_sales_invoice(...)`.
+
+- An invoice can only be issued from a confirmed, processing, partially delivered or delivered order.
+- One sales order can have at most one invoice in this increment.
+- Numbering is organization- and branch-scoped, sequential per Gregorian calendar year, with the organization row locked while allocating the sequence. Format: `ORGCODE-INV-YYYY-000001`.
+- Invoice header stores a customer-name snapshot; invoice lines preserve quantity, unit price, description and line totals at issue time.
+- Discount is a fixed amount; tax is calculated in basis points on subtotal after discount; freight is added after tax.
+- Salesperson commission is calculated on the discounted taxable base and stored separately; it is not added to the customer's invoice total.
+- Issuance, sequence increment, line snapshots and audit event are one database transaction. The invoice is not silently overwritten or deleted.
+
+The tax rate is an explicit input, not an assertion of the legally applicable tax rate. Tax policy, invoice printing templates, official e-invoice submission, payment allocation, receivable journal posting, credit notes and multiple invoices per order remain subsequent work. Commission is calculated and recorded, but payroll/payable settlement is not yet posted.

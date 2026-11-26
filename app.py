@@ -9,6 +9,7 @@ from datetime import datetime, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs
+from sana_foundation import (init_foundation, get_configuration, update_configuration, CONFIG_DEFINITIONS, CATEGORY_LABELS)
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -134,6 +135,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_invoice_order ON invoices(order_id);
     CREATE INDEX IF NOT EXISTS idx_payment_invoice ON payments(invoice_id);
     """)
+    init_foundation(conn)
     if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         if not ADMIN_USER or len(ADMIN_PASSWORD) < 12:
             conn.close()
@@ -528,25 +530,160 @@ class AppHandler(BaseHTTPRequestHandler):
         conn.commit(); conn.close(); self.flash(self.t("check_updated")); self.redirect("/checks")
     def reports(self):
         lang=self.session().get("lang","fa")
-        total=query_one("SELECT COALESCE(SUM(total),0) v FROM invoices")["v"]
-        paid=query_one("SELECT COALESCE(SUM(amount),0) v FROM payments WHERE status='cleared'")["v"]
-        outstanding=total-paid
-        stock=query_one("SELECT COALESCE(SUM(r.length_m*p.unit_price),0) v FROM rolls r JOIN products p ON p.id=r.product_id WHERE r.status='available'")["v"]
-        top=query_all("SELECT c.name,COUNT(i.id) invoices,COALESCE(SUM(i.total),0) total FROM customers c LEFT JOIN orders o ON o.customer_id=c.id LEFT JOIN invoices i ON i.order_id=o.id GROUP BY c.id ORDER BY total DESC LIMIT 8")
+        today=date.today()
+        query=parse_qs(urlparse(self.path).query)
+        start_date=(query.get("from",[""])[0] or today.replace(day=1).isoformat())
+        end_date=(query.get("to",[""])[0] or today.isoformat())
+        try:
+            start_obj=date.fromisoformat(start_date); end_obj=date.fromisoformat(end_date)
+            if start_obj>end_obj: raise ValueError()
+        except ValueError:
+            start_obj=today.replace(day=1); end_obj=today
+            start_date=start_obj.isoformat(); end_date=end_obj.isoformat()
+            self.flash("بازه زمانی معتبر نیست؛ ماه جاری نمایش داده شد.",True)
+        start_date=start_obj.isoformat(); end_date=end_obj.isoformat()
+
+        total=query_one(
+            "SELECT COALESCE(SUM(total),0) v FROM invoices WHERE substr(issued_at,1,10) BETWEEN ? AND ?",
+            (start_date,end_date))["v"]
+        collected=query_one(
+            """SELECT COALESCE(SUM(p.amount),0) v FROM payments p
+               JOIN invoices i ON i.id=p.invoice_id
+               WHERE p.status='cleared' AND substr(p.paid_at,1,10) BETWEEN ? AND ?""",
+            (start_date,end_date))["v"]
+        billed_to_end=query_one(
+            "SELECT COALESCE(SUM(total),0) v FROM invoices WHERE substr(issued_at,1,10)<=?",
+            (end_date,))["v"]
+        collected_to_end=query_one(
+            """SELECT COALESCE(SUM(p.amount),0) v FROM payments p
+               JOIN invoices i ON i.id=p.invoice_id
+               WHERE p.status='cleared' AND substr(p.paid_at,1,10)<=?""",
+            (end_date,))["v"]
+        outstanding=max(0,billed_to_end-collected_to_end)
+        stock=query_one(
+            "SELECT COALESCE(SUM(r.length_m*p.unit_price),0) v FROM rolls r JOIN products p ON p.id=r.product_id WHERE r.status='available'")["v"]
+        top=query_all(
+            """SELECT c.name,COUNT(DISTINCT i.id) invoices,COALESCE(SUM(i.total),0) total
+               FROM customers c JOIN orders o ON o.customer_id=c.id
+               JOIN invoices i ON i.order_id=o.id
+               WHERE substr(i.issued_at,1,10) BETWEEN ? AND ?
+               GROUP BY c.id ORDER BY total DESC LIMIT 8""",
+            (start_date,end_date))
         table="".join(f'<tr><td>{esc(r["name"])}</td><td>{money(r["invoices"],lang)}</td><td>{money(r["total"],lang)}</td></tr>' for r in top)
-        content=f'''<h1 class="page-title">{esc(self.t("reports"))}</h1><div class="subtle">{esc(self.t("report_summary"))}</div><div class="grid"><div class="metric"><div class="label">{esc(self.t("sales_total"))}</div><div class="value">{money(total,lang)}</div></div><div class="metric"><div class="label">{esc(self.t("paid"))}</div><div class="value">{money(paid,lang)}</div></div><div class="metric gold"><div class="label">{esc(self.t("open_receivables"))}</div><div class="value">{money(outstanding,lang)}</div></div><div class="metric"><div class="label">{esc(self.t("stock_value"))}</div><div class="value">{money(stock,lang)}</div></div></div><section class="panel"><h2>مشتریان بر اساس مبلغ فاکتور</h2><div class="table-wrap"><table><tr><th>{esc(self.t("customer"))}</th><th>تعداد فاکتور</th><th>{esc(self.t("total"))}</th></tr>{table}</table></div></section><section class="panel"><h2>نکته کنترل مالی</h2><p class="subtle">فقط دریافت‌هایی که وضعیت «وصول‌شده» دارند از مانده مطالبات کم می‌شوند. چک‌های در انتظار وصول و چک‌های برگشتی تسویه قطعی محسوب نمی‌شوند.</p></section>'''
+        if not table: table='<tr><td colspan="3" class="empty">در این بازه فاکتوری ثبت نشده است.</td></tr>'
+        content=f'''<h1 class="page-title">{esc(self.t("reports"))}</h1>
+        <div class="subtle">نمای مدیریتی نمونه — ارقام بر اساس اسناد ثبت‌شده محاسبه می‌شوند.</div>
+        <section class="panel">
+          <h2>بازه گزارش</h2>
+          <form method="get" action="/reports" class="form-grid">
+            <div class="field"><label>از تاریخ</label><input type="date" name="from" value="{esc(start_date)}" required></div>
+            <div class="field"><label>تا تاریخ</label><input type="date" name="to" value="{esc(end_date)}" required></div>
+            <div class="field" style="align-self:end"><button class="btn">اعمال بازه</button></div>
+          </form>
+          <p class="subtle">فروش و دریافت مربوط به بازه انتخابی‌اند؛ مانده مطالبات، مانده تجمعی تا پایان تاریخ گزارش است. ارزش موجودی، وضعیت فعلی موجودی نمونه است.</p>
+        </section>
+        <div class="grid">
+          <div class="metric"><div class="label">جمع فاکتورهای دوره</div><div class="value">{money(total,lang)}</div></div>
+          <div class="metric"><div class="label">دریافت وصول‌شده در دوره</div><div class="value">{money(collected,lang)}</div></div>
+          <div class="metric gold"><div class="label">مانده مطالبات تا پایان دوره</div><div class="value">{money(outstanding,lang)}</div></div>
+          <div class="metric"><div class="label">{esc(self.t("stock_value"))} — وضعیت فعلی</div><div class="value">{money(stock,lang)}</div></div>
+        </div>
+        <section class="panel"><h2>مشتریان بر اساس مبلغ فاکتور در بازه انتخابی</h2>
+          <div class="table-wrap"><table><tr><th>{esc(self.t("customer"))}</th><th>تعداد فاکتور</th><th>{esc(self.t("total"))}</th></tr>{table}</table></div>
+        </section>
+        <section class="panel"><h2>تعریف شاخص‌ها و محدودیت داده</h2>
+          <ul>
+            <li>فقط دریافت‌های با وضعیت «وصول‌شده» از مطالبات کسر می‌شوند؛ چک در انتظار وصول وجه نقد نیست.</li>
+            <li>جمع فاکتور دوره بر اساس تاریخ صدور فاکتور محاسبه شده است.</li>
+            <li>دریافت دوره بر اساس تاریخ ثبت دریافت و وضعیت وصول‌شده محاسبه شده است.</li>
+            <li>مانده مطالبات، مجموع فاکتورهای تا پایان تاریخ انتخابی منهای دریافت‌های وصول‌شده تا همان تاریخ است.</li>
+            <li>ارزش موجودی فعلی یک برآورد ساده بر اساس متراژ رول آماده فروش ضرب‌در قیمت فعلی محصول است؛ بهای تمام‌شده حسابداری یا ارزش‌گذاری رسمی موجودی نیست.</li>
+          </ul>
+          <div class="notice">این گزارش هنوز نسخه اولیه است و گزارش تلفیقی چندشعبه‌ای، سود و زیان، بهای تمام‌شده، بدهی تأمین‌کنندگان و تحلیل هوشمند در مراحل بعدی توسعه می‌یابد.</div>
+        </section>'''
         self.page(self.t("reports"),content,"/reports")
     def settings(self,method):
+        user=self.current_user()
         if method=="POST":
-            d=self.body_data(); user=self.current_user(); row=query_one("SELECT * FROM users WHERE id=?",(user["id"],))
+            d=self.body_data()
+            if d.get("action")=="save_config":
+                allowed=set(CONFIG_DEFINITIONS)
+                try:
+                    conn=connect()
+                    changed=0
+                    for key in allowed:
+                        if key not in d: continue
+                        definition=CONFIG_DEFINITIONS[key]
+                        raw=d[key]
+                        value=(raw=="true") if definition["type"]=="boolean" else raw
+                        if update_configuration(conn,key,value,user["id"]):
+                            changed+=1
+                    conn.commit(); conn.close()
+                    self.flash("تنظیمات ذخیره شد." if changed else "تغییری برای ذخیره وجود نداشت.")
+                except Exception as exc:
+                    try: conn.rollback(); conn.close()
+                    except Exception: pass
+                    self.flash(str(exc),True)
+                self.redirect("/settings"); return
+            row=query_one("SELECT * FROM users WHERE id=?",(user["id"],))
             if not verify_password(d.get("current_password",""),row["password_hash"]): self.flash(self.t("wrong_current"),True)
             elif d.get("new_password","")!=d.get("confirm_password",""): self.flash(self.t("password_mismatch"),True)
             elif len(d.get("new_password",""))<10: self.flash(self.t("min_password"),True)
             else:
                 conn=connect(); conn.execute("UPDATE users SET password_hash=? WHERE id=?",(hash_password(d["new_password"]),user["id"])); conn.commit(); conn.close(); self.flash(self.t("change_saved"))
             self.redirect("/settings"); return
-        form=f'''<form method="post" action="/settings">{self.csrf_field()}<div class="form-grid"><div class="field"><label>{esc(self.t("current_password"))}</label><input name="current_password" type="password" required></div><div class="field"><label>{esc(self.t("new_password"))}</label><input name="new_password" type="password" minlength="10" required></div><div class="field"><label>{esc(self.t("confirm_password"))}</label><input name="confirm_password" type="password" minlength="10" required></div></div><div class="form-actions"><button class="btn">{esc(self.t("save_password"))}</button></div></form>'''
-        self.page(self.t("settings"),f'<h1 class="page-title">{esc(self.t("settings"))}</h1><section class="panel"><h2>{esc(self.t("change_password"))}</h2>{form}</section><section class="panel"><h2>اطلاعات نسخه</h2><p>نام سامانه: <b>MATIN TEXTILE — قماش متین</b></p><p>زبان پیش‌فرض: فارسی؛ زبان دوم: انگلیسی</p><p>پایگاه داده: SQLite آزمایشی</p><p class="subtle">این نسخه نمونه یکپارچه‌سازی است و برای ثبت اطلاعات واقعی مشتریان یا امور مالی آماده نیست؛ ابتدا باید پایگاه داده پایدار، نشست پایدار و پشتیبان‌گیری راه‌اندازی شود.</p></section>',"/settings")
+
+        conn=connect()
+        config=get_configuration(conn)
+        audit=conn.execute("SELECT config_key,changed_at FROM sana_configuration_audit ORDER BY id DESC LIMIT 5").fetchall()
+        conn.close()
+        language_names={"fa":"فارسی","en":"English","ar":"العربية","zh":"中文"}
+        currency_names={"TOMAN":"تومان","IRR":"ریال","USD":"دلار آمریکا","EUR":"یورو"}
+        timezone_names={"Asia/Tehran":"تهران","Asia/Baku":"باکو","UTC":"UTC"}
+        choice_names={"meter":"متر","roll":"رول","true":"فعال","false":"غیرفعال"}
+        groups={}
+        for key,definition in CONFIG_DEFINITIONS.items():
+            groups.setdefault(definition["category"],[]).append((key,definition))
+        sections=[]
+        for category,items in groups.items():
+            controls=[]
+            for key,definition in items:
+                value=config.get(key,definition["default"])
+                if definition["type"]=="choice":
+                    opts=[]
+                    for option in definition["choices"]:
+                        label=language_names.get(option,currency_names.get(option,timezone_names.get(option,choice_names.get(option,option))))
+                        selected=" selected" if option==value else ""
+                        opts.append(f'<option value="{esc(option)}"{selected}>{esc(label)}</option>')
+                    control=f'<select name="{esc(key)}">{"".join(opts)}</select>'
+                elif definition["type"]=="boolean":
+                    control=f'<select name="{esc(key)}"><option value="true" {"selected" if value else ""}>فعال</option><option value="false" {"selected" if not value else ""}>غیرفعال</option></select>'
+                else:
+                    control=f'<input name="{esc(key)}" value="{esc(value)}" maxlength="{definition.get("max_length",120)}" required>'
+                controls.append(f'<div class="field"><label>{esc(definition["label"])}</label>{control}<div class="subtle">{esc(definition["description"])}</div></div>')
+            sections.append(f'<section class="panel"><h2>{esc(CATEGORY_LABELS.get(category,category))}</h2><div class="form-grid">{"".join(controls)}</div></section>')
+        config_form=f'<form method="post" action="/settings">{self.csrf_field()}<input type="hidden" name="action" value="save_config">{"".join(sections)}<div class="form-actions"><button class="btn">ذخیره تنظیمات کسب‌وکار</button></div></form>'
+        future=[
+            ("ساختار سازمانی","شرکت‌ها، شعب، کارخانه‌ها، نمایندگی‌ها و محدوده مسئولیت مدیران","در نقشه راه"),
+            ("ظاهر و تجربه کاربری","پوسته، رنگ، قلم، بنر، چیدمان و منوهای قابل تنظیم","در نقشه راه"),
+            ("مالی و خزانه پیشرفته","حساب‌ها، بانک‌ها، چک، سیاست اعتبار، مالیات و تطبیق","در نقشه راه"),
+            ("کاربران و مجوزها","نقش‌های قابل تعریف، سطح دسترسی و تأیید چندمرحله‌ای","در نقشه راه"),
+            ("ارتباطات و یکپارچه‌سازی","SMS، ایمیل، درگاه، کارت‌خوان و API","در نقشه راه"),
+            ("هوشمندی و اتوماسیون","سوجان، هشدارها، زمان‌بندی و قواعد خودکار","در نقشه راه"),
+            ("زیرساخت و پشتیبان‌گیری","پایگاه داده پایدار، نشست، نسخه پشتیبان و بازیابی","نیازمند تکمیل فنی"),
+        ]
+        future_html="".join(f'<div class="feature"><b>{esc(title)}</b><p>{esc(desc)}</p><span class="pill gold">{esc(status)}</span></div>' for title,desc,status in future)
+        form=f'''<form method="post" action="/settings">{self.csrf_field()}<div class="form-grid"><div class="field"><label>{esc(self.t("current_password"))}</label><input name="current_password" type="password" required autocomplete="current-password"></div><div class="field"><label>{esc(self.t("new_password"))}</label><input name="new_password" type="password" minlength="10" required autocomplete="new-password"></div><div class="field"><label>{esc(self.t("confirm_password"))}</label><input name="confirm_password" type="password" minlength="10" required autocomplete="new-password"></div></div><div class="form-actions"><button class="btn">{esc(self.t("save_password"))}</button></div></form>'''
+        audit_html="".join(f'<tr><td>{esc(CATEGORY_LABELS.get(CONFIG_DEFINITIONS.get(r["config_key"],{}).get("category",""),"تنظیمات"))} — {esc(CONFIG_DEFINITIONS.get(r["config_key"],{}).get("label",r["config_key"]))}</td><td>{esc(r["changed_at"])}</td></tr>' for r in audit) or '<tr><td colspan="2">هنوز تغییری ثبت نشده است.</td></tr>'
+        content=f'''<h1 class="page-title">{esc(self.t("settings"))}</h1>
+        <div class="subtle">مرکز تنظیمات نسخه پایه SANA — گزینه‌های فعال از پیش‌فرض امن آغاز می‌شوند و تغییرات آن‌ها ثبت می‌شود.</div>
+        <section class="panel"><h2>تنظیمات فعال این نسخه</h2>{config_form}</section>
+        <section class="panel"><h2>حوزه‌های پیکربندی در معماری کامل SANA</h2><p class="subtle">این موارد در نقشه راه ثبت شده‌اند و هنوز نباید به‌عنوان قابلیت پیاده‌سازی‌شده تلقی شوند.</p><div class="feature-grid">{future_html}</div></section>
+        <section class="panel"><h2>تاریخچه تغییر تنظیمات</h2><div class="table-wrap"><table><tr><th>تنظیم</th><th>زمان تغییر</th></tr>{audit_html}</table></div></section>
+        <section class="panel"><h2>{esc(self.t("change_password"))}</h2>{form}</section>
+        <section class="panel"><h2>اطلاعات محیط آزمایشی</h2><p>نام نمونه: <b>MATIN TEXTILE — قماش متین</b></p><p>پایگاه داده: SQLite آزمایشی؛ نشست‌ها هنوز در حافظه هستند.</p><div class="notice">این نسخه برای داده ساختگی است. پیش از استفاده واقعی باید پایگاه داده و نشست پایدار، پشتیبان‌گیری و بازیابی، مجوزهای کامل و آزمون امنیتی تکمیل شوند.</div></section>'''
+        self.page(self.t("settings"),content,"/settings")
+
 
 
 def main():

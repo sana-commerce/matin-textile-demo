@@ -1,0 +1,23 @@
+name: SANA foundation checks
+
+on:
+  push:
+    branches:
+      - sana-architecture-foundation
+      - sana-v2-development
+  pull_request:
+    branches:
+      - sana-v2-development
+
+jobs:
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile application modules
+        run: python -m py_compile app.py portal.py gateway.py landing.py sana_foundation.py
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v

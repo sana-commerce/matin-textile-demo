@@ -73,3 +73,12 @@ class ManagementShellTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    @patch("sana_core.db.database_health", return_value=True)
+    @patch("sana_core.management_wsgi.get_session_context", return_value=None)
+    def test_health_endpoint_checks_database_without_authentication(self, _context, _health):
+        result, body = self.call_app(path="/healthz")
+        self.assertTrue(result["status"].startswith("200"))
+        self.assertEqual(body, "ok")
+        _health.assert_called_once()

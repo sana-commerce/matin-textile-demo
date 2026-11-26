@@ -129,7 +129,7 @@ def issue_password_reset(
         event_code="identity.password_reset.issued", category="identity",
         source="web", outcome="success", entity_type="user",
         entity_id=target_user_id,
-        details={"expires_in_minutes": RESET_TTL_MINUTES, "delivery": "pending_adapter"},
+        details={"expires_in_minutes": RESET_TTL_MINUTES, "delivery": "one_time_code"},
     )
     return raw
 

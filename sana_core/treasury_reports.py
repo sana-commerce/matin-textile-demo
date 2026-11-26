@@ -89,6 +89,8 @@ def list_check_balances(organization_id: str) -> list[dict]:
             "allocation_status": check.allocation_status,
             "current_custodian": check.current_custodian,
             "due_date": check.due_date,
+            "received_at": check.received_at,
+            "issued_at": check.issued_at,
             "received_from_person_id": check.received_from_person_id,
             "issued_to_person_id": check.issued_to_person_id,
         } for check, allocated_minor in rows]

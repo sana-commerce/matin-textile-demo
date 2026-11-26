@@ -14,6 +14,7 @@ from sana_core.payables import (
     schedule_supplier_check_payment, create_supplier_credit_note, post_supplier_credit_note,
 )
 from sana_core.treasury import create_issued_check, transition_issued_check
+from sana_core.production import get_production_subcontracting_cost_summary
 
 
 class SupplierPayablesIntegrationTests(unittest.TestCase):
@@ -136,6 +137,15 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.assertEqual(bill.status, "posted")
             self.assertEqual(bill.total_minor, 52000)
             self.assertEqual(bill.accounting_journal_entry_id, journal_id)
+        cost_rows = get_production_subcontracting_cost_summary(
+            organization_id=self.org_id,
+        )
+        matched = next(row for row in cost_rows if row["dispatch_id"] == dispatch_id)
+        self.assertEqual(matched["service_charge_minor"], 50000)
+        self.assertEqual(matched["actual_billed_minor"], 52000)
+        self.assertEqual(matched["actual_bill_status"], "posted")
+        self.assertEqual(matched["actual_bill_invoice_no"], "SUB-INV-001")
+        self.assertEqual(matched["actual_vs_recorded_variance_minor"], 2000)
         with self.assertRaises(PayablesRuleError):
             create_supplier_bill(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,

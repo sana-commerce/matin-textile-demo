@@ -830,3 +830,45 @@ def get_production_subcontracting_cost_summary(
                 "accounting_status": "not_posted",
             })
         return result
+
+
+def get_production_order_subcontracting_cost_summary(
+    *, organization_id: str, production_order_id: str | None = None,
+) -> list[dict]:
+    """Aggregate subcontractor estimates and matched invoices by order and currency."""
+    rows = get_production_subcontracting_cost_summary(
+        organization_id=organization_id, production_order_id=production_order_id,
+    )
+    grouped: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        key = (row["production_order_id"], row["currency"])
+        summary = grouped.setdefault(key, {
+            "production_order_id": key[0], "currency": key[1],
+            "dispatch_count": 0, "recorded_service_charge_minor": 0,
+            "actual_invoiced_minor": 0, "posted_invoice_minor": 0,
+            "draft_invoice_minor": 0, "invoiced_dispatch_count": 0,
+            "unbilled_dispatch_count": 0, "loss_quantity": Decimal("0"),
+            "remaining_in_custody": Decimal("0"),
+        })
+        summary["dispatch_count"] += 1
+        summary["recorded_service_charge_minor"] += int(row["service_charge_minor"])
+        summary["loss_quantity"] += Decimal(row["loss_quantity"])
+        summary["remaining_in_custody"] += Decimal(row["remaining_in_custody"])
+        actual = row["actual_billed_minor"]
+        if actual is None:
+            summary["unbilled_dispatch_count"] += 1
+        else:
+            summary["invoiced_dispatch_count"] += 1
+            summary["actual_invoiced_minor"] += int(actual)
+            if row["actual_bill_status"] == "posted":
+                summary["posted_invoice_minor"] += int(actual)
+            elif row["actual_bill_status"] == "draft":
+                summary["draft_invoice_minor"] += int(actual)
+    for summary in grouped.values():
+        summary["estimate_to_invoice_variance_minor"] = (
+            summary["actual_invoiced_minor"] - summary["recorded_service_charge_minor"]
+        )
+        summary["accounting_note"] = (
+            "Posted supplier invoices are recognized in AP; draft invoices are not posted liabilities."
+        )
+    return sorted(grouped.values(), key=lambda item: (item["production_order_id"], item["currency"]))

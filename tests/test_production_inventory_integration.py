@@ -8,7 +8,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, Organization, StockItem, StockLocation, InventoryLot,
     InventoryReservation, InventoryMovement, ProductionMaterialRequirement,
-    ProductionOutputReceipt,
+    ProductionOutputReceipt, AuditEvent,
 )
 from sana_core.inventory import receive_lot
 from sana_core.production import (
@@ -16,6 +16,7 @@ from sana_core.production import (
     add_material_requirement, release_production_order,
     reserve_production_materials, issue_production_materials,
     start_production_operation, complete_production_operation,
+    inspect_production_output_receipt,
 )
 
 
@@ -104,6 +105,80 @@ class ProductionInventoryIntegrationTests(unittest.TestCase):
             self.assertEqual(len(issues), 2)
             self.assertEqual(sum((Decimal(row.quantity_delta) for row in issues), Decimal("0")),
                              Decimal("-7.000"))
+
+    def test_final_production_output_quality_inspection_releases_or_blocks_lot(self):
+        for index, outcome in enumerate(("accepted", "quarantined", "rejected"), start=1):
+            order_id = create_production_order(
+                organization_id=self.org_id, order_no=f"PROD-QA-{index}",
+                output_stock_item_id=self.output_id, planned_quantity="5",
+            )
+            operation_id = add_production_operation(
+                production_order_id=order_id, sequence_no=1,
+                operation_code="FINISH", title="Finishing", processing_type="finishing",
+            )
+            release_production_order(production_order_id=order_id)
+            start_production_operation(operation_id=operation_id)
+            receipt_id = complete_production_operation(
+                operation_id=operation_id, input_quantity="5",
+                output_quantity="4.8", waste_quantity="0.2",
+                output_location_id=self.location_id,
+                output_lot_code=f"FIN-QA-{index}",
+            )
+            result = inspect_production_output_receipt(
+                receipt_id=receipt_id, outcome=outcome, memo=f"QA result {outcome}",
+            )
+            expected_lot_status = {
+                "accepted": "available",
+                "quarantined": "quarantine",
+                "rejected": "rejected",
+            }[outcome]
+            self.assertEqual(result["outcome"], outcome)
+            self.assertEqual(result["inventory_quality_status"], expected_lot_status)
+            with db_module.session_scope() as db:
+                receipt = db.get(ProductionOutputReceipt, receipt_id)
+                lot = db.get(InventoryLot, receipt.inventory_lot_id)
+                self.assertEqual(receipt.quality_status, outcome)
+                self.assertIsNotNone(receipt.inspected_at)
+                self.assertEqual(receipt.inspection_memo, f"QA result {outcome}")
+                self.assertEqual(lot.quality_status, expected_lot_status)
+                audit = db.scalar(select(AuditEvent).where(
+                    AuditEvent.event_code == f"production.quality.{outcome}",
+                    AuditEvent.entity_id == lot.id,
+                ))
+                self.assertIsNotNone(audit)
+            with self.assertRaises(ProductionRuleError):
+                inspect_production_output_receipt(
+                    receipt_id=receipt_id, outcome="accepted",
+                )
+
+    def test_intermediate_wip_receipt_cannot_be_released_as_finished_goods(self):
+        order_id = create_production_order(
+            organization_id=self.org_id, order_no="PROD-QA-WIP",
+            output_stock_item_id=self.output_id, planned_quantity="5",
+        )
+        add_production_operation(
+            production_order_id=order_id, sequence_no=1,
+            operation_code="WEAVE", title="Weaving", processing_type="weaving",
+        )
+        add_production_operation(
+            production_order_id=order_id, sequence_no=2,
+            operation_code="DYE", title="Dyeing", processing_type="dyeing",
+        )
+        release_production_order(production_order_id=order_id)
+        with db_module.session_scope() as db:
+            first = db.scalar(select(__import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation).where(
+                __import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation.production_order_id == order_id,
+                __import__("sana_core.models", fromlist=["ProductionOperation"]).ProductionOperation.sequence_no == 1,
+            ))
+            first_id = first.id
+        start_production_operation(operation_id=first_id)
+        receipt_id = complete_production_operation(
+            operation_id=first_id, input_quantity="5",
+            output_quantity="4.5", waste_quantity="0.5",
+            output_location_id=self.location_id, output_lot_code="WIP-QA-001",
+        )
+        with self.assertRaises(ProductionRuleError):
+            inspect_production_output_receipt(receipt_id=receipt_id, outcome="accepted")
 
     def test_intermediate_operation_creates_traceable_wip_and_next_stage_consumes_exact_lot(self):
         order_id = create_production_order(

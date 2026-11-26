@@ -220,7 +220,7 @@ def create_issued_check(
             amount_minor=int(amount_minor),
             currency=currency,
             issued_to_person_id=issued_to_person_id,
-            received_at=datetime.now(timezone.utc),
+            issued_at=datetime.now(timezone.utc),
             due_date=due_date,
             status="prepared",
             allocation_status="unallocated",

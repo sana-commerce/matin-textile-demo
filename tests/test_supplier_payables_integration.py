@@ -293,6 +293,40 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                     "unit_price_minor": 1000, "purchase_order_line_id": po_line_id}],
         )
         post_supplier_bill(bill_id)
+        other_order_id = create_purchase_order(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            order_no="PO-AP-RETURN-OTHER",
+            lines=[{"stock_item_id": self.stock_item_id, "quantity": "5", "unit_price_minor": 1000}],
+        )
+        with db_module.session_scope() as db:
+            other_po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == other_order_id))
+        other_receipt_id = receive_purchase_order(
+            purchase_order_id=other_order_id, location_id=self.location_id,
+            receipt_no="GRN-AP-RETURN-OTHER",
+            lines=[{"purchase_order_line_id": other_po_line_id, "quantity": "5", "lot_code": "ROLL-AP-RETURN-OTHER"}],
+        )
+        with db_module.session_scope() as db:
+            other_receipt_line = db.scalar(select(PurchaseReceiptLine).where(
+                PurchaseReceiptLine.receipt_id == other_receipt_id))
+            other_receipt_line_id, other_lot_id = other_receipt_line.id, other_receipt_line.inventory_lot_id
+        inspect_purchase_receipt(
+            receipt_id=other_receipt_id,
+            decisions=[{"receipt_line_id": other_receipt_line_id, "outcome": "accepted"}],
+        )
+        other_return_id = create_supplier_return(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            return_no="SR-AP-RETURN-OTHER",
+            lines=[{"inventory_lot_id": other_lot_id, "quantity": "1", "reason": "Wrong-order test"}],
+        )
+        post_supplier_return(other_return_id)
+        with self.assertRaises(PayablesRuleError):
+            create_supplier_credit_note(
+                organization_id=self.org_id, supplier_account_id=self.supplier_id,
+                supplier_bill_id=bill_id, supplier_return_id=other_return_id,
+                credit_note_no="CN-AP-WRONG-ORDER", issued_at=now,
+                subtotal_minor=1000,
+            )
         with self.assertRaises(PayablesRuleError):
             create_supplier_credit_note(
                 organization_id=self.org_id, supplier_account_id=self.supplier_id,

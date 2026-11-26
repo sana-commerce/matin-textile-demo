@@ -62,3 +62,11 @@ This is the initial production domain/service layer, not yet connected to live U
 - Subcontractor returns enter internal stock as work_in_progress, never as sellable inventory. Completion of that outsourced stage consumes the returned WIP lots and produces the next stage's output.
 - Final-stage output remains pending_inspection; it becomes sellable only through a separate quality-release workflow.
 - Legacy single-stage completion remains compatible. To enable traceability across multiple stages, record an output location and lot code at every intermediate operation.
+
+
+## Subcontracting cost visibility — increment 0008
+
+- A cost review report now lists every subcontractor dispatch, including reconciled dispatches, with the recorded service charge, currency, good returned quantity, loss and remaining custody balance.
+- The report provides an indicative service charge per good returned unit when a positive returned quantity exists.
+- The report explicitly marks accounting status as not posted. A dispatch estimate/charge is not automatically treated as a supplier invoice, payable or general-ledger posting; actual subcontractor invoices must still be entered and posted through the supplier-payables workflow.
+- Material, labor, overhead and full production cost roll-up remain separate work.

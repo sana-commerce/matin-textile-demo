@@ -777,3 +777,44 @@ def get_subcontractor_custody_report(*, organization_id: str, subcontractor_pers
                 "status": row.status,
             })
         return result
+
+
+def get_production_subcontracting_cost_summary(
+    *, organization_id: str, production_order_id: str | None = None,
+) -> list[dict]:
+    """Report recorded subcontractor charges without treating them as posted payables."""
+    with session_scope() as db:
+        query = select(ProductionSubcontractorDispatch).where(
+            ProductionSubcontractorDispatch.organization_id == organization_id,
+        ).order_by(
+            ProductionSubcontractorDispatch.production_order_id,
+            ProductionSubcontractorDispatch.dispatched_at,
+        )
+        if production_order_id:
+            query = query.where(
+                ProductionSubcontractorDispatch.production_order_id == production_order_id
+            )
+        rows = list(db.scalars(query))
+        result = []
+        for row in rows:
+            custody = db.get(InventoryLot, row.custody_lot_id)
+            returned = Decimal(str(row.returned_quantity))
+            result.append({
+                "dispatch_id": row.id,
+                "dispatch_no": row.dispatch_no,
+                "production_order_id": row.production_order_id,
+                "operation_id": row.operation_id,
+                "subcontractor_person_id": row.subcontractor_person_id,
+                "currency": row.currency,
+                "service_charge_minor": row.service_charge_minor,
+                "returned_quantity": str(returned),
+                "loss_quantity": str(row.loss_quantity),
+                "remaining_in_custody": str(custody.quantity_on_hand if custody else Decimal("0")),
+                "charge_per_returned_unit": (
+                    str((Decimal(row.service_charge_minor) / returned).quantize(Decimal("0.001")))
+                    if returned > 0 else None
+                ),
+                "status": row.status,
+                "accounting_status": "not_posted",
+            })
+        return result

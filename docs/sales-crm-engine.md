@@ -80,7 +80,7 @@ This increment posts invoice receivable/revenue and the separately calculated co
 - Customer receipts have independent sequential receipt numbers and can remain unapplied until the operator selects the correct invoice(s).
 - A receipt can be allocated partially or across multiple invoices; allocations cannot exceed the receipt's remaining amount or the invoice's outstanding balance.
 - Receipt and invoice must belong to the same organization and customer and use the same currency.
-- Each allocation posts a balanced settlement journal: debit the configured cash/bank account and credit accounts receivable. The journal, allocation, receipt balance and invoice status update commit atomically.
+- An invoice must first have a posted receivable journal. Each allocation then posts a balanced settlement journal: debit the configured cash/bank account and credit that same accounts-receivable ledger. The journal, allocation, receipt balance and invoice status update commit atomically.
 - Invoice status becomes `partially_paid` or `paid`; customer credit exposure now includes outstanding issued invoices and excludes already invoiced orders to avoid double counting.
 - Cash and bank accounts are organization-specific settings on the sales invoice accounting rule; no account codes are hard-coded.
 

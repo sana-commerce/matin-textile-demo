@@ -357,6 +357,39 @@ class InventoryMovement(Base):
     __table_args__ = (Index("ix_inventory_movement_org_time", "organization_id", "occurred_at"),)
 
 
+class InventoryTransfer(Base, TimestampMixin):
+    __tablename__ = "inventory_transfers"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    transfer_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    source_location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False)
+    destination_location_id: Mapped[str] = mapped_column(ForeignKey("stock_locations.id", ondelete="RESTRICT"), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "transfer_no", name="uq_inventory_transfer_org_no"),)
+
+
+class InventoryTransferLine(Base):
+    __tablename__ = "inventory_transfer_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    transfer_id: Mapped[str] = mapped_column(ForeignKey("inventory_transfers.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    received_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
+    __table_args__ = (UniqueConstraint("transfer_id", "source_lot_id", name="uq_inventory_transfer_lot"),)
+
+
+class InventoryTransferReceiptLine(Base):
+    __tablename__ = "inventory_transfer_receipt_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    transfer_line_id: Mapped[str] = mapped_column(ForeignKey("inventory_transfer_lines.id", ondelete="RESTRICT"), nullable=False, index=True)
+    destination_lot_id: Mapped[str] = mapped_column(ForeignKey("inventory_lots.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class InventoryReservation(Base, TimestampMixin):
     __tablename__ = "inventory_reservations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

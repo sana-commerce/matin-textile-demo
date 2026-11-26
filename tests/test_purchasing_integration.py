@@ -262,7 +262,17 @@ class PurchasingIntegrationTests(unittest.TestCase):
         with db_module.session_scope() as db:
             receipt_line = db.scalar(select(PurchaseReceiptLine).where(
                 PurchaseReceiptLine.receipt_id == receipt_id))
-            lot_id = receipt_line.inventory_lot_id
+            lot_id, receipt_line_id = receipt_line.inventory_lot_id, receipt_line.id
+        with self.assertRaises(PurchasingRuleError):
+            create_supplier_return(
+                organization_id=self.organization_id, supplier_account_id=supplier_id,
+                return_no="SR-RETURN-BEFORE-QA",
+                lines=[{"inventory_lot_id": lot_id, "quantity": "1", "reason": "Not inspected"}],
+            )
+        inspect_purchase_receipt(
+            receipt_id=receipt_id,
+            decisions=[{"receipt_line_id": receipt_line_id, "outcome": "accepted"}],
+        )
         return_id = create_supplier_return(
             organization_id=self.organization_id, supplier_account_id=supplier_id,
             return_no="SR-RETURN-01",

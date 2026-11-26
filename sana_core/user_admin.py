@@ -152,13 +152,14 @@ def create_or_assign_user(
                 branch_id=target_branch_id, role_id=role_id, is_active=True,
             ))
         user_id = user.id
+        role_code = role.code
     record_event(
         organization_id=organization_id, branch_id=target_branch_id,
         actor_user_id=actor_id, actor_type="manager",
         event_code="identity.user.created" if created else "identity.membership.assigned",
         category="identity", source="web", outcome="success",
         entity_type="user", entity_id=user_id,
-        details={"username": username, "role_code": role.code,
+        details={"username": username, "role_code": role_code,
                  "scope": "branch" if target_branch_id else "organization"},
     )
     return user_id

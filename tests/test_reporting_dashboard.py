@@ -32,7 +32,7 @@ class ReportingDashboardTests(unittest.TestCase):
         html = render_reports_dashboard(report=self.report,
                                         selected_code="production_waste_lifecycle",
                                         production_order_id="PO-1")
-        self.assertIn("dir:rtl", html)
+        self.assertIn("direction:rtl", html)
         self.assertIn("نمایش گزارش", html)
         self.assertIn("دریافت Excel", html)
         self.assertIn("دریافت PDF", html)

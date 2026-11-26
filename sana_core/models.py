@@ -755,6 +755,27 @@ class SupplierBillLine(Base):
     line_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+
+class SupplierCreditNote(Base, TimestampMixin):
+    """Supplier-issued credit/debit adjustment reducing an open payable."""
+    __tablename__ = "supplier_credit_notes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_bill_id: Mapped[str] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), nullable=False, index=True)
+    credit_note_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "supplier_account_id", "credit_note_no", name="uq_supplier_credit_note_no"),)
+
+
 class SupplierPayment(Base, TimestampMixin):
     __tablename__ = "supplier_payments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

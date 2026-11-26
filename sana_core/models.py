@@ -181,6 +181,8 @@ class TreasuryCheckEvent(Base):
     event_code: Mapped[str] = mapped_column(String(40), nullable=False)
     from_status: Mapped[str | None] = mapped_column(String(24))
     to_status: Mapped[str | None] = mapped_column(String(24))
+    from_allocation_status: Mapped[str | None] = mapped_column(String(24))
+    to_allocation_status: Mapped[str | None] = mapped_column(String(24))
     from_custodian: Mapped[str | None] = mapped_column(String(180))
     to_custodian: Mapped[str | None] = mapped_column(String(180))
     amount_minor: Mapped[int | None] = mapped_column()

@@ -227,3 +227,25 @@ def test_password_reset_code_is_sent_to_membership_contact_without_exposing_it(m
         consume_password_reset(token="wrong-code", new_password="new-password-12345")
     consume_password_reset(token=sent["value"], new_password="new-password-12345")
     engine.dispose()
+
+
+def test_non_owner_manager_cannot_deactivate_an_owner_membership(monkeypatch):
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    with pytest.raises(user_admin.UserAdminError, match="مالک دیگر سازمان"):
+        user_admin.update_membership(
+            actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
+            membership_id=ids["owner_membership"], is_active=False,
+        )
+    engine.dispose()
+
+
+def test_branch_manager_cannot_reset_a_shared_account_across_businesses(monkeypatch):
+    engine, scope = _database(monkeypatch)
+    ids = _identity(scope)
+    with pytest.raises(PasswordRecoveryError, match="حساب مشترک"):
+        issue_password_reset(
+            actor_id=ids["manager"], organization_id=ids["org_a"],
+            target_user_id=ids["shared"],
+        )
+    engine.dispose()

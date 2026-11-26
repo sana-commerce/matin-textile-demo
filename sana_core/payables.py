@@ -58,6 +58,7 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
     rows = list(db.execute(
         select(
             PurchaseOrderLine.purchase_order_id,
+            PurchaseOrderLine.id,
             SupplierReturnLine.quantity,
             PurchaseReceiptLine.unit_cost_minor,
         )
@@ -72,13 +73,19 @@ def _validate_return_bill_link(db, *, bill, supplier_account_id: str, return_id:
         )
     ))
     origin_order_ids = {row[0] for row in rows}
-    if not origin_order_ids or origin_order_ids != {bill.purchase_order_id}:
+    returned_po_line_ids = {row[1] for row in rows}
+    billed_po_line_ids = set(db.scalars(select(SupplierBillLine.purchase_order_line_id).where(
+        SupplierBillLine.supplier_bill_id == bill.id,
+        SupplierBillLine.purchase_order_line_id.is_not(None),
+    )))
+    if (not origin_order_ids or origin_order_ids != {bill.purchase_order_id}
+            or not returned_po_line_ids.issubset(billed_po_line_ids)):
         raise PayablesRuleError(
             "The physical return must contain only goods received against this exact supplier bill purchase order."
         )
     return sum(
         int((Decimal(str(quantity)) * int(unit_cost)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        for _, quantity, unit_cost in rows
+        for _, _, quantity, unit_cost in rows
     )
 
 

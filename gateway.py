@@ -100,7 +100,7 @@ class Gateway(BaseHTTPRequestHandler):
                 FAILURES[ip] = attempts
                 self.landing('تعداد تلاش‌های ورود زیاد است. ده دقیقه دیگر دوباره تلاش کنید.'); return
         user = app.query_one('SELECT * FROM users WHERE username=?', (d.get('username','').strip(),))
-        if not user or not app.verify_password(d.get('password',''), user['password_hash']):
+        if not user or user['role'] != 'admin' or not app.verify_password(d.get('password',''), user['password_hash']):
             with LOCK: FAILURES[ip] = attempts + [now]
             self.landing('نام کاربری یا گذرواژه مدیر صحیح نیست.'); return
         with LOCK: FAILURES.pop(ip, None)

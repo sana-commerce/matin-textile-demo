@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
     AuditEvent, InventoryLot, InventoryMovement, ProductionMaterialRequirement,

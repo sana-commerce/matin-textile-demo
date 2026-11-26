@@ -91,7 +91,7 @@ def allocate_received_check(
             raise FinanceRuleError("Treasury check was not found.")
         if check.direction != "received":
             raise FinanceRuleError("Only received checks can be allocated from custody.")
-        if check.status not in {"in_custody", "partially_allocated"}:
+        if check.status not in {"in_custody", "deposited", "partially_allocated"}:
             raise FinanceRuleError("This check is not available for allocation.")
         already_allocated = int(db.scalar(select(
             func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)
@@ -109,8 +109,9 @@ def allocate_received_check(
         )
         db.add(allocation)
         db.flush()
+        new_allocated_total = already_allocated + amount
         check.status = (
-            "allocated" if already_allocated + amount == int(check.amount_minor)
+            "allocated" if new_allocated_total == int(check.amount_minor)
             else "partially_allocated"
         )
         return allocation.id

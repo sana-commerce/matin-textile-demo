@@ -144,3 +144,13 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - The issue journal debits production WIP and credits raw-material inventory using the receipt's traceable unit cost. Physical issue movements, journal posting and audit details commit atomically.
 - This capability is opt-in: organizations without the raw-material inventory mapping retain the existing physical-only issue workflow. To enable accounting, configure raw-material inventory and production WIP as distinct active asset accounts in the same currency.
 - Current limitations: one mapped currency per organization accounting rule; supplier price variances, freight/landed-cost allocation, returns after capitalization, and multi-currency production costing require subsequent dedicated workflows.
+
+
+## Purchase price variance accounting — increment 0016
+
+- Supplier invoice goods lines continue to capitalize inventory at the purchase-order valuation, preserving the receipt lot's traceable unit cost used by production issue accounting.
+- The difference between the actual supplier invoice line total and the PO-based inventory valuation is posted separately to an optional purchase price variance expense account.
+- An unfavorable variance debits the variance account; a favorable variance credits it. The supplier payable remains the full actual invoice amount.
+- A variance account is mandatory only when a variance exists and raw-material inventory capitalization is enabled. This prevents silently hiding supplier price differences in stock value or ordinary purchase expense.
+- Quantity eligibility remains limited to quality-accepted receipt quantities not already covered by posted supplier invoices. Tax remains separately mapped.
+- This increment handles purchase price differences only. Freight, insurance, customs and other landed costs require a separate allocation workflow across accepted receipt lots and must be carried into later material issue valuations before being treated as fully capitalized.

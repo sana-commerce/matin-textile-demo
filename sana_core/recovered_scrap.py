@@ -11,7 +11,7 @@ from .models import (
     AuditEvent, InventoryLot, InventoryMovement, InventoryReservation,
     JournalEntry, JournalLine, LedgerAccount, ProductionWasteDisposition,
     RecoveredScrapStockExit, SalesInvoice, SalesInvoiceAccountingRule,
-    SalesInvoiceLine, SalesOrderLineReservation, SupplierAccountingRule,
+    SalesInvoiceLine, SalesOrderLineReservation, SupplierAccountingRule, new_id,
 )
 
 
@@ -19,10 +19,12 @@ class RecoveredScrapError(ValueError):
     """A recovered-scrap stock or accounting invariant was violated."""
 
 
-def _allocated_carrying_value(db, disposition, quantity: Decimal) -> int:
-    prior_qty = Decimal(str(db.scalar(select(
-        func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)
-    ).where(RecoveredScrapStockExit.lot_id == disposition.recovered_lot_id)) or 0))
+def _allocated_carrying_value(db, disposition, quantity: Decimal, prior_quantity: Decimal | None = None) -> int:
+    if prior_quantity is None:
+        prior_quantity = Decimal(str(db.scalar(select(
+            func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)
+        ).where(RecoveredScrapStockExit.lot_id == disposition.recovered_lot_id)) or 0))
+    prior_qty = prior_quantity
     total_qty = Decimal(str(disposition.quantity))
     before = int((Decimal(int(disposition.valuation_amount_minor)) * prior_qty
                   / total_qty).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
@@ -84,6 +86,7 @@ def post_recovered_scrap_sale_cogs(
         if not invoice_lines:
             raise RecoveredScrapError("The sales invoice has no stock lines.")
         exits = []
+        running_prior_by_lot = {}
         total_cost = 0
         for invoice_line in invoice_lines:
             links = list(db.scalars(select(SalesOrderLineReservation).where(
@@ -116,7 +119,11 @@ def post_recovered_scrap_sale_cogs(
                 quantity = Decimal(str(reservation.quantity))
                 if quantity <= 0 or quantity > Decimal(str(lot.quantity_reserved)):
                     raise RecoveredScrapError("Reserved recovered-scrap quantity is invalid.")
-                cost = _allocated_carrying_value(db, disposition, quantity)
+                prior_quantity = running_prior_by_lot.get(lot.id)
+                cost = _allocated_carrying_value(db, disposition, quantity, prior_quantity)
+                running_prior_by_lot[lot.id] = (prior_quantity if prior_quantity is not None else
+                    Decimal(str(db.scalar(select(func.coalesce(func.sum(RecoveredScrapStockExit.quantity), 0)).where(
+                        RecoveredScrapStockExit.lot_id == lot.id)) or 0))) + quantity
                 total_cost += cost
                 line_qty += quantity
                 exits.append((reservation, lot, disposition, quantity, cost))
@@ -125,7 +132,7 @@ def post_recovered_scrap_sale_cogs(
 
         entry = JournalEntry(
             organization_id=invoice.organization_id, branch_id=invoice.branch_id,
-            entry_no=f"SCRAP-COGS-{invoice.invoice_no}",
+            entry_no=f"SCRAP-COGS-{invoice.id[:24]}",
             entry_date=now, description=f"Recovered scrap cost of sales — {invoice.invoice_no}",
             status="posted", source_type="recovered_scrap_sale_cogs",
             source_id=invoice.id, posted_at=now, created_by=actor_user_id,
@@ -155,7 +162,7 @@ def post_recovered_scrap_sale_cogs(
             db.add(RecoveredScrapStockExit(
                 organization_id=invoice.organization_id,
                 waste_disposition_id=disposition.id, lot_id=lot.id,
-                reference=f"{invoice.invoice_no}:{lot.id}", exit_type="sale",
+                reference=f"{invoice.invoice_no}:{lot.id}:{len(exits)}", exit_type="sale",
                 quantity=quantity, amount_minor=cost, currency=invoice.currency,
                 invoice_id=invoice.id, journal_entry_id=entry.id,
                 created_by=actor_user_id, created_at=now,
@@ -231,7 +238,7 @@ def post_recovered_scrap_non_sale_exit(
             raise RecoveredScrapError("Scrap asset and exit expense accounts must be correctly typed and match carrying-value currency.")
         amount = _allocated_carrying_value(db, disposition, qty)
         entry = JournalEntry(
-            organization_id=lot.organization_id, entry_no=f"SCRAP-EXIT-{ref[:32]}",
+            organization_id=lot.organization_id, entry_no=f"SCRAP-EXIT-{new_id()[:24]}",
             entry_date=now, description=f"Recovered scrap {kind}: {memo}",
             status="posted", source_type="recovered_scrap_non_sale_exit",
             source_id=ref, posted_at=now, created_by=actor_user_id,

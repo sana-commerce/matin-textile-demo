@@ -402,6 +402,22 @@ class PurchasingIntegrationTests(unittest.TestCase):
                 receipt_id=receipt_id, reference="FREIGHT-INV-001",
                 amount_minor=4000,
             )
+        with db_module.session_scope() as db:
+            lot_id = db.scalar(select(InventoryLot.id).where(InventoryLot.lot_code == "LANDED-ROLL-01"))
+        return_id = create_supplier_return(
+            organization_id=self.organization_id, supplier_account_id=supplier_id,
+            return_no="SR-LANDED-01",
+            lines=[{"inventory_lot_id": lot_id, "quantity": "5", "reason": "Fabric defect"}],
+        )
+        post_supplier_return(return_id)
+        with db_module.session_scope() as db:
+            returned = db.get(__import__("sana_core.models", fromlist=["SupplierReturn"]).SupplierReturn, return_id)
+            self.assertIsNotNone(returned.landed_cost_reversal_journal_entry_id)
+            reversal_lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == returned.landed_cost_reversal_journal_entry_id)))
+            self.assertEqual(sum(x.debit_minor for x in reversal_lines if x.account_id == expense_id), 500)
+            self.assertEqual(sum(x.credit_minor for x in reversal_lines if x.account_id == inventory_id), 500)
+            self.assertEqual(db.get(InventoryLot, lot_id).quantity_on_hand, Decimal("35.000"))
 
 
 if __name__ == "__main__":

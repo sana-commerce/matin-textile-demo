@@ -18,3 +18,7 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         run: python -m pytest -q
+      - name: Validate complete Alembic migration chain
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost/sana_ci
+        run: alembic upgrade head --sql > /tmp/sana-schema.sql

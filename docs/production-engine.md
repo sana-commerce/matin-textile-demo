@@ -222,3 +222,20 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - The recovered_scrap_stock_exits ledger is the common traceability layer for sold and non-sale exits. It links the original waste disposition, recovered lot, quantity, currency, carrying value and accounting journal.
 - Configure SalesInvoiceAccountingRule.recovered_scrap_cogs_expense_account_id as an expense account in the invoice currency. Configure SupplierAccountingRule.recoverable_waste_inventory_account_id as the scrap asset and production_waste_expense_account_id as the non-sale exit expense.
 - These services deliberately do not silently create a sales order or invoice: commercial pricing, customer credit approval, tax, freight and receivable terms remain governed by the existing sales workflow.
+
+
+## Production waste lifecycle management report — increment 0023
+
+Service: `get_production_waste_lifecycle_report(organization_id, production_order_id=None)` in `sana_core.recovered_scrap`.
+
+The report returns an operation-by-operation view of measured waste and every recorded disposition. For each production operation it shows measured waste, classified quantity and the still-unclassified balance. Each disposition includes its reference, classification, reason, original quantity, valuation status and journal link.
+
+For recoverable scrap, the report adds the recovered stock item, lot code, quality status, on-hand, reserved and available quantities. It follows all downstream exits:
+- **Production reuse:** derived from `production_issue` inventory movements and their material-requirement / consuming production-order links.
+- **Sale:** linked to the normal sales invoice, the scrap COGS journal and the stock-exit record.
+- **Other exits:** internal use, disposal and donation, with their reason and journal link.
+- **Remaining stock:** current physical balance and remaining carrying value.
+
+All carrying-value allocations use cumulative integer minor-unit rounding across the chronological sequence of production reuse, sales and other exits. The final remaining value reconciles to the explicitly capitalized original value. Quantities are shown in the source production order's base unit. Monetary summaries are grouped by currency and never combined across currencies. Unvalued waste remains unvalued in the report; the service does not infer a price or create accounting entries.
+
+The report can be scoped to one production order or an entire organization. It is read-only and does not post movements or journals. The output is structured for later use by the management dashboard, downloadable reports and the SANA analytics engine.

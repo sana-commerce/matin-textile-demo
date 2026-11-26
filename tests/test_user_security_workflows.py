@@ -79,6 +79,15 @@ def _identity(scope):
 def test_shared_user_membership_deactivation_is_scoped_to_one_business(monkeypatch):
     engine, scope = _database(monkeypatch)
     ids = _identity(scope)
+    with scope() as db:
+        db.add_all([
+            UserSession(user_id=ids["shared"], token_hash="c" * 64, csrf_hash="d" * 64,
+                        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+                        active_organization_id=ids["org_a"]),
+            UserSession(user_id=ids["shared"], token_hash="e" * 64, csrf_hash="f" * 64,
+                        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+                        active_organization_id=ids["org_b"]),
+        ])
     user_admin.update_membership(
         actor_id=ids["manager"], organization_id=ids["org_a"], branch_id=None,
         membership_id=ids["shared_a"], is_active=False,
@@ -88,6 +97,9 @@ def test_shared_user_membership_deactivation_is_scoped_to_one_business(monkeypat
         b = db.get(Membership, ids["shared_b"])
         assert a.is_active is False
         assert b.is_active is True
+        sessions = db.scalars(select(UserSession).where(UserSession.user_id == ids["shared"])).all()
+        assert next(s for s in sessions if s.active_organization_id == ids["org_a"]).revoked_at is not None
+        assert next(s for s in sessions if s.active_organization_id == ids["org_b"]).revoked_at is None
         assert db.scalar(select(Membership.id).where(
             Membership.user_id == ids["shared"],
             Membership.organization_id == ids["org_b"],

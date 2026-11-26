@@ -114,3 +114,13 @@ A grouped report now aggregates subcontractor dispatches by production order and
 - Supplier accounting configuration now supports separate organization-scoped mappings for finished-goods inventory (asset) and production waste expense (expense), alongside the existing production WIP asset account.
 - Configuration validates organization, active status, shared currency, account types, and prevents WIP and finished-goods inventory from being the same account.
 - These mappings prepare the ledger boundary for auditable WIP-to-finished-goods capitalization and explicit waste disposition. They do not by themselves post a cost transfer; actual transfer remains blocked until source costs, roll allocations and waste policy can be reconciled without double counting.
+
+
+## Production WIP capitalization — increment 0013
+
+- `post_production_wip_to_finished_goods(...)` creates a posted, balanced journal entry that debits finished-goods inventory and credits production WIP.
+- This first safe posting scope is intentionally limited to subcontractor service invoice lines that were already posted to the configured WIP asset account. Draft invoices, dispatch estimates, raw-material analytical costs, internal labor and overhead are not capitalized.
+- Only accepted final output rolls participate. Pending-inspection, quarantined, rejected and intermediate WIP receipts are excluded.
+- Cost is allocated by accepted roll quantity using a largest-remainder method, so roll-level debit amounts add up exactly to the WIP credit in minor currency units.
+- Posting is separated by currency and idempotent for each production order/currency pair. The journal source and audit event retain the roll allocation detail.
+- This does not yet complete full production costing. Raw-material receipt/issue accounting, internal labor, overhead and explicit waste-cost treatment must be delivered before the report's full production cost can be transferred.

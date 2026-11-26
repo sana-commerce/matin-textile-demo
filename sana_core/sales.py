@@ -1505,6 +1505,7 @@ def complete_sales_return_inspection(
         entry.posted_at = datetime.now(timezone.utc)
         returned.credit_journal_entry_id = entry.id
         returned.status = "accepted_restock" if outcome == "restock" else "accepted_quarantine"
+        db.flush()
         paid = int(db.scalar(select(
             func.coalesce(func.sum(CustomerReceiptAllocation.amount_minor), 0)
         ).where(CustomerReceiptAllocation.invoice_id == invoice.id)) or 0)

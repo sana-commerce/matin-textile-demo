@@ -8,7 +8,7 @@ from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, PurchaseOrderLine,
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
-    SupplierCreditNote, TreasuryCheck, Person,
+    SupplierCreditNote, SupplierReturn, TreasuryCheck, Person,
 )
 
 
@@ -408,7 +408,8 @@ def get_supplier_payables_report(organization_id: str, as_of: datetime | None = 
 def create_supplier_credit_note(
     *, organization_id: str, supplier_account_id: str, supplier_bill_id: str,
     credit_note_no: str, issued_at: datetime, subtotal_minor: int,
-    tax_minor: int = 0, created_by: str | None = None, memo: str | None = None,
+    tax_minor: int = 0, supplier_return_id: str | None = None,
+    created_by: str | None = None, memo: str | None = None,
 ) -> str:
     """Create a draft supplier credit note against the bill's still-open balance."""
     number = (credit_note_no or "").strip()
@@ -424,6 +425,15 @@ def create_supplier_credit_note(
         ).with_for_update())
         if bill is None or bill.status not in {"posted", "partially_paid"}:
             raise PayablesRuleError("Credit note must reference an open posted bill of this supplier.")
+        if supplier_return_id:
+            returned = db.scalar(select(SupplierReturn).where(
+                SupplierReturn.id == supplier_return_id,
+                SupplierReturn.organization_id == organization_id,
+                SupplierReturn.supplier_account_id == supplier_account_id,
+                SupplierReturn.status == "posted",
+            ))
+            if returned is None:
+                raise PayablesRuleError("A linked credit note requires a posted physical return from the same supplier.")
         if tax and not db.scalar(select(SupplierAccountingRule.id).where(
             SupplierAccountingRule.organization_id == organization_id,
             SupplierAccountingRule.is_active.is_(True),
@@ -435,7 +445,8 @@ def create_supplier_credit_note(
             raise PayablesRuleError("Credit note exceeds the supplier bill's uncredited outstanding balance.")
         note = SupplierCreditNote(
             organization_id=organization_id, supplier_account_id=supplier_account_id,
-            supplier_bill_id=bill.id, credit_note_no=number, issued_at=issued_at,
+            supplier_bill_id=bill.id, supplier_return_id=supplier_return_id,
+            credit_note_no=number, issued_at=issued_at,
             currency=bill.currency, subtotal_minor=subtotal, tax_minor=tax,
             total_minor=subtotal + tax, status="draft", created_by=created_by, memo=memo,
         )

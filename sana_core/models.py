@@ -168,9 +168,25 @@ class TreasuryCheck(Base, TimestampMixin):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="in_custody", nullable=False)
+    allocation_status: Mapped[str] = mapped_column(String(24), default="unallocated", nullable=False)
+    current_custodian: Mapped[str | None] = mapped_column(String(180))
     memo: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     __table_args__ = (Index("ix_treasury_check_org_status_due", "organization_id", "status", "due_date"),)
+
+class TreasuryCheckEvent(Base):
+    __tablename__ = "treasury_check_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    check_id: Mapped[str] = mapped_column(ForeignKey("treasury_checks.id", ondelete="RESTRICT"), nullable=False, index=True)
+    event_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(24))
+    to_status: Mapped[str | None] = mapped_column(String(24))
+    from_custodian: Mapped[str | None] = mapped_column(String(180))
+    to_custodian: Mapped[str | None] = mapped_column(String(180))
+    amount_minor: Mapped[int | None] = mapped_column()
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
 
 class TreasuryCheckAllocation(Base):
     __tablename__ = "treasury_check_allocations"

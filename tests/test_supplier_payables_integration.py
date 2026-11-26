@@ -152,6 +152,35 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
             self.assertEqual(check.status, "cleared")
             self.assertEqual(entry.source_type, "supplier_check_clearance")
 
+    def test_bounced_supplier_check_releases_reserved_bill_balance(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-BOUNCE", invoice_date=now,
+            lines=[{"description": "Yarn", "quantity": "1", "unit_price_minor": 30000}])
+        post_supplier_bill(bill_id)
+        check_id = create_issued_check(
+            organization_id=self.org_id, check_number="CHK-AP-BOUNCE",
+            amount_minor=30000, due_date=now + timedelta(days=5),
+            issued_to_person_id=self.person_id)
+        payment_id = schedule_supplier_check_payment(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-BOUNCE", check_id=check_id,
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 30000}])
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="bounce")
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(SupplierPayment, payment_id).status, "cancelled")
+            self.assertEqual(db.get(SupplierBill, bill_id).status, "posted")
+        cash_payment_id = pay_supplier_bills(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-BOUNCE-CASH", payment_date=now, method="cash",
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 30000}])
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(SupplierPayment, cash_payment_id).status, "posted")
+            self.assertEqual(db.get(SupplierBill, bill_id).status, "paid")
+
     def test_bill_invoice_number_is_unique_per_supplier(self):
         now = datetime.now(timezone.utc)
         kwargs = dict(organization_id=self.org_id, supplier_account_id=self.supplier_id,

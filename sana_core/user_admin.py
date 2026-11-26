@@ -49,7 +49,7 @@ def list_users(*, actor_id: str, organization_id: str, branch_id: str | None = N
         rows = db.execute(stmt.order_by(User.username, Role.title)).all()
         return [{
             "user_id": user.id, "membership_id": membership.id, "username": user.username,
-            "active": user.is_active, "membership_active": membership.is_active, "role": role.title,
+            "active": user.is_active, "membership_active": membership.is_active, "role": role.title, "role_code": role.code,
             "branch": branch.name if branch else "همه شعب",
             "scope_branch_id": membership.branch_id,
             "display_name": membership.display_name_override or (person.display_name if person else user.username),
@@ -235,6 +235,20 @@ def update_membership(
             if not role_permissions_are_assignable(role_codes, allowed):
                 raise UserAdminError("نمی‌توانید نقشی با دسترسی بیشتر از سطح دسترسی خود واگذار کنید.")
         old_role = db.get(Role, membership.role_id)
+        if old_role and old_role.code == "organization_owner":
+            actor_is_owner = db.scalar(select(Membership.id).join(
+                Role, Role.id == Membership.role_id
+            ).where(
+                Membership.user_id == actor_id,
+                Membership.organization_id == organization_id,
+                Membership.is_active.is_(True),
+                Membership.branch_id.is_(None),
+                Role.code == "organization_owner",
+            ).limit(1))
+            if not actor_is_owner:
+                raise UserAdminError("مدیریت عضویت مالک سازمان فقط در اختیار مالک دیگر سازمان است.")
+            if target_branch_id is not _UNSET and target_branch_id is not None:
+                raise UserAdminError("عضویت مالک سازمان باید در محدوده کل سازمان باقی بماند.")
         changing_owner = (
             (is_active is False or (role_id and role_id != membership.role_id))
             and old_role and old_role.code == "organization_owner"

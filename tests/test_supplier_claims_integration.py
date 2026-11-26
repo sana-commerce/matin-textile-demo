@@ -166,13 +166,22 @@ class SupplierClaimIntegrationTests(unittest.TestCase):
             order_no="PO-CLAIM-OTHER",
             lines=[{"stock_item_id": self.stock_id, "quantity": "1", "unit_price_minor": 1000}],
         )
+        with db_module.session_scope() as db:
+            other_po_line_id = db.scalar(select(PurchaseOrderLine.id).where(
+                PurchaseOrderLine.purchase_order_id == other_order_id))
+        receive_purchase_order(
+            purchase_order_id=other_order_id, location_id=self.location_id,
+            receipt_no="GRN-CLAIM-OTHER",
+            lines=[{"purchase_order_line_id": other_po_line_id, "quantity": "1",
+                    "lot_code": "CLAIM-OTHER-ROLL"}],
+        )
         bill_id = create_supplier_bill(
             organization_id=self.org_id, supplier_account_id=self.supplier_id,
             supplier_invoice_no="INV-CLAIM-OTHER", invoice_date=now,
             purchase_order_id=other_order_id,
             lines=[{"description": "Other order fabric", "quantity": "0.5",
                     "unit_price_minor": 1000,
-                    "purchase_order_line_id": self._get_po_line(other_order_id)}],
+                    "purchase_order_line_id": other_po_line_id}],
         )
         with self.assertRaises(SupplierClaimRuleError):
             create_supplier_claim(
@@ -182,10 +191,6 @@ class SupplierClaimIntegrationTests(unittest.TestCase):
                 description="Bill does not belong to the claim order.",
             )
 
-    def _get_po_line(self, order_id):
-        with db_module.session_scope() as db:
-            return db.scalar(select(PurchaseOrderLine.id).where(
-                PurchaseOrderLine.purchase_order_id == order_id))
 
 
 if __name__ == "__main__":

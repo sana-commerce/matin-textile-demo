@@ -847,6 +847,9 @@ class SupplierBillLine(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     supplier_bill_id: Mapped[str] = mapped_column(ForeignKey("supplier_bills.id", ondelete="CASCADE"), nullable=False, index=True)
     purchase_order_line_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_order_lines.id", ondelete="RESTRICT"))
+    production_subcontractor_dispatch_id: Mapped[str | None] = mapped_column(
+        ForeignKey("production_subcontractor_dispatches.id", ondelete="RESTRICT"), unique=True
+    )
     description: Mapped[str] = mapped_column(String(300), nullable=False)
     quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
     unit_price_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)

@@ -5,12 +5,14 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import sana_core.db as db_module
-from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment
+from sana_core.models import Base, LedgerAccount, Organization, Person, SupplierAccount, SupplierBill, SupplierPayment, JournalEntry, TreasuryCheck
 from sana_core.purchasing import create_supplier_account
 from sana_core.payables import (
     PayablesRuleError, configure_supplier_accounting_rule, create_supplier_bill,
     get_supplier_payables_report, pay_supplier_bills, post_supplier_bill,
+    schedule_supplier_check_payment,
 )
+from sana_core.treasury import create_issued_check, transition_issued_check
 
 
 class SupplierPayablesIntegrationTests(unittest.TestCase):
@@ -109,6 +111,41 @@ class SupplierPayablesIntegrationTests(unittest.TestCase):
                 purchase_expense_account_id=self.ap_id,
                 cash_account_id=self.cash_id,
                 bank_account_id=self.bank_id)
+
+    def test_supplier_check_settles_only_after_bank_clearance(self):
+        now = datetime.now(timezone.utc)
+        bill_id = create_supplier_bill(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            supplier_invoice_no="INV-AP-CHECK", invoice_date=now,
+            lines=[{"description": "Fabric", "quantity": "1", "unit_price_minor": 75000}])
+        post_supplier_bill(bill_id)
+        check_id = create_issued_check(
+            organization_id=self.org_id, check_number="CHK-AP-001",
+            amount_minor=75000, due_date=now + timedelta(days=10),
+            issued_to_person_id=self.person_id)
+        payment_id = schedule_supplier_check_payment(
+            organization_id=self.org_id, supplier_account_id=self.supplier_id,
+            payment_no="PAY-AP-CHECK", check_id=check_id,
+            allocations=[{"supplier_bill_id": bill_id, "amount_minor": 75000}])
+        with db_module.session_scope() as db:
+            payment = db.get(SupplierPayment, payment_id)
+            self.assertEqual(payment.status, "pending_clear")
+            self.assertIsNone(payment.accounting_journal_entry_id)
+            self.assertEqual(db.get(SupplierBill, bill_id).status, "posted")
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(SupplierPayment, payment_id).status, "pending_clear")
+        transition_issued_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            payment = db.get(SupplierPayment, payment_id)
+            bill = db.get(SupplierBill, bill_id)
+            check = db.get(TreasuryCheck, check_id)
+            entry = db.get(JournalEntry, payment.accounting_journal_entry_id)
+            self.assertEqual(payment.status, "posted")
+            self.assertEqual(bill.status, "paid")
+            self.assertEqual(check.status, "cleared")
+            self.assertEqual(entry.source_type, "supplier_check_clearance")
 
     def test_bill_invoice_number_is_unique_per_supplier(self):
         now = datetime.now(timezone.utc)

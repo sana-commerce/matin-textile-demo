@@ -41,6 +41,14 @@ class JournalValidationTests(unittest.TestCase):
     def test_zero_remaining_allocation_is_unallocated(self):
         self.assertEqual(_allocation_status(10000, 0), "unallocated")
 
+    def test_full_reversal_returns_check_to_unallocated_state(self):
+        net = _net_allocated_total(10000, 10000)
+        self.assertEqual(_allocation_status(10000, net), "unallocated")
+
+    def test_partial_reversal_leaves_partial_allocation(self):
+        net = _net_allocated_total(10000, 4000)
+        self.assertEqual(_allocation_status(10000, net), "partially_allocated")
+
     def test_net_allocations_subtract_reversals(self):
         self.assertEqual(_net_allocated_total(8000, 3000), 5000)
 

@@ -263,6 +263,33 @@ def transition_supplier_claim(
         ))
 
 
+
+def get_supplier_claim_follow_ups(
+    organization_id: str, as_of: datetime | None = None,
+) -> list[dict]:
+    """Return active supplier claims whose next follow-up is due or overdue."""
+    when = as_of or datetime.now(timezone.utc)
+    with session_scope() as db:
+        claims = list(db.scalars(select(SupplierClaim).where(
+            SupplierClaim.organization_id == organization_id,
+            SupplierClaim.status.not_in({"settled", "closed", "rejected"}),
+            SupplierClaim.follow_up_at.is_not(None),
+            SupplierClaim.follow_up_at <= when,
+        ).order_by(SupplierClaim.follow_up_at.asc(), SupplierClaim.created_at.asc())))
+        return [{
+            "claim_id": claim.id,
+            "claim_no": claim.claim_no,
+            "supplier_account_id": claim.supplier_account_id,
+            "purchase_order_id": claim.purchase_order_id,
+            "claim_type": claim.claim_type,
+            "status": claim.status,
+            "follow_up_at": claim.follow_up_at.isoformat(),
+            "requested_amount_minor": claim.requested_amount_minor,
+            "approved_amount_minor": claim.approved_amount_minor,
+            "currency": claim.currency,
+        } for claim in claims]
+
+
 def settle_supplier_claim(
     *, claim_id: str, supplier_credit_note_id: str,
     actor_user_id: str | None = None,

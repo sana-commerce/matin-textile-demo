@@ -1,0 +1,153 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import sana_core.db as db_module
+from sana_core.models import (
+    Base, CustomerAccount, InventoryLot, InventoryReservation, Organization,
+    Person, SalesOrder, StockItem, StockLocation,
+)
+from sana_core.sales import (
+    SalesRuleError, add_sales_order_line, approve_sales_order_credit,
+    confirm_sales_order, create_sales_order, evaluate_sales_order_credit,
+    reject_sales_order_credit,
+)
+
+
+class SalesCreditControlIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.previous_engine = db_module._engine
+        self.previous_factory = db_module._factory
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        db_module._engine = self.engine
+        db_module._factory = sessionmaker(
+            bind=self.engine, autoflush=False, expire_on_commit=False,
+        )
+        Base.metadata.create_all(self.engine)
+        with db_module.session_scope() as db:
+            org = Organization(code="CREDIT-TEST", legal_name="Credit Test", display_name="Credit Test")
+            person = Person(person_type="individual", display_name="Test Customer")
+            db.add_all([org, person])
+            db.flush()
+            self.organization_id, self.person_id = org.id, person.id
+            customer = CustomerAccount(
+                organization_id=org.id,
+                person_id=person.id,
+                account_code="CUST-001",
+                relationship_type="customer",
+                relationship_status="active",
+                credit_limit_minor=10000,
+                credit_currency="IRR",
+                credit_control_enabled=True,
+                payment_terms_days=30,
+            )
+            item = StockItem(
+                organization_id=org.id,
+                sku="FAB-001",
+                title="Test fabric",
+                base_unit="meter",
+            )
+            location = StockLocation(
+                organization_id=org.id,
+                code="WH-1",
+                name="Main warehouse",
+            )
+            db.add_all([customer, item, location])
+            db.flush()
+            self.customer_id, self.item_id, self.location_id = customer.id, item.id, location.id
+            db.add(InventoryLot(
+                organization_id=org.id,
+                stock_item_id=item.id,
+                location_id=location.id,
+                lot_code="LOT-001",
+                quantity_received=Decimal("20.000"),
+                quantity_on_hand=Decimal("20.000"),
+                quantity_reserved=Decimal("0.000"),
+                quality_status="available",
+                received_at=datetime.now(timezone.utc),
+            ))
+
+    def tearDown(self):
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+        db_module._engine = self.previous_engine
+        db_module._factory = self.previous_factory
+
+    def _new_order(self, order_no="ORD-001", currency="IRR", qty="2", price=7500):
+        order_id = create_sales_order(
+            organization_id=self.organization_id,
+            customer_account_id=self.customer_id,
+            order_no=order_no,
+            currency=currency,
+        )
+        add_sales_order_line(
+            order_id=order_id,
+            stock_item_id=self.item_id,
+            quantity=qty,
+            unit_price_minor=price,
+        )
+        return order_id
+
+    def test_over_limit_order_waits_for_approval_before_stock_reservation(self):
+        order_id = self._new_order()
+        position = evaluate_sales_order_credit(order_id)
+        self.assertTrue(position["requires_approval"])
+        self.assertEqual(position["projected_exposure_minor"], 15000)
+
+        confirm_sales_order(order_id=order_id)
+        with db_module.session_scope() as db:
+            order = db.get(SalesOrder, order_id)
+            reservations = list(db.scalars(select(InventoryReservation)))
+            self.assertEqual(order.status, "pending_credit_approval")
+            self.assertEqual(order.credit_approval_status, "pending")
+            self.assertEqual(len(reservations), 0)
+
+        approve_sales_order_credit(
+            order_id=order_id,
+            actor_user_id=None,
+            reason="Manager approved a documented temporary credit exception",
+        )
+        confirm_sales_order(order_id=order_id)
+        with db_module.session_scope() as db:
+            order = db.get(SalesOrder, order_id)
+            reservations = list(db.scalars(select(InventoryReservation)))
+            self.assertEqual(order.status, "confirmed")
+            self.assertEqual(order.credit_approval_status, "approved")
+            self.assertEqual(sum(Decimal(row.quantity) for row in reservations), Decimal("2.000"))
+
+    def test_currency_mismatch_requires_manual_credit_approval(self):
+        order_id = self._new_order(order_no="ORD-USD", currency="USD")
+        position = evaluate_sales_order_credit(order_id)
+        self.assertTrue(position["currency_mismatch"])
+        self.assertTrue(position["requires_approval"])
+        confirm_sales_order(order_id=order_id)
+        with db_module.session_scope() as db:
+            order = db.get(SalesOrder, order_id)
+            self.assertEqual(order.status, "pending_credit_approval")
+
+    def test_rejected_credit_request_cannot_be_confirmed(self):
+        order_id = self._new_order()
+        confirm_sales_order(order_id=order_id)
+        reject_sales_order_credit(
+            order_id=order_id,
+            actor_user_id=None,
+            reason="Customer credit exposure exceeds the approved risk limit",
+        )
+        with self.assertRaises(SalesRuleError):
+            confirm_sales_order(order_id=order_id)
+        with db_module.session_scope() as db:
+            order = db.get(SalesOrder, order_id)
+            self.assertEqual(order.status, "credit_rejected")
+            self.assertEqual(order.credit_approval_status, "rejected")
+
+
+if __name__ == "__main__":
+    unittest.main()

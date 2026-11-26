@@ -1,0 +1,75 @@
+"""Password hashing, persistent sessions and permission checks."""
+from __future__ import annotations
+import hashlib, hmac, secrets
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import select, update
+from .config import settings
+from .db import session_scope
+from .models import User, UserSession, Membership, Role, RolePermission, Permission
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+def hash_password(password: str) -> str:
+    if len(password) < 12:
+        raise ValueError("Password must contain at least 12 characters.")
+    salt = secrets.token_bytes(16)
+    rounds = settings().password_iterations
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds)
+    return f"pbkdf2_sha256${rounds}${salt.hex()}${derived.hex()}"
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        algorithm, rounds, salt_hex, expected = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), int(rounds)).hex()
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError):
+        return False
+
+def create_session(user_id: str, ip_address: str | None = None, user_agent: str | None = None) -> tuple[str, str]:
+    raw_token = secrets.token_urlsafe(48)
+    csrf_token = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        db.add(UserSession(user_id=user_id, token_hash=_digest(raw_token), csrf_hash=_digest(csrf_token),
+                           created_at=now, expires_at=now + timedelta(seconds=settings().session_ttl_seconds),
+                           ip_address=ip_address, user_agent=(user_agent or "")[:500] or None))
+    return raw_token, csrf_token
+
+def resolve_session(raw_token: str) -> str | None:
+    if not raw_token:
+        return None
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        row = db.scalar(select(UserSession).join(User, User.id == UserSession.user_id).where(
+            UserSession.token_hash == _digest(raw_token), UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now, User.is_active.is_(True)))
+        return row.user_id if row else None
+
+def revoke_session(raw_token: str) -> None:
+    if not raw_token:
+        return
+    with session_scope() as db:
+        db.execute(update(UserSession).where(UserSession.token_hash == _digest(raw_token),
+                     UserSession.revoked_at.is_(None)).values(revoked_at=datetime.now(timezone.utc)))
+
+def verify_csrf(raw_token: str, csrf_token: str) -> bool:
+    if not raw_token or not csrf_token:
+        return False
+    with session_scope() as db:
+        expected = db.scalar(select(UserSession.csrf_hash).where(
+            UserSession.token_hash == _digest(raw_token), UserSession.revoked_at.is_(None),
+            UserSession.expires_at > datetime.now(timezone.utc)))
+    return bool(expected and hmac.compare_digest(expected, _digest(csrf_token)))
+
+def has_permission(user_id: str, organization_id: str, permission_code: str, branch_id: str | None = None) -> bool:
+    with session_scope() as db:
+        stmt = select(Permission.id).join(RolePermission, RolePermission.permission_id == Permission.id).join(
+            Role, Role.id == RolePermission.role_id).join(Membership, Membership.role_id == Role.id).where(
+            Membership.user_id == user_id, Membership.organization_id == organization_id,
+            Membership.is_active.is_(True), Permission.code == permission_code)
+        if branch_id is not None:
+            stmt = stmt.where((Membership.branch_id == branch_id) | (Membership.branch_id.is_(None)))
+        return db.scalar(stmt.limit(1)) is not None

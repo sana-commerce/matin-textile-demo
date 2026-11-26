@@ -721,3 +721,73 @@ class PurchaseReceiptLine(Base):
     accepted_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
     rejected_quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), default=0, nullable=False)
     unit_cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class SupplierBill(Base, TimestampMixin):
+    """Supplier invoice recognized as an accounts-payable liability."""
+    __tablename__ = "supplier_bills"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    purchase_order_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_orders.id", ondelete="RESTRICT"))
+    supplier_invoice_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    invoice_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "supplier_account_id", "supplier_invoice_no", name="uq_supplier_bill_invoice_no"),)
+
+
+class SupplierBillLine(Base):
+    __tablename__ = "supplier_bill_lines"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    supplier_bill_id: Mapped[str] = mapped_column(ForeignKey("supplier_bills.id", ondelete="CASCADE"), nullable=False, index=True)
+    purchase_order_line_id: Mapped[str | None] = mapped_column(ForeignKey("purchase_order_lines.id", ondelete="RESTRICT"))
+    description: Mapped[str] = mapped_column(String(300), nullable=False)
+    quantity: Mapped[object] = mapped_column(__import__("sqlalchemy").Numeric(18, 3), nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    line_total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class SupplierPayment(Base, TimestampMixin):
+    __tablename__ = "supplier_payments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    payment_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    payment_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    method: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="posted", nullable=False)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("organization_id", "payment_no", name="uq_supplier_payment_org_no"),)
+
+
+class SupplierPaymentAllocation(Base):
+    __tablename__ = "supplier_payment_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    payment_id: Mapped[str] = mapped_column(ForeignKey("supplier_payments.id", ondelete="RESTRICT"), nullable=False, index=True)
+    supplier_bill_id: Mapped[str] = mapped_column(ForeignKey("supplier_bills.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    __table_args__ = (UniqueConstraint("payment_id", "supplier_bill_id", name="uq_supplier_payment_bill"),)
+
+
+class SupplierAccountingRule(Base, TimestampMixin):
+    __tablename__ = "supplier_accounting_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, unique=True)
+    accounts_payable_account_id: Mapped[str] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
+    purchase_expense_account_id: Mapped[str] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
+    tax_receivable_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    cash_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

@@ -14,7 +14,7 @@ REQUIRED = {
 
 
 def main():
-    with session_factory() as db:
+    with session_factory()() as db:
         rows = set(db.execute(text(
             "SELECT p.code FROM permissions p "
             "JOIN role_permissions rp ON rp.permission_id = p.id "

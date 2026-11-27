@@ -841,3 +841,201 @@ def confirm_bank_ledger_line_allocation(
             },
         ))
         return match.id
+
+
+def calculate_bank_reconciliation_report(
+    *,
+    statement_id: str,
+    period_start: datetime,
+) -> dict:
+    """Compare statement movements with posted GL movements and expose open items.
+
+    Outstanding bank movements adjust the ledger side; outstanding GL movements
+    adjust the bank side. The report never posts journals or settles obligations.
+    """
+    if period_start.tzinfo is None or period_start.utcoffset() is None:
+        raise BankReconciliationError("Reconciliation period start must include a timezone.")
+    with session_scope() as db:
+        statement = db.get(BankStatement, statement_id)
+        if statement is None:
+            raise BankReconciliationError("Bank statement was not found.")
+        if period_start > statement.statement_date:
+            raise BankReconciliationError("Reconciliation period start cannot be after statement end.")
+        account = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == statement.ledger_account_id,
+            LedgerAccount.organization_id == statement.organization_id,
+            LedgerAccount.account_type == "asset",
+            LedgerAccount.currency == statement.currency,
+        ))
+        if account is None:
+            raise BankReconciliationError("Statement bank account is missing or inconsistent.")
+
+        ledger_rows = db.execute(
+            select(JournalLine, JournalEntry)
+            .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+            .where(
+                JournalLine.account_id == account.id,
+                JournalLine.currency == statement.currency,
+                JournalEntry.organization_id == statement.organization_id,
+                JournalEntry.status == "posted",
+            )
+        ).all()
+        ledger_by_id = {}
+        ledger_opening = 0
+        ledger_movement = 0
+        for journal_line, entry in ledger_rows:
+            signed = int(journal_line.debit_minor) - int(journal_line.credit_minor)
+            ledger_by_id[journal_line.id] = {
+                "line": journal_line, "entry": entry, "signed": signed,
+            }
+            if entry.entry_date < period_start:
+                ledger_opening += signed
+            elif entry.entry_date <= statement.statement_date:
+                ledger_movement += signed
+
+        bank_lines = list(db.scalars(select(BankStatementLine).where(
+            BankStatementLine.statement_id == statement.id
+        ).order_by(BankStatementLine.line_number)))
+        bank_matched = {line.id: 0 for line in bank_lines}
+        ledger_matched = {line_id: 0 for line_id in ledger_by_id}
+        active_matches = list(db.scalars(
+            select(BankMatch)
+            .join(BankStatementLine, BankStatementLine.id == BankMatch.bank_statement_line_id)
+            .where(
+                BankStatementLine.statement_id == statement.id,
+                BankMatch.status == "active",
+            )
+            .order_by(BankMatch.id)
+        ))
+
+        def assign_match(bank_line_id: str, journal_line_id: str, amount: int) -> None:
+            bank_line = next((row for row in bank_lines if row.id == bank_line_id), None)
+            ledger_item = ledger_by_id.get(journal_line_id)
+            if bank_line is None or ledger_item is None:
+                raise BankReconciliationError("A bank match points outside this statement or posted ledger period.")
+            signed_gl = int(ledger_item["signed"])
+            if amount <= 0 or signed_gl == 0:
+                raise BankReconciliationError("A bank match has an invalid allocation or zero ledger line.")
+            if (int(bank_line.amount_minor) > 0) != (signed_gl > 0):
+                raise BankReconciliationError("Matched bank and ledger movements have opposite directions.")
+            bank_matched[bank_line_id] += amount
+            ledger_matched[journal_line_id] += amount
+
+        for match in active_matches:
+            journal_line_id = match.journal_line_id
+            if journal_line_id is None and match.treasury_event_id is not None:
+                event = db.get(TreasuryCheckEvent, match.treasury_event_id)
+                if event is None or event.accounting_journal_entry_id is None:
+                    raise BankReconciliationError("A legacy treasury match has no accounting journal.")
+                candidates = list(db.scalars(select(JournalLine).where(
+                    JournalLine.journal_entry_id == event.accounting_journal_entry_id,
+                    JournalLine.account_id == account.id,
+                )))
+                if len(candidates) != 1:
+                    raise BankReconciliationError("A legacy treasury match cannot be mapped to one bank ledger line.")
+                journal_line_id = candidates[0].id
+            if journal_line_id is None:
+                raise BankReconciliationError("An active bank match has no ledger-line target.")
+            if match.treasury_event_id is not None:
+                event = db.get(TreasuryCheckEvent, match.treasury_event_id)
+                if event is None:
+                    raise BankReconciliationError("A bank match references a missing treasury event.")
+                ledger_item = ledger_by_id.get(journal_line_id)
+                if ledger_item is None or ledger_item["entry"].id != event.accounting_journal_entry_id:
+                    raise BankReconciliationError("Treasury event and matched ledger line do not share a journal.")
+            assign_match(match.bank_statement_line_id, journal_line_id, int(match.amount_minor))
+
+        # Backward compatibility for one-to-one matches created before BankMatch existed.
+        for bank_line in bank_lines:
+            if bank_line.matched_treasury_event_id is None:
+                continue
+            has_allocation = any(match.bank_statement_line_id == bank_line.id for match in active_matches)
+            if has_allocation:
+                continue
+            event = db.get(TreasuryCheckEvent, bank_line.matched_treasury_event_id)
+            if event is None or event.accounting_journal_entry_id is None:
+                raise BankReconciliationError("A legacy bank-line match has no accounting journal.")
+            candidates = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == event.accounting_journal_entry_id,
+                JournalLine.account_id == account.id,
+            )))
+            if len(candidates) != 1:
+                raise BankReconciliationError("A legacy bank-line match cannot be mapped to one bank ledger line.")
+            assign_match(bank_line.id, candidates[0].id, abs(int(bank_line.amount_minor)))
+
+        unmatched_bank_items = []
+        bank_movement = 0
+        unmatched_bank_movement = 0
+        for bank_line in bank_lines:
+            signed = int(bank_line.amount_minor)
+            bank_movement += signed
+            matched = bank_matched[bank_line.id]
+            if matched > abs(signed):
+                raise BankReconciliationError("Bank line allocations exceed the statement line amount.")
+            remaining = (1 if signed > 0 else -1) * (abs(signed) - matched)
+            unmatched_bank_movement += remaining
+            if remaining:
+                unmatched_bank_items.append({
+                    "line_id": bank_line.id,
+                    "line_number": bank_line.line_number,
+                    "description": bank_line.description,
+                    "amount_minor": remaining,
+                    "currency": bank_line.currency,
+                    "match_status": bank_line.match_status,
+                })
+
+        unmatched_ledger_items = []
+        unmatched_ledger_movement = 0
+        for journal_line_id, item in ledger_by_id.items():
+            entry = item["entry"]
+            if not (period_start <= entry.entry_date <= statement.statement_date):
+                continue
+            signed = int(item["signed"])
+            matched = ledger_matched[journal_line_id]
+            if matched > abs(signed):
+                raise BankReconciliationError("Bank match allocations exceed a posted ledger line.")
+            remaining = (1 if signed > 0 else -1) * (abs(signed) - matched)
+            unmatched_ledger_movement += remaining
+            if remaining:
+                unmatched_ledger_items.append({
+                    "journal_line_id": journal_line_id,
+                    "entry_no": entry.entry_no,
+                    "entry_date": entry.entry_date.isoformat(),
+                    "description": journal_line.description,
+                    "amount_minor": remaining,
+                    "currency": statement.currency,
+                })
+
+        bank_closing = int(statement.opening_balance_minor) + bank_movement
+        if bank_closing != int(statement.closing_balance_minor):
+            raise BankReconciliationError("Stored statement movements do not reconcile to its closing balance.")
+        ledger_closing = ledger_opening + ledger_movement
+        adjusted_bank = bank_closing + unmatched_ledger_movement
+        adjusted_ledger = ledger_closing + unmatched_bank_movement
+        difference = adjusted_bank - adjusted_ledger
+        return {
+            "statement_id": statement.id,
+            "organization_id": statement.organization_id,
+            "ledger_account_id": account.id,
+            "currency": statement.currency,
+            "period_start": period_start.isoformat(),
+            "period_end": statement.statement_date.isoformat(),
+            "bank": {
+                "opening_balance_minor": int(statement.opening_balance_minor),
+                "movement_minor": bank_movement,
+                "closing_balance_minor": bank_closing,
+            },
+            "ledger": {
+                "opening_balance_minor": ledger_opening,
+                "movement_minor": ledger_movement,
+                "closing_balance_minor": ledger_closing,
+            },
+            "unmatched_bank_movement_minor": unmatched_bank_movement,
+            "unmatched_ledger_movement_minor": unmatched_ledger_movement,
+            "adjusted_bank_balance_minor": adjusted_bank,
+            "adjusted_ledger_balance_minor": adjusted_ledger,
+            "adjusted_difference_minor": difference,
+            "status": "balanced" if difference == 0 else "open",
+            "unmatched_bank_items": unmatched_bank_items,
+            "unmatched_ledger_items": unmatched_ledger_items,
+        }

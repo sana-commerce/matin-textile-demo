@@ -1019,6 +1019,8 @@ def calculate_bank_reconciliation_report(
                 raise BankReconciliationError("Bank allocations exceed the underlying treasury event amount.")
 
         unmatched_bank_items = []
+        ignored_bank_items = []
+        ignored_bank_movement = 0
         bank_movement = 0
         unmatched_bank_movement = 0
         for bank_line in bank_lines:
@@ -1030,16 +1032,27 @@ def calculate_bank_reconciliation_report(
             if matched > abs(signed):
                 raise BankReconciliationError("Bank line allocations exceed the statement line amount.")
             remaining = (1 if signed > 0 else -1) * (abs(signed) - matched)
-            unmatched_bank_movement += remaining
-            if remaining:
-                unmatched_bank_items.append({
-                    "line_id": bank_line.id,
-                    "line_number": bank_line.line_number,
-                    "description": bank_line.description,
-                    "amount_minor": remaining,
-                    "currency": bank_line.currency,
-                    "match_status": bank_line.match_status,
-                })
+            if bank_line.match_status == "ignored":
+                if not bank_line.memo or "Ignored:" not in bank_line.memo:
+                    raise BankReconciliationError("Ignored bank lines must retain a documented reason.")
+                ignored_bank_movement += remaining
+                if remaining:
+                    ignored_bank_items.append({
+                        "line_id": bank_line.id, "line_number": bank_line.line_number,
+                        "description": bank_line.description, "amount_minor": remaining,
+                        "currency": bank_line.currency, "reason": bank_line.memo,
+                    })
+            else:
+                unmatched_bank_movement += remaining
+                if remaining:
+                    unmatched_bank_items.append({
+                        "line_id": bank_line.id,
+                        "line_number": bank_line.line_number,
+                        "description": bank_line.description,
+                        "amount_minor": remaining,
+                        "currency": bank_line.currency,
+                        "match_status": bank_line.match_status,
+                    })
 
         unmatched_ledger_items = []
         unmatched_ledger_movement = 0
@@ -1072,7 +1085,13 @@ def calculate_bank_reconciliation_report(
         difference = adjusted_bank - adjusted_ledger
         opening_difference = int(statement.opening_balance_minor) - ledger_opening
         fully_allocated = not unmatched_bank_items and not unmatched_ledger_items
-        report_status = "balanced" if difference == 0 and opening_difference == 0 and fully_allocated else "open"
+        exception_adjusted_difference = difference - ignored_bank_movement
+        if difference == 0 and opening_difference == 0 and fully_allocated and not ignored_bank_items:
+            report_status = "balanced"
+        elif exception_adjusted_difference == 0 and opening_difference == 0 and fully_allocated and ignored_bank_items:
+            report_status = "balanced_with_exceptions"
+        else:
+            report_status = "open"
         return {
             "statement_id": statement.id,
             "organization_id": statement.organization_id,
@@ -1092,12 +1111,15 @@ def calculate_bank_reconciliation_report(
             },
             "opening_balance_difference_minor": opening_difference,
             "unmatched_bank_movement_minor": unmatched_bank_movement,
+            "ignored_bank_movement_minor": ignored_bank_movement,
+            "exception_adjusted_difference_minor": exception_adjusted_difference,
             "unmatched_ledger_movement_minor": unmatched_ledger_movement,
             "adjusted_bank_balance_minor": adjusted_bank,
             "adjusted_ledger_balance_minor": adjusted_ledger,
             "adjusted_difference_minor": difference,
             "status": report_status,
             "unmatched_bank_items": unmatched_bank_items,
+            "ignored_bank_items": ignored_bank_items,
             "unmatched_ledger_items": unmatched_ledger_items,
         }
 

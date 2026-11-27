@@ -274,6 +274,7 @@ class BankStatement(Base, TimestampMixin):
     )
     statement_reference: Mapped[str] = mapped_column(String(100), nullable=False)
     statement_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     currency: Mapped[str] = mapped_column(String(12), nullable=False)
     opening_balance_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     closing_balance_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)

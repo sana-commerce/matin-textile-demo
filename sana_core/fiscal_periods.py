@@ -110,6 +110,7 @@ def resolve_fiscal_period(
     organization_id: str,
     effective_at: datetime,
     fiscal_period_id: str | None = None,
+    require_open: bool = True,
 ) -> FiscalPeriod:
     """Resolve and lock the open period covering a journal's effective date.
 
@@ -133,7 +134,7 @@ def resolve_fiscal_period(
         effective_date = _local_date(effective_at, calendar.timezone_name)
         if not (period.start_date <= effective_date <= period.end_date):
             raise FiscalPeriodError("Journal date is outside the selected fiscal period.")
-        if period.status != "open":
+        if require_open and period.status not in {"open", "reopened"}:
             raise FiscalPeriodError(f"Fiscal period {period.period_code} is {period.status}; posting is blocked.")
         return period
 
@@ -191,7 +192,8 @@ def resolve_fiscal_period(
         session.add_all(extension)
         period = next((row for row in extension if row.start_date <= effective_date <= row.end_date), None)
 
-    if period is None or period.status != "open":
-        status = period.status if period is not None else "missing"
-        raise FiscalPeriodError(f"Fiscal period for the journal date is {status}; posting is blocked.")
+    if period is None:
+        raise FiscalPeriodError("Fiscal period for the journal date is missing.")
+    if require_open and period.status not in {"open", "reopened"}:
+        raise FiscalPeriodError(f"Fiscal period for the journal date is {period.status}; posting is blocked.")
     return period

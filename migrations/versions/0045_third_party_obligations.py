@@ -24,10 +24,25 @@ def upgrade():
     op.create_index("ix_third_party_accounting_rules_organization_id", "third_party_accounting_rules", ["organization_id"])
 
     op.create_table(
+        "third_party_payee_accounts",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("person_id", sa.String(36), sa.ForeignKey("people.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("account_code", sa.String(60), nullable=False),
+        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("memo", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.UniqueConstraint("organization_id", "account_code", name="uq_third_party_payee_org_code"),
+        sa.UniqueConstraint("organization_id", "person_id", name="uq_third_party_payee_org_person"),
+    )
+    op.create_index("ix_third_party_payee_accounts_organization_id", "third_party_payee_accounts", ["organization_id"])
+
+    op.create_table(
         "third_party_obligations",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("payee_person_id", sa.String(36), sa.ForeignKey("people.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("payee_account_id", sa.String(36), sa.ForeignKey("third_party_payee_accounts.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("obligation_no", sa.String(100), nullable=False),
         sa.Column("description", sa.String(500), nullable=False),
         sa.Column("source_type", sa.String(80), nullable=True),
@@ -46,7 +61,7 @@ def upgrade():
         sa.UniqueConstraint("accounting_journal_entry_id", name="uq_third_party_obligation_journal"),
     )
     op.create_index("ix_third_party_obligations_organization_id", "third_party_obligations", ["organization_id"])
-    op.create_index("ix_third_party_obligations_payee_person_id", "third_party_obligations", ["payee_person_id"])
+    op.create_index("ix_third_party_obligations_payee_account_id", "third_party_obligations", ["payee_account_id"])
     op.create_index(
         "ix_third_party_obligation_org_status_due",
         "third_party_obligations", ["organization_id", "status", "due_date"],
@@ -55,8 +70,10 @@ def upgrade():
 
 def downgrade():
     op.drop_index("ix_third_party_obligation_org_status_due", table_name="third_party_obligations")
-    op.drop_index("ix_third_party_obligations_payee_person_id", table_name="third_party_obligations")
+    op.drop_index("ix_third_party_obligations_payee_account_id", table_name="third_party_obligations")
     op.drop_index("ix_third_party_obligations_organization_id", table_name="third_party_obligations")
     op.drop_table("third_party_obligations")
+    op.drop_index("ix_third_party_payee_accounts_organization_id", table_name="third_party_payee_accounts")
+    op.drop_table("third_party_payee_accounts")
     op.drop_index("ix_third_party_accounting_rules_organization_id", table_name="third_party_accounting_rules")
     op.drop_table("third_party_accounting_rules")

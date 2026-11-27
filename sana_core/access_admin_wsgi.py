@@ -173,8 +173,7 @@ def create_access_wsgi_app():
                 f'<option value="{_e(bid)}">{_e(name)}</option>' for bid, name in branches
             )
 
-            assignments = db.execute(
-                select(User.username, Role.title, MembershipRoleAssignment.scope_type,
+            assignment_stmt = select(User.username, Role.title, MembershipRoleAssignment.scope_type,
                        MembershipRoleAssignment.status, Branch.name)
                 .join(IdentityUserAccountLink, IdentityUserAccountLink.identity_id ==
                       OrganizationMembership.identity_id)
@@ -186,7 +185,6 @@ def create_access_wsgi_app():
                 .join(Role, Role.id == MembershipRoleAssignment.role_id)
                 .outerjoin(Branch, Branch.id == MembershipRoleAssignment.branch_id)
                 .where(OrganizationMembership.organization_id == organization_id)
-            )
             if branch_id:
                 assignment_stmt = assignment_stmt.where(
                     (MembershipRoleAssignment.branch_id == branch_id)

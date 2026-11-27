@@ -126,7 +126,7 @@ def render_blueprint(config: InstanceBlueprintConfig) -> str:
             else ["    startCommand: alembic upgrade head && gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120"]
         ),
         "    healthCheckPath: /healthz",
-        "    autoDeployTrigger: "off"",
+        '    autoDeployTrigger: "off"',
         "    envVars:",
         "      - key: SANA_DATABASE_URL",
         "        fromDatabase:",

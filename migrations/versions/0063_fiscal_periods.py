@@ -266,8 +266,11 @@ def upgrade():
         v_status varchar(20);
         v_entry_date date;
     BEGIN
-        IF TG_OP = 'DELETE' AND OLD.status = 'posted' THEN
-            RAISE EXCEPTION 'Posted journal entries cannot be deleted; use a reversal entry';
+        IF TG_OP = 'DELETE' THEN
+            IF OLD.status = 'posted' THEN
+                RAISE EXCEPTION 'Posted journal entries cannot be deleted; use a reversal entry';
+            END IF;
+            RETURN OLD;
         END IF;
         IF TG_OP = 'UPDATE' AND OLD.status = 'posted' THEN
             IF NEW.status <> 'posted'

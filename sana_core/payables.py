@@ -9,7 +9,7 @@ from .models import (
     PurchaseReceipt, PurchaseReceiptLine, SupplierAccount, SupplierAccountingRule,
     SupplierBill, SupplierBillLine, SupplierPayment, SupplierPaymentAllocation,
     SupplierCreditNote, SupplierReturn, SupplierReturnLine, TreasuryCheck, Person,
-    ProductionSubcontractorDispatch,
+    ProductionSubcontractorDispatch, ThirdPartyPayment,
 )
 
 
@@ -553,8 +553,10 @@ def schedule_supplier_check_payment(
             raise PayablesRuleError("Check and supplier currencies must match.")
         if check.issued_to_person_id and check.issued_to_person_id != supplier.person_id:
             raise PayablesRuleError("Outgoing check beneficiary must match the supplier.")
-        if db.scalar(select(SupplierPayment.id).where(SupplierPayment.treasury_check_id == check.id)):
-            raise PayablesRuleError("This outgoing check is already linked to a supplier payment.")
+        if db.scalar(select(SupplierPayment.id).where(SupplierPayment.treasury_check_id == check.id)) or db.scalar(
+            select(ThirdPartyPayment.id).where(ThirdPartyPayment.treasury_check_id == check.id)
+        ):
+            raise PayablesRuleError("This outgoing check is already linked to another payable payment.")
         total, locked_bills = 0, []
         for item in allocations:
             amount = _money(item.get("amount_minor"), "Allocation")

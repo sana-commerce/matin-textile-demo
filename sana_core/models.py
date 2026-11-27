@@ -225,7 +225,7 @@ class TreasuryCheckEvent(Base):
     actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     memo: Mapped[str | None] = mapped_column(Text)
     accounting_journal_entry_id: Mapped[str | None] = mapped_column(
-        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+        ForeignKey("journal_entries.id", ondelete="RESTRICT")
     )
 
 
@@ -373,6 +373,7 @@ class ThirdPartyObligation(Base, TimestampMixin):
     memo: Mapped[str | None] = mapped_column(Text)
     __table_args__ = (
         UniqueConstraint("organization_id", "obligation_no", name="uq_third_party_obligation_org_no"),
+        UniqueConstraint("accounting_journal_entry_id", name="uq_third_party_obligation_journal"),
         Index("ix_third_party_obligation_org_status_due", "organization_id", "status", "due_date"),
     )
 

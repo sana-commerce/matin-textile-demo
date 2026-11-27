@@ -14,6 +14,7 @@ from sana_core.access_control_models import (
 )
 from sana_core.identity_bootstrap import (
     IdentityBootstrapError, ensure_identity_for_user_in_session,
+    revoke_legacy_membership_grant_in_session,
 )
 
 
@@ -74,6 +75,44 @@ def main():
         assert db.scalar(select(func.count()).select_from(IdentityPartyLink).where(
             IdentityPartyLink.identity_id == identity_id,
             IdentityPartyLink.party_id == party.id)) == 1
+
+        # Explicit role changes revoke the old canonical grant and add the new one.
+        replacement_role = Role(code="identity-replacement-" + uid()[:8],
+                                title="Replacement Role")
+        db.add(replacement_role)
+        db.flush()
+        org_membership.role_id = replacement_role.id
+        revoke_legacy_membership_grant_in_session(
+            db, identity_id=identity_id, organization_id=org.id,
+            old_role_id=role.id, old_branch_id=branch.id,
+            new_role_id=replacement_role.id, new_branch_id=branch.id,
+            new_is_active=True,
+        )
+        ensure_identity_for_user_in_session(db, user.id)
+        db.commit()
+        branch_assignments = db.scalars(select(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical[0].id,
+            MembershipRoleAssignment.branch_id == branch.id)).all()
+        assert any(a.role_id == role.id and a.status == "revoked"
+                   for a in branch_assignments)
+        assert any(a.role_id == replacement_role.id and a.status == "active"
+                   for a in branch_assignments)
+
+        # Deactivation suspends the canonical grant; re-provisioning cannot revive it.
+        org_membership.is_active = False
+        revoke_legacy_membership_grant_in_session(
+            db, identity_id=identity_id, organization_id=org.id,
+            old_role_id=replacement_role.id, old_branch_id=branch.id,
+            new_role_id=replacement_role.id, new_branch_id=branch.id,
+            new_is_active=False,
+        )
+        ensure_identity_for_user_in_session(db, user.id)
+        db.commit()
+        suspended = db.scalar(select(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical[0].id,
+            MembershipRoleAssignment.role_id == replacement_role.id,
+            MembershipRoleAssignment.branch_id == branch.id))
+        assert suspended and suspended.status == "suspended"
 
         # A branch from another organization must abort provisioning atomically.
         bad_user = User(username="bad-branch-" + uid()[:8],

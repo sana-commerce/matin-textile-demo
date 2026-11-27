@@ -110,6 +110,58 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
                 db.query(TreasuryCheckAllocation).filter_by(check_id=check_id).count(), 0
             )
 
+    def test_cross_organization_and_currency_mismatch_targets_are_rejected(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+            other_org = Organization(
+                code="TEST-OTHER", legal_name="Other organization",
+                display_name="Other organization",
+            )
+            other_person = Person(person_type="company", display_name="Other supplier")
+            db.add_all([other_org, other_person])
+            db.flush()
+            other_supplier = SupplierAccount(
+                organization_id=other_org.id, person_id=other_person.id,
+                account_code="OTHER-SUP", currency="IRR", is_active=True,
+            )
+            db.add(other_supplier)
+            db.flush()
+            now = datetime.now(timezone.utc)
+            foreign_bill = SupplierBill(
+                organization_id=other_org.id, supplier_account_id=other_supplier.id,
+                supplier_invoice_no="FOREIGN-001", invoice_date=now,
+                due_date=now + timedelta(days=30), currency="IRR",
+                subtotal_minor=5000, tax_minor=0, total_minor=5000, status="posted",
+            )
+            usd_person = Person(person_type="company", display_name="USD supplier")
+            db.add(usd_person)
+            db.flush()
+            usd_supplier = SupplierAccount(
+                organization_id=organization_id, person_id=usd_person.id,
+                account_code="USD-SUP", currency="USD", is_active=True,
+            )
+            db.add(usd_supplier)
+            db.flush()
+            usd_bill = SupplierBill(
+                organization_id=organization_id, supplier_account_id=usd_supplier.id,
+                supplier_invoice_no="USD-001", invoice_date=now,
+                due_date=now + timedelta(days=30), currency="USD",
+                subtotal_minor=5000, tax_minor=0, total_minor=5000, status="posted",
+            )
+            db.add_all([foreign_bill, usd_bill])
+            db.flush()
+            foreign_bill_id, usd_bill_id = foreign_bill.id, usd_bill.id
+        check_id = receive_check(
+            organization_id=organization_id, check_number="TEST-ORG-CURRENCY",
+            amount_minor=5000, due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        with self.assertRaises(FinanceRuleError):
+            allocate_received_check(check_id, "supplier_bill", foreign_bill_id, 1000)
+        with self.assertRaises(FinanceRuleError):
+            allocate_received_check(check_id, "supplier_bill", usd_bill_id, 1000)
+
     def test_supplier_bill_reservation_cannot_exceed_open_balance(self):
         with db_module.session_scope() as db:
             organization_id = db.scalar(

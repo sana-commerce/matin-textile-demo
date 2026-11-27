@@ -838,7 +838,7 @@ class SalesReturnLine(Base):
     gross_credit_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
-class SalesInvoiceLine(Base):
+class SalesInvoiceLine(Base, TimestampMixin):
     __tablename__ = "sales_invoice_lines"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     invoice_id: Mapped[str] = mapped_column(ForeignKey("sales_invoices.id", ondelete="CASCADE"), nullable=False, index=True)

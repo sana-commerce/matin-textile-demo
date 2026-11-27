@@ -9,7 +9,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, Person,
     ThirdPartyAccountingRule, ThirdPartyObligation, ThirdPartyPayeeAccount,
-    ThirdPartyPayment, ThirdPartyPaymentAllocation, TreasuryCheck,
+    ThirdPartyPayment, ThirdPartyPaymentAllocation, TreasuryCheck, SupplierPayment,
 )
 
 
@@ -512,8 +512,10 @@ def schedule_third_party_check_payment(
             raise ThirdPartyObligationError("Outgoing check beneficiary must match the third-party payee.")
         if db.scalar(select(ThirdPartyPayment.id).where(
             ThirdPartyPayment.treasury_check_id == check.id
+        )) or db.scalar(select(SupplierPayment.id).where(
+            SupplierPayment.treasury_check_id == check.id
         )):
-            raise ThirdPartyObligationError("This outgoing check is already linked to a third-party payment.")
+            raise ThirdPartyObligationError("This outgoing check is already linked to another payable payment.")
         obligations = list(db.scalars(select(ThirdPartyObligation).where(
             ThirdPartyObligation.id.in_(obligation_ids),
             ThirdPartyObligation.organization_id == organization_id,

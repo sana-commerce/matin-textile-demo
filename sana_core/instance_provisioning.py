@@ -1,8 +1,9 @@
 """Transactional bootstrap of a dedicated SANA database into a business instance.
 
 Infrastructure creation (database, DNS, secrets, object storage) belongs to a
-separate deployment adapter. This module only initializes records inside the
-already-created, migrated database and is safe to retry.
+separate deployment adapter. This module initializes records inside an
+already-created, migrated database and supports explicit adoption of legacy
+organization/branch rows without replacing their identifiers or history.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .business_profiles import get_business_profile
 from .instance_models import SanaInstance
-from .models import Branch, Organization, new_id
+from .models import Branch, Organization
 from .party_models import Business, BusinessOrganizationLink
 
 
@@ -29,6 +30,8 @@ class InstanceManifest:
     deployment_mode: str = "cloud"
     locale: str | None = None
     currency: str | None = None
+    adopt_legacy_organization_id: str | None = None
+    adopt_legacy_branch_id: str | None = None
 
     def validate(self) -> None:
         for field_name in (
@@ -41,6 +44,8 @@ class InstanceManifest:
             raise ValueError("instance_code exceeds 80 characters")
         if self.deployment_mode not in {"cloud", "customer_cloud", "on_premises", "hybrid"}:
             raise ValueError("unsupported deployment_mode")
+        if bool(self.adopt_legacy_organization_id) != bool(self.adopt_legacy_branch_id):
+            raise ValueError("legacy organization and branch IDs must be supplied together")
         get_business_profile(self.profile_code)
 
 
@@ -49,10 +54,12 @@ class InstanceProvisioningError(RuntimeError):
 
 
 def provision_business_instance(session: Session, manifest: InstanceManifest) -> SanaInstance:
-    """Create the instance, organization, business and first branch atomically.
+    """Create an instance and business, optionally adopting named legacy rows.
 
-    A database is a single-instance security boundary. A second, different
-    manifest cannot be installed into an already registered database.
+    Adoption is opt-in and identity-based: the exact organization and branch
+    IDs must be supplied, and their codes/relationship are revalidated. Existing
+    organization, branch, membership, and business data are never rewritten.
+    A database remains a single-instance security boundary.
     """
     manifest.validate()
     profile = get_business_profile(manifest.profile_code)
@@ -64,6 +71,14 @@ def provision_business_instance(session: Session, manifest: InstanceManifest) ->
             current.instance_code == manifest.instance_code
             and current.profile_code == profile.code
             and current.display_name == manifest.display_name
+            and (
+                not manifest.adopt_legacy_organization_id
+                or current.organization_id == manifest.adopt_legacy_organization_id
+            )
+            and (
+                not manifest.adopt_legacy_branch_id
+                or current.primary_branch_id == manifest.adopt_legacy_branch_id
+            )
         )
         if not same:
             raise InstanceProvisioningError(
@@ -71,21 +86,60 @@ def provision_business_instance(session: Session, manifest: InstanceManifest) ->
             )
         return current
 
-    # Detect partial/legacy business data instead of adopting it implicitly.
-    if session.scalar(select(Organization.id).where(Organization.code == manifest.organization_code)):
-        raise InstanceProvisioningError("organization_code already exists outside instance bootstrap")
-    if session.scalar(select(Business.id).where(Business.business_code == manifest.business_code)):
-        raise InstanceProvisioningError("business_code already exists outside instance bootstrap")
-
-    organization = Organization(
-        code=manifest.organization_code,
-        legal_name=manifest.legal_name,
-        display_name=manifest.display_name,
-        default_locale=manifest.locale or profile.default_locale,
-        base_currency=manifest.currency or profile.base_currency,
+    existing_business = session.scalar(
+        select(Business.id).where(Business.business_code == manifest.business_code)
     )
-    session.add(organization)
-    session.flush()
+    if existing_business:
+        raise InstanceProvisioningError(
+            "business_code already exists outside instance bootstrap"
+        )
+
+    if manifest.adopt_legacy_organization_id:
+        organization = session.get(
+            Organization, manifest.adopt_legacy_organization_id
+        )
+        branch = session.get(Branch, manifest.adopt_legacy_branch_id)
+        if not organization or not branch:
+            raise InstanceProvisioningError(
+                "The explicitly selected legacy organization or branch does not exist"
+            )
+        if (
+            organization.code != manifest.organization_code
+            or branch.code != manifest.branch_code
+            or branch.organization_id != organization.id
+        ):
+            raise InstanceProvisioningError(
+                "Legacy organization/branch identity or relationship does not match the manifest"
+            )
+        if not organization.is_active or not branch.is_active:
+            raise InstanceProvisioningError(
+                "An inactive legacy organization or branch cannot be adopted"
+            )
+    else:
+        if session.scalar(
+            select(Organization.id).where(Organization.code == manifest.organization_code)
+        ):
+            raise InstanceProvisioningError(
+                "organization_code already exists; explicit legacy adoption is required"
+            )
+        organization = Organization(
+            code=manifest.organization_code,
+            legal_name=manifest.legal_name,
+            display_name=manifest.display_name,
+            default_locale=manifest.locale or profile.default_locale,
+            base_currency=manifest.currency or profile.base_currency,
+        )
+        session.add(organization)
+        session.flush()
+        branch = Branch(
+            organization_id=organization.id,
+            code=manifest.branch_code,
+            name=manifest.branch_name,
+            branch_type="headquarters",
+            is_active=True,
+        )
+        session.add(branch)
+        session.flush()
 
     business = Business(
         business_code=manifest.business_code,
@@ -104,15 +158,6 @@ def provision_business_instance(session: Session, manifest: InstanceManifest) ->
         relationship_type="operates",
         is_primary=True,
     ))
-    branch = Branch(
-        organization_id=organization.id,
-        code=manifest.branch_code,
-        name=manifest.branch_name,
-        branch_type="headquarters",
-        is_active=True,
-    )
-    session.add(branch)
-    session.flush()
 
     instance = SanaInstance(
         id="primary",

@@ -637,6 +637,8 @@ def acknowledge_supplier_check_transfer(
             a.currency != transfer.currency for a in accounts.values()
         ):
             raise ValueError("Payable and received-check accounts must be active and match the transfer currency.")
+        if accounts[rule.accounts_payable_account_id].account_type != "liability" or accounts[rule.received_check_account_id].account_type != "asset":
+            raise ValueError("Settlement requires a liability payable account and an asset received-check account.")
 
         allocations = list(db.scalars(select(TreasuryCheckAllocation).where(
             TreasuryCheckAllocation.check_id == check.id
@@ -750,6 +752,8 @@ def record_supplier_check_transfer_bounce(
         ))}
         if set(accounts) != account_ids or any(a.currency != transfer.currency for a in accounts.values()):
             raise ValueError("Reversal accounts must be active and match the transfer currency.")
+        if accounts[rule.accounts_payable_account_id].account_type != "liability" or accounts[rule.received_check_account_id].account_type != "asset":
+            raise ValueError("Reversal requires a liability payable account and an asset received-check account.")
 
         entry = JournalEntry(
             organization_id=transfer.organization_id, branch_id=check.branch_id,

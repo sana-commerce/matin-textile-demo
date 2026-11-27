@@ -9,9 +9,9 @@ from sana_core.models import (
     LedgerAccount, Organization, TreasuryCheck, TreasuryCheckEvent,
 )
 from sana_core.bank_reconciliation import (
-    BankReconciliationError, add_bank_statement_line, confirm_bank_match_allocation,
-    confirm_bank_ledger_line_allocation, create_bank_statement,
-    finalize_bank_statement, reverse_bank_match_allocation,
+    BankReconciliationError, add_bank_statement_line, calculate_bank_reconciliation_report,
+    confirm_bank_match_allocation, confirm_bank_ledger_line_allocation,
+    create_bank_statement, finalize_bank_statement, reverse_bank_match_allocation,
 )
 
 
@@ -132,12 +132,19 @@ def main():
         if not any(row.status == "reversed" for row in rows):
             raise AssertionError("Reversal history was not preserved.")
 
+    report = calculate_bank_reconciliation_report(
+        statement_id=statement_id, period_start=now - timedelta(days=1),
+    )
+    if report["status"] != "balanced" or report["adjusted_difference_minor"] != 0:
+        raise AssertionError("Fully matched bank statement did not reconcile to the general ledger.")
+
     # A non-treasury bank movement must also be matchable directly to a GL line.
+    later = now + timedelta(days=1)
     with session_scope() as db:
         entry = JournalEntry(
             organization_id=org_id, entry_no=f"JE-DIRECT-{suffix}",
-            entry_date=now, description="Direct bank ledger match",
-            status="posted", source_type="test", source_id=suffix, posted_at=now,
+            entry_date=later, description="Direct bank ledger match",
+            status="posted", source_type="test", source_id=suffix, posted_at=later,
         )
         db.add(entry)
         db.flush()
@@ -159,11 +166,11 @@ def main():
 
     direct_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
-        statement_reference=f"DIRECT-{suffix}", statement_date=now,
-        currency="IRR", opening_balance_minor=0, closing_balance_minor=250,
+        statement_reference=f"DIRECT-{suffix}", statement_date=later,
+        currency="IRR", opening_balance_minor=1000, closing_balance_minor=1250,
     )
     direct_line = add_bank_statement_line(
-        statement_id=direct_statement, line_number=1, transaction_date=now,
+        statement_id=direct_statement, line_number=1, transaction_date=later,
         description="Unclassified bank credit", amount_minor=250, currency="IRR",
     )
     direct_match = confirm_bank_ledger_line_allocation(
@@ -178,6 +185,11 @@ def main():
     else:
         raise AssertionError("Direct GL line over-allocation was not rejected.")
     finalize_bank_statement(direct_statement)
+    direct_report = calculate_bank_reconciliation_report(
+        statement_id=direct_statement, period_start=later,
+    )
+    if direct_report["status"] != "balanced" or direct_report["ledger"]["opening_balance_minor"] != 1000:
+        raise AssertionError("Direct GL line matching did not reconcile opening and closing balances.")
     # The same ledger line cannot be matched again through the treasury-event path.
     with session_scope() as db:
         entry = db.get(JournalEntry, db.scalar(select(JournalLine.journal_entry_id).where(
@@ -215,6 +227,45 @@ def main():
         pass
     else:
         raise AssertionError("A generic GL match was reused through the treasury-event path.")
+
+    # Unmatched bank and GL movements remain open even when adjusted balances agree.
+    later2 = now + timedelta(days=2)
+    with session_scope() as db:
+        entry = JournalEntry(
+            organization_id=org_id, entry_no=f"JE-OPEN-{suffix}",
+            entry_date=later2, description="Outstanding GL movement",
+            status="posted", source_type="test", source_id=suffix, posted_at=later2,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(
+                journal_entry_id=entry.id, account_id=bank_id,
+                description="Unmatched ledger deposit", debit_minor=30,
+                credit_minor=0, currency="IRR",
+            ),
+            JournalLine(
+                journal_entry_id=entry.id, account_id=clearing_id,
+                description="Unmatched ledger counter-entry", debit_minor=0,
+                credit_minor=30, currency="IRR",
+            ),
+        ])
+    open_statement = create_bank_statement(
+        organization_id=org_id, ledger_account_id=bank_id,
+        statement_reference=f"OPEN-{suffix}", statement_date=later2,
+        currency="IRR", opening_balance_minor=1250, closing_balance_minor=1300,
+    )
+    add_bank_statement_line(
+        statement_id=open_statement, line_number=1, transaction_date=later2,
+        description="Unmatched bank movement", amount_minor=50, currency="IRR",
+    )
+    open_report = calculate_bank_reconciliation_report(
+        statement_id=open_statement, period_start=later2,
+    )
+    if open_report["status"] != "open" or open_report["adjusted_difference_minor"] != 0:
+        raise AssertionError("Unmatched movements were incorrectly treated as fully reconciled.")
+    if open_report["unmatched_bank_movement_minor"] != 50 or open_report["unmatched_ledger_movement_minor"] != 30:
+        raise AssertionError("Unmatched bank and ledger movements were not reported accurately.")
 
     with session_scope() as db:
         match = db.get(BankMatch, direct_match)

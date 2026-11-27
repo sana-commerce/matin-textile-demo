@@ -667,7 +667,7 @@ def acknowledge_supplier_check_transfer(
             supplier_account_id=supplier.id,
             payment_no=f"RCH-{transfer.id}",
             payment_date=now, amount_minor=transfer.amount_minor,
-            currency=transfer.currency, method="received_check_endorsement",
+            currency=transfer.currency, method="received_check",
             treasury_check_id=check.id, status="posted",
             created_by=actor_user_id, memo=memo or transfer.memo,
         )

@@ -327,6 +327,56 @@ class TreasuryCheckAllocationReversal(Base):
     reason: Mapped[str] = mapped_column(String(300), nullable=False)
 
 
+class ThirdPartyAccountingRule(Base, TimestampMixin):
+    """Organization- and currency-scoped accounting mappings for standalone obligations."""
+    __tablename__ = "third_party_accounting_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    accounts_payable_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    expense_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "currency", name="uq_third_party_rule_org_currency"),
+    )
+
+
+class ThirdPartyObligation(Base, TimestampMixin):
+    """Standalone liability document for payees without a supplier purchase invoice."""
+    __tablename__ = "third_party_obligations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    payee_person_id: Mapped[str] = mapped_column(
+        ForeignKey("people.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    obligation_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    source_type: Mapped[str | None] = mapped_column(String(80))
+    source_id: Mapped[str | None] = mapped_column(String(80))
+    issue_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="draft", nullable=False)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "obligation_no", name="uq_third_party_obligation_org_no"),
+        Index("ix_third_party_obligation_org_status_due", "organization_id", "status", "due_date"),
+    )
+
+
 class StockItem(Base, TimestampMixin):
     """Sellable or consumable stock-keeping unit within one organization."""
     __tablename__ = "stock_items"

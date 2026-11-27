@@ -655,6 +655,7 @@ def import_bank_statement_file(
     opening_balance_minor: int,
     closing_balance_minor: int,
     source_filename: str,
+    period_start: datetime | None = None,
     raw_content: bytes,
     column_map: dict[str, str],
     branch_id: str | None = None,
@@ -672,6 +673,10 @@ def import_bank_statement_file(
         raise BankReconciliationError("Statement reference is required.")
     if statement_date.tzinfo is None or statement_date.utcoffset() is None:
         raise BankReconciliationError("Statement date must include a timezone.")
+    if period_start is not None and (
+        period_start.tzinfo is None or period_start.utcoffset() is None or period_start > statement_date
+    ):
+        raise BankReconciliationError("Statement period start must be timezone-aware and no later than its end.")
     if not filename or len(filename) > 255:
         raise BankReconciliationError("A valid source filename is required.")
     if not isinstance(raw_content, (bytes, bytearray)) or not raw_content:
@@ -684,6 +689,9 @@ def import_bank_statement_file(
         raise BankReconciliationError("Only .csv and .xlsx files can be imported.")
     file_hash = hashlib.sha256(raw).hexdigest()
     rows = _read_statement_rows(raw, extension, column_map, currency, sheet_name)
+    period_start = period_start or min(row["transaction_date"] for row in rows)
+    if any(not (period_start <= row["transaction_date"] <= statement_date) for row in rows):
+        raise BankReconciliationError("Imported transaction dates must fall within the stored statement period.")
     if any(row["currency"] != currency for row in rows):
         raise BankReconciliationError("Every imported row currency must match the statement currency.")
     movement_total = sum(int(row["amount_minor"]) for row in rows)
@@ -716,8 +724,8 @@ def import_bank_statement_file(
                 organization_id=organization_id, branch_id=branch_id,
                 ledger_account_id=ledger_account_id,
                 statement_reference=statement_reference.strip(),
-                statement_date=statement_date, currency=currency,
-                opening_balance_minor=int(opening_balance_minor),
+                statement_date=statement_date, period_start=period_start,
+                currency=currency, opening_balance_minor=int(opening_balance_minor),
                 closing_balance_minor=int(closing_balance_minor),
                 status="draft", imported_by=imported_by, memo=memo,
             )

@@ -92,6 +92,22 @@ def main():
             account_id=account_a_id,
             debit_minor=100,
             credit_minor=0,
+            currency="USD",
+        ))
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A journal line with a currency different from its account was unexpectedly accepted")
+
+    with Session(engine) as db:
+        db.add(JournalLine(
+            journal_entry_id=entry_id,
+            account_id=account_a_id,
+            debit_minor=100,
+            credit_minor=0,
             currency="IRR",
         ))
         db.commit()
@@ -148,7 +164,7 @@ def main():
             raise AssertionError("Re-parenting a branch used by a journal entry was unexpectedly accepted")
 
     engine.dispose()
-    print("PostgreSQL journal and branch organization guards: passed")
+    print("PostgreSQL journal, branch and currency guards: passed")
 
 
 if __name__ == "__main__":

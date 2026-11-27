@@ -16,6 +16,7 @@ from .models import (
     BankStatementLine,
     BankMatch,
     BankStatementImport,
+    BankReconciliationAdjustment,
     JournalEntry,
     JournalLine,
     LedgerAccount,
@@ -1070,3 +1071,292 @@ def calculate_bank_reconciliation_report(
             "unmatched_bank_items": unmatched_bank_items,
             "unmatched_ledger_items": unmatched_ledger_items,
         }
+
+
+_BANK_ADJUSTMENT_REASONS = {"bank_fee", "interest", "tax", "correction", "other"}
+
+
+def request_bank_reconciliation_adjustment(
+    *,
+    statement_id: str,
+    statement_line_id: str,
+    offset_account_id: str,
+    amount_minor: int,
+    bank_effect: str,
+    reason_code: str,
+    description: str,
+    requested_by: str | None,
+) -> str:
+    """Create a pending adjustment request; no journal is posted at request time."""
+    amount = int(amount_minor)
+    effect = bank_effect.strip().lower()
+    reason = reason_code.strip().lower()
+    memo = description.strip()
+    if amount <= 0 or effect not in {"increase", "decrease"}:
+        raise BankReconciliationError("Adjustment amount must be positive and bank effect must be increase or decrease.")
+    if reason not in _BANK_ADJUSTMENT_REASONS or not memo or len(memo) > 300:
+        raise BankReconciliationError("A valid reason code and description (1–300 characters) are required.")
+    with session_scope() as db:
+        statement = db.scalar(select(BankStatement).where(
+            BankStatement.id == statement_id
+        ).with_for_update())
+        if statement is None or statement.status != "draft":
+            raise BankReconciliationError("Only an open draft statement can receive adjustment requests.")
+        line = db.scalar(select(BankStatementLine).where(
+            BankStatementLine.id == statement_line_id,
+            BankStatementLine.statement_id == statement.id,
+        ).with_for_update())
+        if line is None or line.match_status != "unmatched" or line.matched_treasury_event_id is not None:
+            raise BankReconciliationError("Adjustment must reference an unmatched line in this statement.")
+        expected_effect = "increase" if int(line.amount_minor) > 0 else "decrease"
+        if int(line.amount_minor) == 0 or abs(int(line.amount_minor)) != amount or effect != expected_effect:
+            raise BankReconciliationError("Adjustment amount and bank effect must exactly match the selected bank line.")
+        account = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == statement.ledger_account_id,
+            LedgerAccount.organization_id == statement.organization_id,
+            LedgerAccount.account_type == "asset",
+            LedgerAccount.is_active.is_(True),
+        ).with_for_update())
+        offset = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == offset_account_id,
+            LedgerAccount.organization_id == statement.organization_id,
+            LedgerAccount.is_active.is_(True),
+        ).with_for_update())
+        if account is None or offset is None or offset.id == account.id:
+            raise BankReconciliationError("An active same-organization offset account distinct from the bank account is required.")
+        if account.currency != statement.currency or offset.currency != statement.currency or line.currency != statement.currency:
+            raise BankReconciliationError("Bank statement, bank account, offset account and line currencies must match.")
+        if db.scalar(select(BankReconciliationAdjustment.id).where(
+            BankReconciliationAdjustment.statement_line_id == line.id,
+            BankReconciliationAdjustment.status.in_({"pending", "posted"}),
+        )) is not None:
+            raise BankReconciliationError("This bank line already has a pending or posted adjustment.")
+        row = BankReconciliationAdjustment(
+            organization_id=statement.organization_id,
+            statement_id=statement.id,
+            statement_line_id=line.id,
+            offset_account_id=offset.id,
+            amount_minor=amount,
+            bank_effect=effect,
+            reason_code=reason,
+            description=memo,
+            status="pending",
+            requested_by=requested_by,
+        )
+        db.add(row)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=statement.organization_id, actor_user_id=requested_by,
+            event_code="finance.bank_adjustment.requested",
+            entity_type="bank_reconciliation_adjustment", entity_id=row.id,
+            details={"statement_id": statement.id, "statement_line_id": line.id,
+                     "amount_minor": amount, "bank_effect": effect, "reason_code": reason},
+        ))
+        return row.id
+
+
+def approve_bank_reconciliation_adjustment(
+    *, adjustment_id: str, approved_by: str | None
+) -> str:
+    """Post a balanced bank/offset journal only after a distinct approver confirms."""
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        adjustment = db.scalar(select(BankReconciliationAdjustment).where(
+            BankReconciliationAdjustment.id == adjustment_id
+        ).with_for_update())
+        if adjustment is None or adjustment.status != "pending":
+            raise BankReconciliationError("Only a pending bank adjustment can be approved.")
+        if approved_by is None or approved_by == adjustment.requested_by:
+            raise BankReconciliationError("A different authenticated approver is required.")
+        statement = db.scalar(select(BankStatement).where(
+            BankStatement.id == adjustment.statement_id
+        ).with_for_update())
+        line = db.scalar(select(BankStatementLine).where(
+            BankStatementLine.id == adjustment.statement_line_id
+        ).with_for_update())
+        bank = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == statement.ledger_account_id,
+            LedgerAccount.organization_id == adjustment.organization_id,
+            LedgerAccount.account_type == "asset",
+            LedgerAccount.currency == statement.currency,
+            LedgerAccount.is_active.is_(True),
+        ).with_for_update()) if statement else None
+        offset = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == adjustment.offset_account_id,
+            LedgerAccount.organization_id == adjustment.organization_id,
+            LedgerAccount.currency == statement.currency if statement else "",
+            LedgerAccount.is_active.is_(True),
+        ).with_for_update())
+        if statement is None or statement.status != "draft" or line is None or bank is None or offset is None:
+            raise BankReconciliationError("Statement or adjustment accounts are no longer eligible.")
+        if line.match_status != "unmatched" or abs(int(line.amount_minor)) != int(adjustment.amount_minor):
+            raise BankReconciliationError("Bank line has changed or is no longer available for adjustment.")
+        if (int(line.amount_minor) > 0) != (adjustment.bank_effect == "increase"):
+            raise BankReconciliationError("Adjustment direction no longer agrees with the bank line.")
+        if db.scalar(select(BankMatch.id).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.status == "active",
+        )) is not None:
+            raise BankReconciliationError("Bank line already has an active allocation.")
+        if db.scalar(select(BankReconciliationAdjustment.id).where(
+            BankReconciliationAdjustment.statement_line_id == line.id,
+            BankReconciliationAdjustment.status == "posted",
+        )) is not None:
+            raise BankReconciliationError("A posted adjustment already exists for this bank line.")
+
+        entry = JournalEntry(
+            organization_id=adjustment.organization_id,
+            branch_id=statement.branch_id,
+            entry_no=f"BRA-{adjustment.id}",
+            entry_date=statement.statement_date,
+            description=f"Bank reconciliation: {adjustment.description}",
+            status="posted", source_type="bank_reconciliation_adjustment",
+            source_id=adjustment.id, posted_at=now, created_by=approved_by,
+        )
+        db.add(entry)
+        db.flush()
+        if adjustment.bank_effect == "increase":
+            bank_line = JournalLine(
+                journal_entry_id=entry.id, account_id=bank.id,
+                description=adjustment.description, debit_minor=adjustment.amount_minor,
+                credit_minor=0, currency=statement.currency,
+            )
+            offset_line = JournalLine(
+                journal_entry_id=entry.id, account_id=offset.id,
+                description=adjustment.description, debit_minor=0,
+                credit_minor=adjustment.amount_minor, currency=statement.currency,
+            )
+        else:
+            bank_line = JournalLine(
+                journal_entry_id=entry.id, account_id=bank.id,
+                description=adjustment.description, debit_minor=0,
+                credit_minor=adjustment.amount_minor, currency=statement.currency,
+            )
+            offset_line = JournalLine(
+                journal_entry_id=entry.id, account_id=offset.id,
+                description=adjustment.description, debit_minor=adjustment.amount_minor,
+                credit_minor=0, currency=statement.currency,
+            )
+        db.add_all([bank_line, offset_line])
+        db.flush()
+        match = BankMatch(
+            bank_statement_line_id=line.id, treasury_event_id=None,
+            journal_line_id=bank_line.id, amount_minor=adjustment.amount_minor,
+            status="active", matched_at=now, matched_by=approved_by,
+        )
+        db.add(match)
+        adjustment.status = "posted"
+        adjustment.approved_by = approved_by
+        adjustment.journal_entry_id = entry.id
+        line.match_status = "matched"
+        line.matched_at = now
+        line.matched_by = approved_by
+        db.add(AuditEvent(
+            organization_id=adjustment.organization_id, actor_user_id=approved_by,
+            event_code="finance.bank_adjustment.approved_and_posted",
+            entity_type="bank_reconciliation_adjustment", entity_id=adjustment.id,
+            details={"journal_entry_id": entry.id, "bank_match_id": match.id,
+                     "amount_minor": adjustment.amount_minor, "currency": statement.currency},
+        ))
+        return entry.id
+
+
+def reject_bank_reconciliation_adjustment(
+    *, adjustment_id: str, rejected_by: str | None, reason: str
+) -> None:
+    memo = reason.strip()
+    if rejected_by is None or not memo or len(memo) > 500:
+        raise BankReconciliationError("An authenticated reviewer and rejection reason are required.")
+    with session_scope() as db:
+        row = db.scalar(select(BankReconciliationAdjustment).where(
+            BankReconciliationAdjustment.id == adjustment_id
+        ).with_for_update())
+        if row is None or row.status != "pending":
+            raise BankReconciliationError("Only a pending adjustment can be rejected.")
+        if rejected_by == row.requested_by:
+            raise BankReconciliationError("A different reviewer is required to reject this adjustment.")
+        row.status = "rejected"
+        db.add(AuditEvent(
+            organization_id=row.organization_id, actor_user_id=rejected_by,
+            event_code="finance.bank_adjustment.rejected",
+            entity_type="bank_reconciliation_adjustment", entity_id=row.id,
+            details={"reason": memo},
+        ))
+
+
+def reverse_bank_reconciliation_adjustment(
+    *, adjustment_id: str, reversed_by: str | None, reason: str
+) -> str:
+    """Post an equal and opposite journal and release the original bank-line match."""
+    memo = reason.strip()
+    if reversed_by is None or not memo or len(memo) > 500:
+        raise BankReconciliationError("An authenticated reviewer and reversal reason are required.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        adjustment = db.scalar(select(BankReconciliationAdjustment).where(
+            BankReconciliationAdjustment.id == adjustment_id
+        ).with_for_update())
+        if adjustment is None or adjustment.status != "posted":
+            raise BankReconciliationError("Only a posted adjustment can be reversed.")
+        statement = db.scalar(select(BankStatement).where(
+            BankStatement.id == adjustment.statement_id
+        ).with_for_update())
+        line = db.scalar(select(BankStatementLine).where(
+            BankStatementLine.id == adjustment.statement_line_id
+        ).with_for_update())
+        if statement is None or statement.status != "draft" or line is None:
+            raise BankReconciliationError("Only an open draft statement can reverse its adjustment.")
+        original = db.get(JournalEntry, adjustment.journal_entry_id)
+        if original is None or original.status != "posted":
+            raise BankReconciliationError("Original adjustment journal is missing or not posted.")
+        original_lines = list(db.scalars(select(JournalLine).where(
+            JournalLine.journal_entry_id == original.id
+        )))
+        reversal = JournalEntry(
+            organization_id=adjustment.organization_id,
+            branch_id=statement.branch_id,
+            entry_no=f"BRAR-{adjustment.id}",
+            entry_date=statement.statement_date,
+            description=f"Reversal of bank reconciliation: {memo}",
+            status="posted", source_type="bank_reconciliation_adjustment_reversal",
+            source_id=adjustment.id, posted_at=now, created_by=reversed_by,
+        )
+        db.add(reversal)
+        db.flush()
+        reversed_lines = []
+        for original_line in original_lines:
+            reversed_lines.append(JournalLine(
+                journal_entry_id=reversal.id, account_id=original_line.account_id,
+                description=f"Reversal: {memo}",
+                debit_minor=int(original_line.credit_minor),
+                credit_minor=int(original_line.debit_minor),
+                currency=original_line.currency,
+            ))
+        db.add_all(reversed_lines)
+        db.flush()
+        matches = list(db.scalars(select(BankMatch).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.journal_line_id.in_([row.id for row in original_lines]),
+            BankMatch.status == "active",
+        ).with_for_update()))
+        if len(matches) != 1 or sum(int(row.amount_minor) for row in matches) != int(adjustment.amount_minor):
+            raise BankReconciliationError("Original bank adjustment allocation is missing or inconsistent.")
+        match = matches[0]
+        match.status = "reversed"
+        match.reversed_at = now
+        match.reversed_by = reversed_by
+        match.reversal_reason = memo
+        line.match_status = "unmatched"
+        line.matched_at = None
+        line.matched_by = None
+        adjustment.status = "reversed"
+        adjustment.reversal_journal_entry_id = reversal.id
+        adjustment.reversed_by = reversed_by
+        adjustment.reversed_at = now
+        db.add(AuditEvent(
+            organization_id=adjustment.organization_id, actor_user_id=reversed_by,
+            event_code="finance.bank_adjustment.reversed",
+            entity_type="bank_reconciliation_adjustment", entity_id=adjustment.id,
+            details={"reversal_journal_entry_id": reversal.id, "reason": memo},
+        ))
+        return reversal.id

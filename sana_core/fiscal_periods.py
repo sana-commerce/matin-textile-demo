@@ -129,8 +129,8 @@ def resolve_fiscal_period(
         if period is None:
             raise FiscalPeriodError("The selected fiscal period does not belong to this organization.")
         calendar = session.get(FiscalCalendar, period.calendar_id)
-        if calendar is None or not calendar.is_active:
-            raise FiscalPeriodError("The selected fiscal calendar is inactive.")
+        if calendar is None or not calendar.is_active or calendar.organization_id != organization_id:
+            raise FiscalPeriodError("The selected fiscal calendar is inactive or belongs to another organization.")
         effective_date = _local_date(effective_at, calendar.timezone_name)
         if not (period.start_date <= effective_date <= period.end_date):
             raise FiscalPeriodError("Journal date is outside the selected fiscal period.")
@@ -151,7 +151,11 @@ def resolve_fiscal_period(
             FiscalCalendar.is_active.is_(True),
         ).with_for_update(read=True))
     if calendar is None:
-        effective_date = _local_date(effective_at, "Asia/Tehran")
+        organization = session.get(Organization, organization_id)
+        if organization is None:
+            raise FiscalPeriodError("The journal organization does not exist.")
+        timezone_name = "Asia/Tehran" if (organization.default_locale or "").lower().startswith("fa") else "UTC"
+        effective_date = _local_date(effective_at, timezone_name)
         calendar = _new_default_calendar(session, organization_id, effective_date)
 
     effective_date = _local_date(effective_at, calendar.timezone_name)

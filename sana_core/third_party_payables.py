@@ -122,6 +122,10 @@ def create_third_party_obligation(
         raise ThirdPartyObligationError("Obligation number, description and currency are required.")
     if not isinstance(total_minor, int) or isinstance(total_minor, bool) or total_minor <= 0:
         raise ThirdPartyObligationError("Obligation amount must be a positive integer minor-unit amount.")
+    if not isinstance(issue_date, datetime) or not isinstance(due_date, datetime):
+        raise ThirdPartyObligationError("Issue and due dates must be datetime values.")
+    if issue_date.tzinfo is None or due_date.tzinfo is None:
+        raise ThirdPartyObligationError("Issue and due dates must include an explicit timezone.")
     if due_date < issue_date:
         raise ThirdPartyObligationError("Due date cannot be earlier than the issue date.")
     with session_scope() as db:
@@ -129,7 +133,7 @@ def create_third_party_obligation(
             ThirdPartyPayeeAccount.id == payee_account_id,
             ThirdPartyPayeeAccount.organization_id == organization_id,
             ThirdPartyPayeeAccount.is_active.is_(True),
-        ))
+        ).with_for_update())
         if payee is None:
             raise ThirdPartyObligationError("Payee account was not found in this organization or is inactive.")
         obligation = ThirdPartyObligation(

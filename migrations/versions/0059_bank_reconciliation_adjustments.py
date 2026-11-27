@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0059_bank_reconciliation_adjustments"
+revision = "0059_bank_adj"
 down_revision = "0058_bank_ledger_line_match"
 branch_labels = None
 depends_on = None

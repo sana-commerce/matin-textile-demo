@@ -80,7 +80,7 @@ def main():
             is_active=True,
         ))
         org_id, supplier_id, customer_id = org.id, supplier.id, customer.id
-        supplier_person_id, stock_id, location_id = supplier_person.id, stock.id, location.id
+        customer_person_id, stock_id, location_id = customer_person.id, stock.id, location.id
 
     # Purchase order, receipt and quality acceptance.
     po_id = create_purchase_order(
@@ -146,7 +146,7 @@ def main():
     check_id = receive_check(
         organization_id=org_id, check_number=f"CHECK-{suffix}",
         amount_minor=10000, due_date=now + timedelta(days=10),
-        received_from_person_id=supplier_person_id,
+        received_from_person_id=customer_person_id,
     )
     allocate_received_check(check_id, "supplier_bill", bill_id, 10000)
     transfer_id = create_supplier_check_transfer(

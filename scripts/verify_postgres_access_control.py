@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from sana_core.db import session_factory
 from sana_core.models import Branch, Organization, Permission, Role, RolePermission
 from sana_core.identity_core_models import Identity
@@ -57,8 +59,14 @@ def main():
             "orders.view", "orders.delete", "access.roles.assign",
             "access.delegations.create", "access.delegations.approve",
         ]
-        permissions = {code: Permission(code=code, title=code) for code in codes}
-        db.add_all(permissions.values())
+        permissions = {}
+        for code in codes:
+            permission = db.scalar(select(Permission).where(Permission.code == code))
+            if permission is None:
+                permission = Permission(code=code, title=code)
+                db.add(permission)
+            permissions[code] = permission
+        db.flush()
         manager_role = Role(code="auth-manager-" + uid()[:8], title="Test Manager")
         approver_role = Role(code="auth-approver-" + uid()[:8], title="Test Approver")
         target_role = Role(code="auth-viewer-" + uid()[:8], title="Test Viewer")

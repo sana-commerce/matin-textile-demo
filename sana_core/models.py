@@ -339,6 +339,41 @@ class TreasuryCheckAllocationReversal(Base):
     reason: Mapped[str] = mapped_column(String(300), nullable=False)
 
 
+class TreasuryCheckTransfer(Base, TimestampMixin):
+    """Single-beneficiary endorsement/hand-off of a received check."""
+    __tablename__ = "treasury_check_transfers"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    check_id: Mapped[str] = mapped_column(ForeignKey("treasury_checks.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    supplier_account_id: Mapped[str] = mapped_column(ForeignKey("supplier_accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="delivered", nullable=False)
+    delivered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bounced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    supplier_payment_id: Mapped[str | None] = mapped_column(ForeignKey("supplier_payments.id", ondelete="RESTRICT"), unique=True)
+    settlement_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    reversal_journal_entry_id: Mapped[str | None] = mapped_column(ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True)
+    evidence_reference: Mapped[str | None] = mapped_column(String(240))
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+
+
+class TreasuryCheckTransferEvent(Base):
+    """Append-only delivery, acknowledgment and bank-return history."""
+    __tablename__ = "treasury_check_transfer_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    transfer_id: Mapped[str] = mapped_column(ForeignKey("treasury_check_transfers.id", ondelete="RESTRICT"), nullable=False, index=True)
+    event_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(24))
+    to_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    actor_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    evidence_reference: Mapped[str | None] = mapped_column(String(240))
+    memo: Mapped[str | None] = mapped_column(Text)
+
+
 class ThirdPartyAccountingRule(Base, TimestampMixin):
     """Organization- and currency-scoped accounting mappings for standalone obligations."""
     __tablename__ = "third_party_accounting_rules"
@@ -355,6 +390,7 @@ class ThirdPartyAccountingRule(Base, TimestampMixin):
     )
     cash_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    received_check_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     __table_args__ = (
         UniqueConstraint("organization_id", "currency", name="uq_third_party_rule_org_currency"),

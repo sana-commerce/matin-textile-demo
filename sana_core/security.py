@@ -96,20 +96,39 @@ def verify_csrf(raw_token: str, csrf_token: str) -> bool:
 def has_permission(user_id: str, organization_id: str, permission_code: str, branch_id: str | None = None) -> bool:
     """Canonical Identity RBAC first; legacy Membership remains a migration fallback.
 
-    A user with an IdentityUserAccountLink is always evaluated by the new engine.
-    A canonical denial is final and can never be bypassed by a legacy role row.
+    Resolve the canonical identity in the caller's session scope. This preserves
+    transaction/test isolation and ensures a canonical denial never falls back
+    to a legacy role row.
     """
-    from .access_control import evaluate_user_permission
+    from .access_control import evaluate_access, _audit, _now_utc
+    from .access_control_models import AccessAuditLog
+    from .identity_core_models import IdentityUserAccountLink
 
-    canonical = evaluate_user_permission(
-        user_id=user_id, organization_id=organization_id,
-        permission_code=permission_code, branch_id=branch_id,
-    )
-    if canonical is not None:
-        return canonical.allowed
-
-    # Temporary compatibility path for accounts not yet linked to an Identity.
     with session_scope() as db:
+        link = db.scalar(select(IdentityUserAccountLink).join(
+            User, User.id == IdentityUserAccountLink.user_id
+        ).where(
+            IdentityUserAccountLink.user_id == user_id,
+            User.is_active.is_(True),
+        ))
+        if link:
+            if link.link_status != "active":
+                _audit(
+                    db, organization_id=organization_id, identity_id=link.identity_id,
+                    membership_id=None, permission_code=permission_code,
+                    resource_type=permission_code.split(".", 1)[0],
+                    resource_id=None, decision="deny",
+                    reason="identity_account_link_inactive", policy_version=None,
+                    correlation_id=None, ip_address=None, now=_now_utc(),
+                )
+                return False
+            return evaluate_access(
+                db, identity_id=link.identity_id,
+                organization_id=organization_id,
+                permission_code=permission_code, branch_id=branch_id,
+            ).allowed
+
+        # Temporary compatibility path for accounts not yet linked to an Identity.
         stmt = select(Permission.id).join(RolePermission, RolePermission.permission_id == Permission.id).join(
             Role, Role.id == RolePermission.role_id).join(Membership, Membership.role_id == Role.id).join(User, User.id == Membership.user_id).where(
             User.is_active.is_(True), Membership.user_id == user_id, Membership.organization_id == organization_id,

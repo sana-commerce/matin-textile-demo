@@ -1,9 +1,13 @@
 """Controlled bank-statement reconciliation against posted treasury journals."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
+import csv
+import hashlib
+from io import BytesIO, StringIO
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from .db import session_scope
 from .models import (
     AuditEvent,
@@ -11,6 +15,7 @@ from .models import (
     Branch,
     BankStatementLine,
     BankMatch,
+    BankStatementImport,
     JournalEntry,
     JournalLine,
     LedgerAccount,
@@ -498,3 +503,207 @@ def reverse_bank_match_allocation(
             details={"reason": explanation, "amount_minor": int(match.amount_minor)},
         ))
         return match.id
+
+
+MAX_BANK_STATEMENT_FILE_BYTES = 10 * 1024 * 1024
+BANK_STATEMENT_PARSER_VERSION = "1"
+
+
+def _parse_statement_date(value) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, date):
+        return datetime.combine(value, time.min, tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    if not text:
+        raise BankReconciliationError("A transaction date is required in every imported row.")
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = datetime.combine(date.fromisoformat(text), time.min, tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise BankReconciliationError(f"Unsupported transaction date: {text}") from exc
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _read_statement_rows(
+    raw_content: bytes,
+    file_format: str,
+    column_map: dict[str, str],
+    default_currency: str,
+    sheet_name: str | None = None,
+) -> list[dict]:
+    required = {"transaction_date", "description", "amount_minor"}
+    if not required.issubset(column_map):
+        raise BankReconciliationError(
+            "Column mapping must identify transaction_date, description and amount_minor."
+        )
+    if file_format == "csv":
+        try:
+            text_content = raw_content.decode("utf-8-sig")
+            reader = csv.DictReader(StringIO(text_content))
+            headers = reader.fieldnames or []
+            source_rows = list(reader)
+        except (UnicodeDecodeError, csv.Error) as exc:
+            raise BankReconciliationError("CSV must be valid UTF-8 text with a header row.") from exc
+    elif file_format == "xlsx":
+        try:
+            from openpyxl import load_workbook
+            workbook = load_workbook(BytesIO(raw_content), read_only=True, data_only=True)
+            worksheet = workbook[sheet_name] if sheet_name else workbook.active
+            iterator = worksheet.iter_rows(values_only=True)
+            headers = [str(value).strip() if value is not None else "" for value in next(iterator)]
+            source_rows = [
+                dict(zip(headers, row))
+                for row in iterator
+                if any(value is not None and str(value).strip() for value in row)
+            ]
+            workbook.close()
+        except Exception as exc:
+            raise BankReconciliationError("The XLSX file or selected worksheet could not be read.") from exc
+    else:
+        raise BankReconciliationError("Only CSV and XLSX bank statement files are supported.")
+
+    normalized_headers = {str(header).strip(): str(header).strip() for header in headers if header}
+    for canonical, source_header in column_map.items():
+        if source_header not in normalized_headers:
+            raise BankReconciliationError(f"Mapped column was not found in the file: {source_header}")
+    parsed_rows = []
+    for row_number, source in enumerate(source_rows, start=2):
+        try:
+            raw_amount = source.get(column_map["amount_minor"])
+            if isinstance(raw_amount, bool) or raw_amount is None:
+                raise ValueError("missing amount")
+            amount_text = str(raw_amount).replace(",", "").strip()
+            amount_value = int(amount_text)
+            if amount_value == 0:
+                raise ValueError("zero amount")
+            description = str(source.get(column_map["description"]) or "").strip()
+            if not description:
+                raise ValueError("missing description")
+            currency_key = column_map.get("currency")
+            currency = str(source.get(currency_key) or default_currency).strip() if currency_key else default_currency
+            if not currency:
+                raise ValueError("missing currency")
+            value_date_key = column_map.get("value_date")
+            reference_key = column_map.get("bank_reference")
+            parsed_rows.append({
+                "line_number": len(parsed_rows) + 1,
+                "transaction_date": _parse_statement_date(source.get(column_map["transaction_date"])),
+                "value_date": _parse_statement_date(source.get(value_date_key)) if value_date_key and source.get(value_date_key) not in (None, "") else None,
+                "description": description,
+                "amount_minor": amount_value,
+                "currency": currency,
+                "bank_reference": str(source.get(reference_key)).strip() if reference_key and source.get(reference_key) not in (None, "") else None,
+            })
+        except (ValueError, TypeError, BankReconciliationError) as exc:
+            raise BankReconciliationError(f"Invalid bank statement row {row_number}: {exc}") from exc
+    if not parsed_rows:
+        raise BankReconciliationError("The imported bank statement contains no transaction rows.")
+    return parsed_rows
+
+
+def import_bank_statement_file(
+    *,
+    organization_id: str,
+    ledger_account_id: str,
+    statement_reference: str,
+    statement_date: datetime,
+    currency: str,
+    opening_balance_minor: int,
+    closing_balance_minor: int,
+    source_filename: str,
+    raw_content: bytes,
+    column_map: dict[str, str],
+    branch_id: str | None = None,
+    imported_by: str | None = None,
+    memo: str | None = None,
+    sheet_name: str | None = None,
+) -> dict:
+    """Atomically store an original CSV/XLSX file and create its statement lines.
+
+    The original bytes are retained in PostgreSQL (10 MiB limit) and keyed by
+    SHA-256 per organization and bank account, making duplicate uploads idempotent.
+    """
+    filename = source_filename.strip()
+    if not filename or len(filename) > 255:
+        raise BankReconciliationError("A valid source filename is required.")
+    if not isinstance(raw_content, (bytes, bytearray)) or not raw_content:
+        raise BankReconciliationError("The uploaded bank statement file is empty.")
+    raw = bytes(raw_content)
+    if len(raw) > MAX_BANK_STATEMENT_FILE_BYTES:
+        raise BankReconciliationError("Bank statement files are limited to 10 MiB.")
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if extension not in {"csv", "xlsx"}:
+        raise BankReconciliationError("Only .csv and .xlsx files can be imported.")
+    file_hash = hashlib.sha256(raw).hexdigest()
+    rows = _read_statement_rows(raw, extension, column_map, currency, sheet_name)
+    if any(row["currency"] != currency for row in rows):
+        raise BankReconciliationError("Every imported row currency must match the statement currency.")
+    movement_total = sum(int(row["amount_minor"]) for row in rows)
+    if int(opening_balance_minor) + movement_total != int(closing_balance_minor):
+        raise BankReconciliationError("Opening balance plus imported movements does not equal closing balance.")
+
+    try:
+        with session_scope() as db:
+            duplicate = db.scalar(select(BankStatementImport.id).where(
+                BankStatementImport.organization_id == organization_id,
+                BankStatementImport.ledger_account_id == ledger_account_id,
+                BankStatementImport.content_sha256 == file_hash,
+            ))
+            if duplicate is not None:
+                raise BankReconciliationError("This exact file has already been imported for this bank account.")
+            account = db.scalar(select(LedgerAccount).where(
+                LedgerAccount.id == ledger_account_id,
+                LedgerAccount.organization_id == organization_id,
+                LedgerAccount.is_active.is_(True),
+                LedgerAccount.account_type == "asset",
+                LedgerAccount.currency == currency,
+            ))
+            if account is None:
+                raise BankReconciliationError("Bank ledger account must be an active asset in the selected currency.")
+            if branch_id is not None:
+                branch = db.get(Branch, branch_id)
+                if branch is None or branch.organization_id != organization_id:
+                    raise BankReconciliationError("Statement branch must belong to the selected organization.")
+            statement = BankStatement(
+                organization_id=organization_id, branch_id=branch_id,
+                ledger_account_id=ledger_account_id,
+                statement_reference=statement_reference.strip(),
+                statement_date=statement_date, currency=currency,
+                opening_balance_minor=int(opening_balance_minor),
+                closing_balance_minor=int(closing_balance_minor),
+                status="draft", imported_by=imported_by, memo=memo,
+            )
+            db.add(statement)
+            db.flush()
+            imported = BankStatementImport(
+                organization_id=organization_id, ledger_account_id=ledger_account_id,
+                statement_id=statement.id, source_filename=filename,
+                file_format=extension, content_sha256=file_hash,
+                content_size_bytes=len(raw), raw_content=raw,
+                parser_version=BANK_STATEMENT_PARSER_VERSION,
+                row_count=len(rows), import_status="imported",
+                imported_by=imported_by,
+            )
+            db.add(imported)
+            for row in rows:
+                db.add(BankStatementLine(statement_id=statement.id, **row, match_status="unmatched"))
+            db.add(AuditEvent(
+                organization_id=organization_id, actor_user_id=imported_by,
+                event_code="finance.bank_statement.file_imported",
+                entity_type="bank_statement_import", entity_id=imported.id,
+                details={
+                    "statement_id": statement.id, "filename": filename,
+                    "sha256": file_hash, "row_count": len(rows),
+                    "content_size_bytes": len(raw), "file_format": extension,
+                },
+            ))
+            db.flush()
+            return {"statement_id": statement.id, "import_id": imported.id,
+                    "sha256": file_hash, "row_count": len(rows)}
+    except IntegrityError as exc:
+        raise BankReconciliationError(
+            "The file or statement reference conflicts with an existing import."
+        ) from exc

@@ -610,6 +610,8 @@ def _read_statement_rows(
                 text_content = raw_content.decode("cp1256")
             try:
                 dialect = csv.Sniffer().sniff(text_content[:4096], delimiters=",;\\t")
+                if dialect.delimiter not in {",", ";", "\\t"}:
+                    dialect = csv.excel
             except csv.Error:
                 dialect = csv.excel
             reader = csv.DictReader(StringIO(text_content), dialect=dialect)

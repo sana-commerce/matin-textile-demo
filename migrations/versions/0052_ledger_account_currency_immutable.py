@@ -1,7 +1,7 @@
 """Prevent changing ledger account currency after journal usage."""
 from alembic import op
 
-revision = "0052_ledger_account_currency_immutable"
+revision = "0052_account_currency_lock"
 down_revision = "0051_journal_line_currency_guard"
 branch_labels = None
 depends_on = None

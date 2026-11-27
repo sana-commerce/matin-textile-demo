@@ -1,5 +1,9 @@
 import io
+import re
 import unittest
+from http.cookies import SimpleCookie
+from urllib.parse import urlencode
+from unittest.mock import MagicMock
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -34,7 +38,7 @@ class ManagementShellTests(unittest.TestCase):
         self.assertEqual(len(cookies), 1)
         self.assertIn("sana_session_csrf=", cookies[0])
         self.assertIn("Secure", cookies[0])
-        self.assertIn("SameSite=Strict", cookies[0])
+        self.assertIn("SameSite=Lax", cookies[0])
 
     @patch("sana_core.management_wsgi.get_session_context", return_value=None)
     @patch("sana_core.management_wsgi.settings", return_value=SimpleNamespace(
@@ -72,6 +76,49 @@ class ManagementShellTests(unittest.TestCase):
 
 
 
+
+
+    @patch("sana_core.management_wsgi.record_failed_login")
+    @patch("sana_core.management_wsgi.session_scope")
+    @patch("sana_core.management_wsgi.login_is_throttled", return_value=False)
+    @patch("sana_core.management_wsgi.get_session_context", return_value=None)
+    @patch("sana_core.management_wsgi.settings", return_value=SimpleNamespace(
+        session_cookie_name="sana_session", session_cookie_secure=True
+    ))
+    def test_login_post_round_trips_csrf_cookie_and_reaches_credentials_check(
+        self, _settings, _context, _throttled, session_scope, _record_failure
+    ):
+        db = MagicMock()
+        db.scalar.return_value = None
+        session_scope.return_value.__enter__.return_value = db
+
+        get_result, get_body = self.call_app()
+        self.assertTrue(get_result["status"].startswith("200"))
+        match = re.search(r'name="csrf_token" value="([^"]+)"', get_body)
+        self.assertIsNotNone(match)
+        token = match.group(1)
+
+        cookie_header = next(
+            value for key, value in get_result["headers"] if key == "Set-Cookie"
+        )
+        jar = SimpleCookie()
+        jar.load(cookie_header)
+        csrf_cookie = jar["sana_session_csrf"].value
+        self.assertEqual(csrf_cookie, token)
+
+        post_body = urlencode({
+            "csrf_token": token,
+            "username": "owner",
+            "password": "not-the-password",
+        })
+        post_result, post_html = self.call_app(
+            method="POST",
+            cookie=f"sana_session_csrf={csrf_cookie}",
+            body=post_body,
+        )
+        self.assertTrue(post_result["status"].startswith("401"))
+        self.assertIn("نام کاربری یا گذرواژه صحیح نیست", post_html)
+        self.assertNotIn("درخواست معتبر نیست", post_html)
 
     @patch("sana_core.db.database_health", return_value=True)
     @patch("sana_core.management_wsgi.get_session_context", return_value=None)

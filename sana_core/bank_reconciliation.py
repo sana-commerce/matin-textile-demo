@@ -204,58 +204,19 @@ def confirm_bank_statement_match(
     treasury_event_id: str,
     matched_by: str | None = None,
 ) -> str:
+    """Backward-compatible one-to-one wrapper over the allocation engine."""
     with session_scope() as db:
-        line = db.scalar(
-            select(BankStatementLine).where(BankStatementLine.id == line_id).with_for_update()
-        )
-        if line is None or line.match_status != "unmatched":
-            raise BankReconciliationError("Only an unmatched statement line can be reconciled.")
-        statement = db.scalar(
-            select(BankStatement).where(BankStatement.id == line.statement_id).with_for_update()
-        )
-        if statement is None or statement.status != "draft":
-            raise BankReconciliationError("Statement is not open for reconciliation.")
-        event = db.scalar(
-            select(TreasuryCheckEvent).where(TreasuryCheckEvent.id == treasury_event_id).with_for_update()
-        )
-        if event is None:
-            raise BankReconciliationError("Treasury event was not found.")
-        already_matched_line = db.scalar(select(BankStatementLine.id).where(
-            BankStatementLine.matched_treasury_event_id == event.id
-        ))
-        if already_matched_line is not None:
-            raise BankReconciliationError("This treasury event is already matched to another bank line.")
-        check = db.get(TreasuryCheck, event.check_id)
-        if check is None or check.organization_id != statement.organization_id:
-            raise BankReconciliationError("Treasury event belongs to another organization.")
-        if event.accounting_journal_entry_id is None:
-            raise BankReconciliationError("Treasury event must have a posted journal entry before bank matching.")
-        journal = db.get(JournalEntry, event.accounting_journal_entry_id)
-        if journal is None or journal.status != "posted":
-            raise BankReconciliationError("Only a posted journal entry can be reconciled.")
-        if check.currency != statement.currency or line.currency != statement.currency:
-            raise BankReconciliationError("Check, statement and bank line currencies must match.")
-        expected = _signed_event_amount(event, check)
-        if expected != int(line.amount_minor):
-            raise BankReconciliationError("Bank line signed amount does not match the treasury event.")
-        account_ids = set(db.scalars(select(JournalLine.account_id).where(
-            JournalLine.journal_entry_id == journal.id
-        )))
-        if statement.ledger_account_id not in account_ids:
-            raise BankReconciliationError("Journal entry does not post to this statement's bank ledger account.")
-        line.matched_treasury_event_id = event.id
-        line.match_status = "matched"
-        line.matched_at = datetime.now(timezone.utc)
-        line.matched_by = matched_by
-        db.add(AuditEvent(
-            organization_id=statement.organization_id,
-            actor_user_id=matched_by,
-            event_code="finance.bank_statement.line_matched",
-            entity_type="bank_statement_line",
-            entity_id=line.id,
-            details={"treasury_event_id": event.id, "journal_entry_id": journal.id},
-        ))
-        return line.id
+        line = db.get(BankStatementLine, line_id)
+        if line is None:
+            raise BankReconciliationError("Bank statement line was not found.")
+        amount = abs(int(line.amount_minor))
+    confirm_bank_match_allocation(
+        line_id=line_id,
+        treasury_event_id=treasury_event_id,
+        amount_minor=amount,
+        matched_by=matched_by,
+    )
+    return line_id
 
 
 def ignore_bank_statement_line(

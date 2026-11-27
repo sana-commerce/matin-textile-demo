@@ -398,6 +398,7 @@ def pay_third_party_obligations(
                 obligation_id=item["obligation_id"],
                 amount_minor=amount,
             ))
+        db.flush()
         entry = JournalEntry(
             organization_id=organization_id,
             entry_no=f"TPP-{number}",

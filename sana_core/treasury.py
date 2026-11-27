@@ -487,3 +487,334 @@ def transition_issued_check(
             },
         ))
         return check.id
+
+
+
+def create_supplier_check_transfer(
+    *, check_id: str, supplier_account_id: str,
+    actor_user_id: str | None = None, evidence_reference: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Hand an allocated received check to its one supplier beneficiary.
+
+    Delivery is not yet accounting settlement: the supplier must acknowledge
+    receipt in a separate operation.
+    """
+    from .models import (
+        SupplierAccount, SupplierBill, TreasuryCheckAllocationReversal,
+        TreasuryCheckTransfer, TreasuryCheckTransferEvent,
+    )
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == check_id
+        ).with_for_update())
+        if check is None or check.direction != "received":
+            raise ValueError("A received treasury check is required.")
+        if check.status != "in_custody" or check.current_custodian != "business_custody":
+            raise ValueError("Only a received check in business custody can be transferred.")
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == supplier_account_id,
+            SupplierAccount.organization_id == check.organization_id,
+            SupplierAccount.is_active.is_(True),
+        ).with_for_update())
+        if supplier is None or supplier.currency != check.currency:
+            raise ValueError("Supplier must be active in this organization and use the check currency.")
+        if db.scalar(select(TreasuryCheckTransfer.id).where(
+            TreasuryCheckTransfer.check_id == check.id
+        )):
+            raise ValueError("This check already has a transfer record.")
+
+        allocations = list(db.scalars(select(TreasuryCheckAllocation).where(
+            TreasuryCheckAllocation.check_id == check.id
+        ).with_for_update()))
+        active_rows = []
+        total = 0
+        for allocation in allocations:
+            reversed_amount = int(db.scalar(select(
+                func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0)
+            ).where(
+                TreasuryCheckAllocationReversal.allocation_id == allocation.id
+            )) or 0)
+            active_amount = int(allocation.amount_minor) - reversed_amount
+            if active_amount <= 0:
+                continue
+            if allocation.target_type != "supplier_bill":
+                raise ValueError("Only supplier-bill allocations can be endorsed in this workflow.")
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == allocation.target_id,
+                SupplierBill.organization_id == check.organization_id,
+                SupplierBill.supplier_account_id == supplier.id,
+                SupplierBill.currency == check.currency,
+                SupplierBill.status.in_({"posted", "partially_paid"}),
+            ).with_for_update())
+            if bill is None:
+                raise ValueError("Every active allocation must belong to the selected supplier.")
+            active_rows.append((allocation, active_amount))
+            total += active_amount
+        if not active_rows or total != int(check.amount_minor):
+            raise ValueError("Active allocations must cover the full check amount before endorsement.")
+
+        transfer = TreasuryCheckTransfer(
+            organization_id=check.organization_id, check_id=check.id,
+            supplier_account_id=supplier.id, amount_minor=total,
+            currency=check.currency, status="delivered", delivered_at=now,
+            evidence_reference=evidence_reference, created_by=actor_user_id, memo=memo,
+        )
+        db.add(transfer)
+        db.flush()
+        check.status = "endorsed"
+        check.current_custodian = f"supplier:{supplier.id}"
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code="endorsed",
+            from_status="in_custody", to_status="endorsed",
+            from_allocation_status=check.allocation_status,
+            to_allocation_status=check.allocation_status,
+            from_custodian="business_custody", to_custodian=check.current_custodian,
+            amount_minor=total, occurred_at=now, actor_user_id=actor_user_id, memo=memo,
+        ))
+        db.add(TreasuryCheckTransferEvent(
+            transfer_id=transfer.id, event_code="delivered",
+            from_status=None, to_status="delivered", occurred_at=now,
+            actor_user_id=actor_user_id, evidence_reference=evidence_reference, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id, actor_user_id=actor_user_id,
+            event_code="treasury.check.supplier_transfer.delivered",
+            entity_type="treasury_check_transfer", entity_id=transfer.id,
+            details={"check_id": check.id, "supplier_account_id": supplier.id,
+                     "amount_minor": total, "currency": check.currency},
+        ))
+        return transfer.id
+
+
+def acknowledge_supplier_check_transfer(
+    *, transfer_id: str, actor_user_id: str | None = None,
+    evidence_reference: str | None = None, memo: str | None = None,
+) -> str:
+    """Record supplier receipt and atomically settle its allocated payables."""
+    from .models import (
+        LedgerAccount, SupplierAccount, SupplierAccountingRule, SupplierBill,
+        SupplierPayment, SupplierPaymentAllocation, TreasuryCheckTransfer,
+        TreasuryCheckTransferEvent,
+    )
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        transfer = db.scalar(select(TreasuryCheckTransfer).where(
+            TreasuryCheckTransfer.id == transfer_id
+        ).with_for_update())
+        if transfer is None:
+            raise ValueError("Supplier check transfer was not found.")
+        if transfer.status == "acknowledged":
+            return transfer.id
+        if transfer.status != "delivered":
+            raise ValueError("Only a delivered transfer can be acknowledged.")
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == transfer.check_id
+        ).with_for_update())
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == transfer.supplier_account_id,
+            SupplierAccount.organization_id == transfer.organization_id,
+            SupplierAccount.is_active.is_(True),
+        ).with_for_update())
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == transfer.organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ).with_for_update())
+        if check is None or supplier is None or rule is None:
+            raise ValueError("Check, supplier or active supplier accounting rule is missing.")
+        if check.status != "endorsed" or check.current_custodian != f"supplier:{supplier.id}":
+            raise ValueError("Check custody and transfer state are inconsistent.")
+        if not rule.received_check_account_id:
+            raise ValueError("Configure the received-check asset account before acknowledgment.")
+        account_ids = {rule.accounts_payable_account_id, rule.received_check_account_id}
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(account_ids),
+            LedgerAccount.organization_id == transfer.organization_id,
+            LedgerAccount.is_active.is_(True),
+        ))}
+        if set(accounts) != account_ids or any(
+            a.currency != transfer.currency for a in accounts.values()
+        ):
+            raise ValueError("Payable and received-check accounts must be active and match the transfer currency.")
+
+        allocations = list(db.scalars(select(TreasuryCheckAllocation).where(
+            TreasuryCheckAllocation.check_id == check.id
+        ).with_for_update()))
+        payment = SupplierPayment(
+            organization_id=transfer.organization_id,
+            supplier_account_id=supplier.id,
+            payment_no=f"RCH-{transfer.id}",
+            payment_date=now, amount_minor=transfer.amount_minor,
+            currency=transfer.currency, method="received_check_endorsement",
+            treasury_check_id=check.id, status="posted",
+            created_by=actor_user_id, memo=memo or transfer.memo,
+        )
+        db.add(payment)
+        db.flush()
+        for allocation in allocations:
+            reversed_amount = int(db.scalar(select(
+                func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0)
+            ).where(TreasuryCheckAllocationReversal.allocation_id == allocation.id)) or 0)
+            active_amount = int(allocation.amount_minor) - reversed_amount
+            if active_amount:
+                db.add(SupplierPaymentAllocation(
+                    payment_id=payment.id, supplier_bill_id=allocation.target_id,
+                    amount_minor=active_amount,
+                ))
+        entry = JournalEntry(
+            organization_id=transfer.organization_id, branch_id=check.branch_id,
+            entry_no=f"RCH-{transfer.id}", entry_date=now,
+            description=f"Received check {check.check_number} endorsed to supplier",
+            status="posted", source_type="treasury_check_transfer",
+            source_id=transfer.id, posted_at=now, created_by=actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(journal_entry_id=entry.id,
+                account_id=rule.accounts_payable_account_id,
+                description="Supplier payable settled by endorsed received check",
+                debit_minor=transfer.amount_minor, credit_minor=0, currency=transfer.currency),
+            JournalLine(journal_entry_id=entry.id,
+                account_id=rule.received_check_account_id,
+                description="Received check transferred to supplier",
+                debit_minor=0, credit_minor=transfer.amount_minor, currency=transfer.currency),
+        ])
+        transfer.status = "acknowledged"
+        transfer.acknowledged_at = now
+        transfer.supplier_payment_id = payment.id
+        transfer.settlement_journal_entry_id = entry.id
+        if evidence_reference:
+            transfer.evidence_reference = evidence_reference
+        db.add(TreasuryCheckTransferEvent(
+            transfer_id=transfer.id, event_code="acknowledged",
+            from_status="delivered", to_status="acknowledged",
+            occurred_at=now, actor_user_id=actor_user_id,
+            evidence_reference=evidence_reference, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=transfer.organization_id, actor_user_id=actor_user_id,
+            event_code="treasury.check.supplier_transfer.acknowledged",
+            entity_type="treasury_check_transfer", entity_id=transfer.id,
+            details={"supplier_payment_id": payment.id, "journal_entry_id": entry.id,
+                     "amount_minor": transfer.amount_minor, "currency": transfer.currency},
+        ))
+        return transfer.id
+
+
+def record_supplier_check_transfer_bounce(
+    *, transfer_id: str, actor_user_id: str | None = None,
+    evidence_reference: str | None = None, memo: str | None = None,
+) -> str:
+    """Reverse an acknowledged supplier settlement after the endorsed check bounces."""
+    from .models import (
+        LedgerAccount, SupplierAccount, SupplierAccountingRule, SupplierPayment,
+        TreasuryCheckAllocationReversal, TreasuryCheckTransfer,
+        TreasuryCheckTransferEvent,
+    )
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        transfer = db.scalar(select(TreasuryCheckTransfer).where(
+            TreasuryCheckTransfer.id == transfer_id
+        ).with_for_update())
+        if transfer is None:
+            raise ValueError("Supplier check transfer was not found.")
+        if transfer.status == "bounced":
+            return transfer.id
+        if transfer.status != "acknowledged":
+            raise ValueError("Only an acknowledged transfer can be reversed after bank return.")
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == transfer.check_id
+        ).with_for_update())
+        supplier = db.scalar(select(SupplierAccount).where(
+            SupplierAccount.id == transfer.supplier_account_id,
+            SupplierAccount.organization_id == transfer.organization_id,
+        ).with_for_update())
+        rule = db.scalar(select(SupplierAccountingRule).where(
+            SupplierAccountingRule.organization_id == transfer.organization_id,
+            SupplierAccountingRule.is_active.is_(True),
+        ).with_for_update())
+        payment = db.scalar(select(SupplierPayment).where(
+            SupplierPayment.id == transfer.supplier_payment_id
+        ).with_for_update())
+        if check is None or supplier is None or rule is None or payment is None:
+            raise ValueError("Transfer settlement records are incomplete.")
+        if not transfer.settlement_journal_entry_id or not rule.received_check_account_id:
+            raise ValueError("Original settlement journal or received-check account is missing.")
+        account_ids = {rule.accounts_payable_account_id, rule.received_check_account_id}
+        accounts = {a.id: a for a in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(account_ids),
+            LedgerAccount.organization_id == transfer.organization_id,
+            LedgerAccount.is_active.is_(True),
+        ))}
+        if set(accounts) != account_ids or any(a.currency != transfer.currency for a in accounts.values()):
+            raise ValueError("Reversal accounts must be active and match the transfer currency.")
+
+        entry = JournalEntry(
+            organization_id=transfer.organization_id, branch_id=check.branch_id,
+            entry_no=f"RCH-R-{transfer.id}", entry_date=now,
+            description=f"Reversal of bounced endorsed check {check.check_number}",
+            status="posted", source_type="treasury_check_transfer_bounce",
+            source_id=transfer.id, posted_at=now, created_by=actor_user_id,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(journal_entry_id=entry.id,
+                account_id=rule.received_check_account_id,
+                description="Restore returned received check asset",
+                debit_minor=transfer.amount_minor, credit_minor=0, currency=transfer.currency),
+            JournalLine(journal_entry_id=entry.id,
+                account_id=rule.accounts_payable_account_id,
+                description="Reopen supplier payable after check bounce",
+                debit_minor=0, credit_minor=transfer.amount_minor, currency=transfer.currency),
+        ])
+        payment.status = "reversed"
+        transfer.status = "bounced"
+        transfer.bounced_at = now
+        transfer.reversal_journal_entry_id = entry.id
+        if evidence_reference:
+            transfer.evidence_reference = evidence_reference
+
+        allocations = list(db.scalars(select(TreasuryCheckAllocation).where(
+            TreasuryCheckAllocation.check_id == check.id
+        ).with_for_update()))
+        released = 0
+        for allocation in allocations:
+            already_reversed = int(db.scalar(select(
+                func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0)
+            ).where(TreasuryCheckAllocationReversal.allocation_id == allocation.id)) or 0)
+            remaining = int(allocation.amount_minor) - already_reversed
+            if remaining > 0:
+                db.add(TreasuryCheckAllocationReversal(
+                    allocation_id=allocation.id, amount_minor=remaining,
+                    reversed_by=actor_user_id, reason="Endorsed check bounced; supplier settlement reversed",
+                ))
+                released += remaining
+        check.status = "bounced"
+        check.current_custodian = "business_custody"
+        check.allocation_status = "unallocated"
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code="endorsement_bounced",
+            from_status="endorsed", to_status="bounced",
+            from_allocation_status="allocated", to_allocation_status="unallocated",
+            from_custodian=f"supplier:{supplier.id}", to_custodian="business_custody",
+            amount_minor=transfer.amount_minor, occurred_at=now,
+            actor_user_id=actor_user_id, memo=memo,
+        ))
+        db.add(TreasuryCheckTransferEvent(
+            transfer_id=transfer.id, event_code="bounced",
+            from_status="acknowledged", to_status="bounced",
+            occurred_at=now, actor_user_id=actor_user_id,
+            evidence_reference=evidence_reference, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=transfer.organization_id, actor_user_id=actor_user_id,
+            event_code="treasury.check.supplier_transfer.bounced",
+            entity_type="treasury_check_transfer", entity_id=transfer.id,
+            details={"reversal_journal_entry_id": entry.id,
+                     "released_allocation_minor": released,
+                     "amount_minor": transfer.amount_minor},
+        ))
+        return transfer.id

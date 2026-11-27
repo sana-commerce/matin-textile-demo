@@ -1,5 +1,5 @@
 """PostgreSQL integration for durable, idempotent CSV/XLSX bank statement imports."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import uuid
 

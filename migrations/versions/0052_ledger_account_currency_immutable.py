@@ -12,14 +12,14 @@ def upgrade():
     CREATE OR REPLACE FUNCTION sana_prevent_financial_parent_org_change()
     RETURNS trigger AS $$
     BEGIN
-        IF TG_TABLE_NAME = 'ledger_accounts'
-           AND NEW.currency <> OLD.currency
-           AND EXISTS (
-               SELECT 1 FROM journal_lines WHERE account_id = OLD.id
-           ) THEN
-            RAISE EXCEPTION
-              'Currency of a ledger account used by journal lines cannot be changed'
-              USING ERRCODE = '23514';
+        IF TG_TABLE_NAME = 'ledger_accounts' THEN
+            IF NEW.currency <> OLD.currency AND EXISTS (
+                SELECT 1 FROM journal_lines WHERE account_id = OLD.id
+            ) THEN
+                RAISE EXCEPTION
+                  'Currency of a ledger account used by journal lines cannot be changed'
+                  USING ERRCODE = '23514';
+            END IF;
         END IF;
 
         IF NEW.organization_id <> OLD.organization_id THEN

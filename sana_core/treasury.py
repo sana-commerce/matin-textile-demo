@@ -595,8 +595,8 @@ def acknowledge_supplier_check_transfer(
     """Record supplier receipt and atomically settle its allocated payables."""
     from .models import (
         LedgerAccount, SupplierAccount, SupplierAccountingRule, SupplierBill,
-        SupplierPayment, SupplierPaymentAllocation, TreasuryCheckTransfer,
-        TreasuryCheckTransferEvent,
+        SupplierPayment, SupplierPaymentAllocation, TreasuryCheckAllocationReversal,
+        TreasuryCheckTransfer, TreasuryCheckTransferEvent,
     )
     now = datetime.now(timezone.utc)
     with session_scope() as db:

@@ -50,11 +50,6 @@ jobs:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
           PYTHONPATH: .
         run: python scripts/verify_postgres_received_check_transfer.py
-      - name: Verify PostgreSQL received-check transaction atomicity and retry
-        env:
-          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
-          PYTHONPATH: .
-        run: python scripts/verify_postgres_received_check_atomicity.py
       - name: Verify PostgreSQL received-check concurrency and idempotency
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci

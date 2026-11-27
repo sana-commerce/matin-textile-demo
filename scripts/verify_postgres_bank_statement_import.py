@@ -82,6 +82,23 @@ def main():
         sheet_name="Statement",
     )
 
+    # Persian bank exports may use Windows-1256 and localized column names.
+    persian_csv = (
+        "تاریخ,شرح,مبلغ,ارز\\n"
+        "2026-11-27,واریز مشتری,50,IRR\\n"
+    ).encode("cp1256")
+    persian_import = import_bank_statement_file(
+        organization_id=org_id, ledger_account_id=account_id,
+        statement_reference=f"FA-{suffix}", statement_date=now,
+        currency="IRR", opening_balance_minor=0,
+        closing_balance_minor=50, source_filename="bank-fa.csv",
+        raw_content=persian_csv,
+        column_map={
+            "transaction_date": "تاریخ", "description": "شرح",
+            "amount_minor": "مبلغ", "currency": "ارز",
+        },
+    )
+
     try:
         import_bank_statement_file(
             organization_id=org_id, ledger_account_id=account_id,
@@ -98,6 +115,10 @@ def main():
     with session_scope() as db:
         csv_record = db.get(BankStatementImport, imported["import_id"])
         xlsx_record = db.get(BankStatementImport, xlsx_import["import_id"])
+        persian_record = db.get(BankStatementImport, persian_import["import_id"])
+        persian_lines = list(db.scalars(select(BankStatementLine).where(
+            BankStatementLine.statement_id == persian_import["statement_id"]
+        )))
         csv_lines = list(db.scalars(select(BankStatementLine).where(
             BankStatementLine.statement_id == imported["statement_id"]
         )))
@@ -108,9 +129,11 @@ def main():
             raise AssertionError("Original CSV bytes or hash were not preserved.")
         if xlsx_record.raw_content != xlsx_bytes or xlsx_record.file_format != "xlsx":
             raise AssertionError("Original XLSX bytes were not preserved.")
+        if persian_record.raw_content != persian_csv or len(persian_lines) != 1 or persian_lines[0].description != "واریز مشتری":
+            raise AssertionError("Persian Windows-1256 CSV was not decoded and imported correctly.")
         if len(csv_lines) != 2 or csv_record.row_count != 2:
             raise AssertionError("CSV rows were not imported exactly.")
-        if statement_count != 2:
+        if statement_count != 3:
             raise AssertionError("Duplicate or invalid import created an extra statement.")
     print("PostgreSQL idempotent CSV/XLSX bank statement import: passed")
 

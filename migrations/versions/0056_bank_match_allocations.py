@@ -25,7 +25,6 @@ def upgrade():
         sa.Column("reversal_reason", sa.Text()),
         sa.CheckConstraint("amount_minor > 0", name="ck_bank_match_positive_amount"),
         sa.CheckConstraint("status IN ('active', 'reversed')", name="ck_bank_match_status"),
-        sa.UniqueConstraint("bank_statement_line_id", "treasury_event_id", name="uq_bank_match_line_event"),
     )
     op.create_index("ix_bank_matches_bank_statement_line_id", "bank_matches", ["bank_statement_line_id"])
     op.create_index("ix_bank_matches_treasury_event_id", "bank_matches", ["treasury_event_id"])

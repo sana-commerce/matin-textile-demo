@@ -194,7 +194,7 @@ def upgrade():
 
     op.execute("""
     CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_organization()
-    RETURNS trigger AS $
+    RETURNS trigger AS $org$
     DECLARE
         v_org_id varchar(36);
     BEGIN
@@ -205,7 +205,7 @@ def upgrade():
         END IF;
         RETURN NEW;
     END;
-    $ LANGUAGE plpgsql;
+    $org$ LANGUAGE plpgsql;
     """)
     op.execute("""
     CREATE TRIGGER trg_fiscal_period_organization_guard

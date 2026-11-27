@@ -177,6 +177,104 @@ def main():
             db.rollback()
             raise AssertionError("Re-parenting a branch used by a journal entry was unexpectedly accepted")
 
+    # Ledger account parent hierarchy must remain same-org, same-type and acyclic.
+    with Session(engine) as db:
+        parent_a = LedgerAccount(
+            organization_id=org_b_id, code=f"PARENT-{suffix}",
+            title="Parent A", account_type="asset", currency="IRR",
+        )
+        child_a = LedgerAccount(
+            organization_id=org_b_id, code=f"CHILD-{suffix}",
+            title="Child A", account_type="asset", currency="IRR",
+        )
+        parent_b = LedgerAccount(
+            organization_id=org_b_id, code=f"PARENT-B-{suffix}",
+            title="Parent B", account_type="asset", currency="IRR",
+        )
+        wrong_type = LedgerAccount(
+            organization_id=org_b_id, code=f"EXP-{suffix}",
+            title="Expense parent", account_type="expense", currency="IRR",
+        )
+        db.add_all([parent_a, child_a, parent_b, wrong_type])
+        db.flush()
+        child_a.parent_id = parent_a.id
+        db.commit()
+        parent_a_id, child_a_id, parent_b_id, wrong_type_id = (
+            parent_a.id, child_a.id, parent_b.id, wrong_type.id
+        )
+
+    with Session(engine) as db:
+        invalid_child = LedgerAccount(
+            organization_id=org_b_id, code=f"FOREIGN-PARENT-{suffix}",
+            title="Invalid foreign parent", account_type="asset",
+            currency="IRR", parent_id=account_a_id,
+        )
+        db.add(invalid_child)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A child account accepted a parent from another organization")
+
+    with Session(engine) as db:
+        invalid_child = LedgerAccount(
+            organization_id=org_b_id, code=f"TYPE-PARENT-{suffix}",
+            title="Invalid parent type", account_type="asset",
+            currency="IRR", parent_id=wrong_type_id,
+        )
+        db.add(invalid_child)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A child account accepted a parent with a different account type")
+
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(LedgerAccount)
+                .where(LedgerAccount.id == parent_a_id)
+                .values(parent_id=child_a_id)
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A ledger account hierarchy cycle was unexpectedly accepted")
+
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(LedgerAccount)
+                .where(LedgerAccount.id == parent_a_id)
+                .values(organization_id=org_a.id)
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("Re-parenting a ledger parent with child accounts was unexpectedly accepted")
+
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(LedgerAccount)
+                .where(LedgerAccount.id == parent_a_id)
+                .values(account_type="expense")
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("Changing a parent account type against its children was unexpectedly accepted")
+
     engine.dispose()
     print("PostgreSQL journal, branch and immutable-account guards: passed")
 

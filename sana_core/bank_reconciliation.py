@@ -877,19 +877,22 @@ def confirm_bank_ledger_line_allocation(
 def calculate_bank_reconciliation_report(
     *,
     statement_id: str,
-    period_start: datetime,
+    period_start: datetime | None = None,
 ) -> dict:
     """Compare statement movements with posted GL movements and expose open items.
 
     Outstanding bank movements adjust the ledger side; outstanding GL movements
     adjust the bank side. The report never posts journals or settles obligations.
     """
-    if period_start.tzinfo is None or period_start.utcoffset() is None:
+    if period_start is not None and (period_start.tzinfo is None or period_start.utcoffset() is None):
         raise BankReconciliationError("Reconciliation period start must include a timezone.")
     with session_scope() as db:
         statement = db.get(BankStatement, statement_id)
         if statement is None:
             raise BankReconciliationError("Bank statement was not found.")
+        if period_start is not None and period_start != statement.period_start:
+            raise BankReconciliationError("Use the reconciliation period start stored on the bank statement.")
+        period_start = statement.period_start
         if period_start > statement.statement_date:
             raise BankReconciliationError("Reconciliation period start cannot be after statement end.")
         account = db.scalar(select(LedgerAccount).where(

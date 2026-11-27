@@ -115,10 +115,17 @@ def allocate_received_check(
             raise FinanceRuleError("Only checks still held by the business can be allocated.")
         if check.allocation_status == "allocated":
             raise FinanceRuleError("This check has already been fully allocated.")
-        already_allocated = int(db.scalar(select(
+        gross_allocated = int(db.scalar(select(
             func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)
         ).where(TreasuryCheckAllocation.check_id == check_id)) or 0)
-        if already_allocated + amount > int(check.amount_minor):
+        reversed_total = int(db.scalar(
+            select(func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0))
+            .join(TreasuryCheckAllocation,
+                  TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id)
+            .where(TreasuryCheckAllocation.check_id == check_id)
+        ) or 0)
+        net_allocated = _net_allocated_total(gross_allocated, reversed_total)
+        if net_allocated + amount > int(check.amount_minor):
             raise FinanceRuleError("Allocation exceeds the remaining check balance.")
 
         allocation = TreasuryCheckAllocation(
@@ -131,7 +138,7 @@ def allocate_received_check(
         )
         db.add(allocation)
         db.flush()
-        new_allocated_total = already_allocated + amount
+        new_allocated_total = net_allocated + amount
         previous_allocation_status = check.allocation_status
         check.allocation_status = _allocation_status(int(check.amount_minor), new_allocated_total)
         db.add(TreasuryCheckEvent(

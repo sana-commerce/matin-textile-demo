@@ -44,13 +44,16 @@ def upgrade():
     op.create_table(
         "fiscal_periods",
         sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("calendar_id", sa.String(36), sa.ForeignKey("fiscal_calendars.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("period_code", sa.String(40), nullable=False),
+        sa.Column("name", sa.String(160), nullable=False),
         sa.Column("title", sa.String(160), nullable=False),
         sa.Column("start_date", sa.Date(), nullable=False),
         sa.Column("end_date", sa.Date(), nullable=False),
         sa.Column("period_type", sa.String(20), nullable=False, server_default="annual"),
         sa.Column("status", sa.String(20), nullable=False, server_default="open"),
+        sa.Column("version", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("close_version", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("closed_at", sa.DateTime(timezone=True)),
         sa.Column("closed_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
@@ -60,8 +63,10 @@ def upgrade():
         sa.CheckConstraint("start_date <= end_date", name="ck_fiscal_period_date_range"),
         sa.CheckConstraint("period_type IN ('monthly', 'quarterly', 'annual', 'opening', 'adjustment')", name="ck_fiscal_period_type"),
         sa.CheckConstraint("status IN ('open', 'soft_close', 'closing', 'closed', 'reopened')", name="ck_fiscal_period_status"),
+        sa.CheckConstraint("version > 0", name="ck_fiscal_period_positive_version"),
         sa.CheckConstraint("close_version >= 0", name="ck_fiscal_period_close_version"),
     )
+    op.create_index("ix_fiscal_periods_organization_id", "fiscal_periods", ["organization_id"])
     op.create_index("ix_fiscal_periods_calendar_id", "fiscal_periods", ["calendar_id"])
 
     op.create_table(
@@ -143,8 +148,8 @@ def upgrade():
                 VALUES (:id, :calendar_id, :code, :title, :start_date, :end_date,
                         'annual', 'open', 0, :now, :now)
             """), {
-                "id": period_id, "calendar_id": calendar_id,
-                "code": f"FY-{year}", "title": f"Fiscal year {year}",
+                "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
+                "code": f"FY-{year}", "name": f"Fiscal year {year}", "title": f"Fiscal year {year}",
                 "start_date": start_date, "end_date": end_date, "now": now,
             })
         connection.execute(sa.text("""

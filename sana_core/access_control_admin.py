@@ -11,7 +11,7 @@ from .access_control_models import (
     MembershipRoleAssignment, OrganizationMembership,
 )
 from .identity_core_models import Identity
-from .models import Branch, Permission, Role, RolePermission
+from .models import Branch, Organization, Permission, Role, RolePermission
 
 
 class AccessControlError(ValueError):
@@ -85,6 +85,9 @@ def assign_role(db, *, actor_identity_id: str, membership_id: str,
     role = db.get(Role, role_id)
     if not target or target.status not in {"active", "invited"}:
         raise AccessControlError("عضویت مقصد معتبر یا قابل استفاده نیست.")
+    organization = db.get(Organization, target.organization_id)
+    if not organization or not organization.is_active:
+        raise AccessControlError("سازمان مقصد فعال نیست.")
     target_identity = db.get(Identity, target.identity_id)
     if not target_identity or target_identity.status != "active":
         raise AccessControlError("هویت عضو مقصد فعال نیست.")
@@ -203,6 +206,7 @@ def approve_delegation(db, *, delegation_id: str,
     }:
         raise AccessControlError("تأیید تفویض توسط طرفین آن مجاز نیست.")
     _require_active_identity_membership(db, approver_identity_id, delegation.organization_id)
+    _require_active_identity_membership(db, delegation.delegator_identity_id, delegation.organization_id)
     scope_branch = delegation.branch_id if delegation.scope_type == "branch" else None
     approver_permissions = _direct_permission_codes(
         db, approver_identity_id, delegation.organization_id, scope_branch

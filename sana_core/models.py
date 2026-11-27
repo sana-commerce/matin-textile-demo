@@ -347,6 +347,25 @@ class ThirdPartyAccountingRule(Base, TimestampMixin):
     )
 
 
+class ThirdPartyPayeeAccount(Base, TimestampMixin):
+    """Organization-scoped commercial relationship for a non-supplier payee."""
+    __tablename__ = "third_party_payee_accounts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    person_id: Mapped[str] = mapped_column(
+        ForeignKey("people.id", ondelete="RESTRICT"), nullable=False
+    )
+    account_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "account_code", name="uq_third_party_payee_org_code"),
+        UniqueConstraint("organization_id", "person_id", name="uq_third_party_payee_org_person"),
+    )
+
+
 class ThirdPartyObligation(Base, TimestampMixin):
     """Standalone liability document for payees without a supplier purchase invoice."""
     __tablename__ = "third_party_obligations"
@@ -354,8 +373,8 @@ class ThirdPartyObligation(Base, TimestampMixin):
     organization_id: Mapped[str] = mapped_column(
         ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    payee_person_id: Mapped[str] = mapped_column(
-        ForeignKey("people.id", ondelete="RESTRICT"), nullable=False, index=True
+    payee_account_id: Mapped[str] = mapped_column(
+        ForeignKey("third_party_payee_accounts.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     obligation_no: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(String(500), nullable=False)

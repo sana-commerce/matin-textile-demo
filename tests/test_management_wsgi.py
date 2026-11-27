@@ -11,11 +11,11 @@ from sana_core.management_wsgi import _dashboard, create_management_wsgi_app
 
 
 class ManagementShellTests(unittest.TestCase):
-    def call_app(self, path="/manage/login", method="GET", cookie="", body=""):
+    def call_app(self, path="/manage/login", method="GET", cookie="", body="", origin=""):
         app = create_management_wsgi_app()
         environ = {
             "REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": "",
-            "SERVER_NAME": "localhost", "SERVER_PORT": "8000",
+            "SERVER_NAME": "localhost", "SERVER_PORT": "8000", "HTTP_HOST": "localhost:8000", "HTTP_ORIGIN": origin,
             "wsgi.url_scheme": "https", "wsgi.input": io.BytesIO(body.encode()),
             "CONTENT_LENGTH": str(len(body.encode())), "HTTP_COOKIE": cookie,
         }
@@ -77,6 +77,39 @@ class ManagementShellTests(unittest.TestCase):
 
 
 
+
+    @patch("sana_core.management_wsgi.record_failed_login")
+    @patch("sana_core.management_wsgi.session_scope")
+    @patch("sana_core.management_wsgi.login_is_throttled", return_value=False)
+    @patch("sana_core.management_wsgi.get_session_context", return_value=None)
+    @patch("sana_core.management_wsgi.settings", return_value=SimpleNamespace(
+        session_cookie_name="sana_session", session_cookie_secure=True
+    ))
+    def test_login_post_accepts_same_origin_when_csrf_cookie_is_not_sent(
+        self, _settings, _context, _throttled, session_scope, _record_failure
+    ):
+        db = MagicMock()
+        db.scalar.return_value = None
+        session_scope.return_value.__enter__.return_value = db
+        get_result, get_body = self.call_app()
+        token = re.search(r'name="csrf_token" value="([^"]+)"', get_body).group(1)
+        post_body = urlencode({"csrf_token": token, "username": "owner", "password": "not-the-password"})
+        result, body = self.call_app(method="POST", body=post_body, origin="https://localhost:8000")
+        self.assertTrue(result["status"].startswith("401"))
+        self.assertIn("نام کاربری یا گذرواژه صحیح نیست", body)
+        self.assertNotIn("درخواست معتبر نیست", body)
+
+    @patch("sana_core.management_wsgi.get_session_context", return_value=None)
+    @patch("sana_core.management_wsgi.settings", return_value=SimpleNamespace(
+        session_cookie_name="sana_session", session_cookie_secure=True
+    ))
+    def test_login_post_rejects_cross_origin_without_csrf_cookie(self, _settings, _context):
+        _, get_body = self.call_app()
+        token = re.search(r'name="csrf_token" value="([^"]+)"', get_body).group(1)
+        post_body = urlencode({"csrf_token": token, "username": "owner", "password": "not-the-password"})
+        result, body = self.call_app(method="POST", body=post_body, origin="https://attacker.example")
+        self.assertTrue(result["status"].startswith("400"))
+        self.assertIn("درخواست معتبر نیست", body)
 
     @patch("sana_core.management_wsgi.record_failed_login")
     @patch("sana_core.management_wsgi.session_scope")

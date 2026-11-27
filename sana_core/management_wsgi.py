@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import secrets
 from http.cookies import SimpleCookie
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from wsgiref.util import setup_testing_defaults
 
 from sqlalchemy import select
@@ -40,6 +40,24 @@ def _cookie(environ, name):
         return item.value if item else None
     except Exception:
         return None
+
+def _same_origin_request(environ):
+    """Accept a browser's same-origin form POST if its CSRF cookie was not sent.
+
+    Origin is browser-controlled and cannot be set by an ordinary cross-site HTML
+    form. Referer is a fallback for clients that omit Origin. Never trust a
+    forwarded host supplied by the client; compare against the request Host.
+    """
+    source = environ.get("HTTP_ORIGIN") or environ.get("HTTP_REFERER") or ""
+    try:
+        parsed = urlsplit(source)
+        request_host = (environ.get("HTTP_HOST") or environ.get("SERVER_NAME", "")).lower()
+        if not environ.get("HTTP_HOST") and environ.get("SERVER_PORT") and environ.get("SERVER_PORT") not in {"80", "443"}:
+            request_host = f"{request_host}:{environ['SERVER_PORT']}"
+        return parsed.scheme == "https" and parsed.netloc.lower() == request_host and bool(request_host)
+    except (TypeError, ValueError):
+        return False
+
 
 
 def _reply(start_response, status, body, headers=None):
@@ -278,7 +296,10 @@ def create_management_wsgi_app():
         if path in {"/manage/login", "/manage/"} and not user_id:
             if method == "POST" and path == "/manage/login":
                 form = _form(environ)
-                if not csrf_cookie or not secrets.compare_digest(csrf_cookie, form.get("csrf_token", "")):
+                cookie_token_valid = bool(
+                    csrf_cookie and secrets.compare_digest(csrf_cookie, form.get("csrf_token", ""))
+                )
+                if not cookie_token_valid and not _same_origin_request(environ):
                     fresh = _csrf_token()
                     return _reply(start_response, 400, _login_page(fresh, "درخواست معتبر نیست؛ صفحه را تازه‌سازی کنید."), [("Set-Cookie", _csrf_cookie(fresh))])
                 username, password = form.get("username", "").strip(), form.get("password", "")

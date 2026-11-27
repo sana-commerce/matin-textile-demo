@@ -4,6 +4,7 @@ from sqlalchemy import engine_from_config, pool
 from sana_core.config import settings
 from sana_core.models import Base
 import sana_core.party_models  # register canonical Party/Business metadata
+import sana_core.identity_core_models  # register canonical Identity/security metadata
 
 config = context.config
 if config.config_file_name:

@@ -157,6 +157,10 @@ def create_or_assign_user(
                 user_id=user.id, organization_id=organization_id,
                 branch_id=target_branch_id, role_id=role_id, is_active=True,
             ))
+        # Provision canonical Identity in the same transaction as the legacy
+        # membership write; a failed bridge rolls back both changes.
+        from .identity_bootstrap import ensure_identity_for_user_in_session
+        ensure_identity_for_user_in_session(db, user.id)
         user_id = user.id
         role_code = role.code
     record_event(

@@ -30,6 +30,13 @@ class BankReconciliationError(ValueError):
     """A bank statement operation violates reconciliation rules."""
 
 
+def _utc_comparable(value: datetime) -> datetime:
+    """Normalize SQLite-naive and PostgreSQL-aware timestamps for safe comparisons."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _signed_event_amount(event: TreasuryCheckEvent, check: TreasuryCheck) -> int:
     amount = int(event.amount_minor or 0)
     if amount <= 0:
@@ -141,7 +148,7 @@ def add_bank_statement_line(
         )
         if statement is None or statement.status != "draft":
             raise BankReconciliationError("Only an existing draft statement accepts new lines.")
-        if not (statement.period_start <= transaction_date <= statement.statement_date):
+        if not (_utc_comparable(statement.period_start) <= _utc_comparable(transaction_date) <= _utc_comparable(statement.statement_date)):
             raise BankReconciliationError("Bank transaction date must fall within the stored statement period.")
         if currency != statement.currency:
             raise BankReconciliationError("Statement line currency does not match the statement.")
@@ -700,7 +707,7 @@ def import_bank_statement_file(
     file_hash = hashlib.sha256(raw).hexdigest()
     rows = _read_statement_rows(raw, extension, column_map, currency, sheet_name)
     period_start = period_start or min(row["transaction_date"] for row in rows)
-    if any(not (period_start <= row["transaction_date"] <= statement_date) for row in rows):
+    if any(not (_utc_comparable(period_start) <= _utc_comparable(row["transaction_date"]) <= _utc_comparable(statement_date)) for row in rows):
         raise BankReconciliationError("Imported transaction dates must fall within the stored statement period.")
     if any(row["currency"] != currency for row in rows):
         raise BankReconciliationError("Every imported row currency must match the statement currency.")
@@ -900,10 +907,10 @@ def calculate_bank_reconciliation_report(
         statement = db.get(BankStatement, statement_id)
         if statement is None:
             raise BankReconciliationError("Bank statement was not found.")
-        if period_start is not None and period_start != statement.period_start:
+        if period_start is not None and _utc_comparable(period_start) != _utc_comparable(statement.period_start):
             raise BankReconciliationError("Use the reconciliation period start stored on the bank statement.")
         period_start = statement.period_start
-        if period_start > statement.statement_date:
+        if _utc_comparable(period_start) > _utc_comparable(statement.statement_date):
             raise BankReconciliationError("Reconciliation period start cannot be after statement end.")
         account = db.scalar(select(LedgerAccount).where(
             LedgerAccount.id == statement.ledger_account_id,

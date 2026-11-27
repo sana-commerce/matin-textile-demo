@@ -35,9 +35,7 @@ def _install_failure_trigger(engine, suffix, source_type, source_id):
     FOR EACH ROW EXECUTE FUNCTION {function_name}();
     """
     with engine.begin() as conn:
-        for statement in ddl.split(";"):
-            if statement.strip():
-                conn.execute(text(statement))
+        conn.exec_driver_sql(ddl)
 
 
 def _drop_failure_trigger(engine, suffix):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from calendar import monthrange
 from datetime import date, datetime, timezone
 
 from sqlalchemy import select, text
@@ -25,6 +26,10 @@ def expect_database_rejection(label, operation, expected_text):
 def main():
     suffix = uuid.uuid4().hex[:10]
     now = datetime.now(timezone.utc)
+    today = now.date()
+    period_start = today.replace(day=1)
+    period_end = today.replace(day=monthrange(today.year, today.month)[1])
+    period_code = f"{today.year:04d}-{today.month:02d}"
     org_id = calendar_id = period_id = None
     with session_scope() as db:
         organization = Organization(
@@ -51,8 +56,8 @@ def main():
         db.flush()
         period = FiscalPeriod(
             organization_id=organization.id, calendar_id=calendar.id,
-            period_code="2026-11", name="2026-11", title="2026-11",
-            start_date=date(2026, 11, 1), end_date=date(2026, 11, 30),
+            period_code=period_code, name=period_code, title=period_code,
+            start_date=period_start, end_date=period_end,
             period_type="monthly", status="open", version=1, close_version=0,
         )
         db.add(period)
@@ -66,7 +71,7 @@ def main():
             db.add(FiscalPeriod(
                 organization_id=org_id, calendar_id=calendar_id,
                 period_code=f"OVERLAP-{suffix}", name="Overlap", title="Overlap",
-                start_date=date(2026, 11, 15), end_date=date(2026, 12, 15),
+                start_date=today, end_date=period_end,
                 period_type="monthly", status="open", version=1, close_version=0,
             ))
     expect_database_rejection("Overlapping fiscal period", insert_overlap, "Fiscal periods may not overlap")

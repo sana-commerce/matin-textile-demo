@@ -37,6 +37,11 @@ def _utc_comparable(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _utc_calendar_date(value: datetime):
+    """Statement dates are inclusive calendar dates, not instant cutoffs."""
+    return _utc_comparable(value).date()
+
+
 def _signed_event_amount(event: TreasuryCheckEvent, check: TreasuryCheck) -> int:
     amount = int(event.amount_minor or 0)
     if amount <= 0:
@@ -73,7 +78,7 @@ def create_bank_statement(
     if statement_date.tzinfo is None or statement_date.utcoffset() is None:
         raise BankReconciliationError("Statement date must include a timezone.")
     period_start = period_start or statement_date
-    if period_start.tzinfo is None or period_start.utcoffset() is None or period_start > statement_date:
+    if period_start.tzinfo is None or period_start.utcoffset() is None or _utc_calendar_date(period_start) > _utc_calendar_date(statement_date):
         raise BankReconciliationError("Statement period start must be timezone-aware and no later than its end.")
     if not currency or len(currency) > 12:
         raise BankReconciliationError("Statement currency must contain 1 to 12 characters.")
@@ -319,7 +324,7 @@ def finalize_bank_statement(
         if calculated_closing != int(statement.closing_balance_minor):
             raise BankReconciliationError("Opening balance plus statement movements does not equal closing balance.")
         report = calculate_bank_reconciliation_report(
-            statement_id=statement.id, period_start=statement.period_start,
+            statement_id=statement.id, period_start=_utc_comparable(statement.period_start),
         )
         if report["status"] not in {"balanced", "balanced_with_exceptions"}:
             raise BankReconciliationError(
@@ -910,7 +915,7 @@ def calculate_bank_reconciliation_report(
         if period_start is not None and _utc_comparable(period_start) != _utc_comparable(statement.period_start):
             raise BankReconciliationError("Use the reconciliation period start stored on the bank statement.")
         period_start = statement.period_start
-        if _utc_comparable(period_start) > _utc_comparable(statement.statement_date):
+        if _utc_calendar_date(period_start) > _utc_calendar_date(statement.statement_date):
             raise BankReconciliationError("Reconciliation period start cannot be after statement end.")
         account = db.scalar(select(LedgerAccount).where(
             LedgerAccount.id == statement.ledger_account_id,
@@ -939,9 +944,9 @@ def calculate_bank_reconciliation_report(
             ledger_by_id[journal_line.id] = {
                 "line": journal_line, "entry": entry, "signed": signed,
             }
-            if entry.entry_date < period_start:
+            if _utc_calendar_date(entry.entry_date) < _utc_calendar_date(period_start):
                 ledger_opening += signed
-            elif entry.entry_date <= statement.statement_date:
+            elif _utc_calendar_date(entry.entry_date) <= _utc_calendar_date(statement.statement_date):
                 ledger_movement += signed
 
         bank_lines = list(db.scalars(select(BankStatementLine).where(
@@ -964,7 +969,7 @@ def calculate_bank_reconciliation_report(
             ledger_item = ledger_by_id.get(journal_line_id)
             if bank_line is None or ledger_item is None:
                 raise BankReconciliationError("A bank match points outside this statement or posted ledger period.")
-            if not (period_start <= ledger_item["entry"].entry_date <= statement.statement_date):
+            if not (_utc_calendar_date(period_start) <= _utc_calendar_date(ledger_item["entry"].entry_date) <= _utc_calendar_date(statement.statement_date)):
                 raise BankReconciliationError("A matched ledger line falls outside the reconciliation period.")
             signed_gl = int(ledger_item["signed"])
             if amount <= 0 or signed_gl == 0:
@@ -1041,7 +1046,7 @@ def calculate_bank_reconciliation_report(
         bank_movement = 0
         unmatched_bank_movement = 0
         for bank_line in bank_lines:
-            if not (period_start <= bank_line.transaction_date <= statement.statement_date):
+            if not (_utc_calendar_date(period_start) <= _utc_calendar_date(bank_line.transaction_date) <= _utc_calendar_date(statement.statement_date)):
                 raise BankReconciliationError("A bank statement line falls outside the reconciliation period.")
             signed = int(bank_line.amount_minor)
             bank_movement += signed

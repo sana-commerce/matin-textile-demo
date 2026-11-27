@@ -90,9 +90,14 @@ def ensure_identity_for_user_in_session(db, user_id: str) -> str:
                 )
             )
             if not canonical_membership:
-                active = bool(
-                    user.is_active and organization.is_active and legacy.is_active
+                active_legacy_in_org = db.scalar(
+                    select(Membership.id).where(
+                        Membership.user_id == user.id,
+                        Membership.organization_id == legacy.organization_id,
+                        Membership.is_active.is_(True),
+                    ).limit(1)
                 )
+                active = bool(user.is_active and organization.is_active and active_legacy_in_org)
                 canonical_membership = OrganizationMembership(
                     identity_id=identity.id,
                     organization_id=legacy.organization_id,

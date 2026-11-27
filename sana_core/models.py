@@ -710,7 +710,7 @@ class SalesOrderLineReservation(Base):
     inventory_reservation_id: Mapped[str] = mapped_column(ForeignKey("inventory_reservations.id", ondelete="RESTRICT"), primary_key=True)
 
 
-class SalesDocumentSequence(Base):
+class SalesDocumentSequence(Base, TimestampMixin):
     """Organization-scoped sequence; the organization row is locked during allocation."""
     __tablename__ = "sales_document_sequences"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

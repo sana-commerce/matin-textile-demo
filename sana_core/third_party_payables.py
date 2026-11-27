@@ -9,7 +9,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, Person,
     ThirdPartyAccountingRule, ThirdPartyObligation, ThirdPartyPayeeAccount,
-    ThirdPartyPayment, ThirdPartyPaymentAllocation,
+    ThirdPartyPayment, ThirdPartyPaymentAllocation, TreasuryCheck,
 )
 
 
@@ -301,6 +301,22 @@ def _third_party_paid_amount(db, obligation_id: str) -> int:
     return int(value or 0)
 
 
+
+
+
+def _third_party_reserved_amount(db, obligation_id: str) -> int:
+    from sqlalchemy import func
+    value = db.scalar(
+        select(func.coalesce(func.sum(ThirdPartyPaymentAllocation.amount_minor), 0))
+        .join(ThirdPartyPayment, ThirdPartyPayment.id == ThirdPartyPaymentAllocation.payment_id)
+        .where(
+            ThirdPartyPaymentAllocation.obligation_id == obligation_id,
+            ThirdPartyPayment.status == "pending_clear",
+        )
+    )
+    return int(value or 0)
+
+
 def pay_third_party_obligations(
     *,
     organization_id: str,
@@ -376,7 +392,8 @@ def pay_third_party_obligations(
         for item, amount in zip(allocations, amounts):
             obligation = by_id[item["obligation_id"]]
             already_paid = _third_party_paid_amount(db, obligation.id)
-            if already_paid + amount > int(obligation.total_minor):
+            reserved = _third_party_reserved_amount(db, obligation.id)
+            if already_paid + reserved + amount > int(obligation.total_minor):
                 raise ThirdPartyObligationError("Payment exceeds an obligation's outstanding balance.")
         payment = ThirdPartyPayment(
             organization_id=organization_id,
@@ -448,6 +465,108 @@ def pay_third_party_obligations(
                 "method": method,
                 "allocations": allocations,
                 "journal_entry_id": entry.id,
+            },
+        ))
+        return payment.id
+
+
+
+def schedule_third_party_check_payment(
+    *,
+    organization_id: str,
+    payee_account_id: str,
+    payment_no: str,
+    check_id: str,
+    allocations: list[dict],
+    created_by: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Reserve third-party obligations against a prepared outgoing check; do not settle until bank clearance."""
+    number = (payment_no or "").strip()
+    if not number or not allocations:
+        raise ThirdPartyObligationError("Payment number and at least one obligation allocation are required.")
+    obligation_ids = [item.get("obligation_id") for item in allocations]
+    if any(not value for value in obligation_ids) or len(set(obligation_ids)) != len(obligation_ids):
+        raise ThirdPartyObligationError("Each obligation may appear only once.")
+    amounts = [item.get("amount_minor") for item in allocations]
+    if any(not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0 for amount in amounts):
+        raise ThirdPartyObligationError("Each allocation must be a positive integer minor-unit amount.")
+    with session_scope() as db:
+        payee = db.scalar(select(ThirdPartyPayeeAccount).where(
+            ThirdPartyPayeeAccount.id == payee_account_id,
+            ThirdPartyPayeeAccount.organization_id == organization_id,
+            ThirdPartyPayeeAccount.is_active.is_(True),
+        ).with_for_update())
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == check_id,
+            TreasuryCheck.organization_id == organization_id,
+        ).with_for_update())
+        if payee is None or check is None:
+            raise ThirdPartyObligationError("Payee or outgoing check was not found.")
+        if check.direction != "issued" or check.status != "prepared":
+            raise ThirdPartyObligationError("Only a prepared outgoing check can be scheduled.")
+        person = db.get(Person, payee.person_id)
+        if person is None or not person.is_active:
+            raise ThirdPartyObligationError("The payee identity is inactive or unavailable.")
+        if check.issued_to_person_id and check.issued_to_person_id != person.id:
+            raise ThirdPartyObligationError("Outgoing check beneficiary must match the third-party payee.")
+        if db.scalar(select(ThirdPartyPayment.id).where(
+            ThirdPartyPayment.treasury_check_id == check.id
+        )):
+            raise ThirdPartyObligationError("This outgoing check is already linked to a third-party payment.")
+        obligations = list(db.scalars(select(ThirdPartyObligation).where(
+            ThirdPartyObligation.id.in_(obligation_ids),
+            ThirdPartyObligation.organization_id == organization_id,
+            ThirdPartyObligation.payee_account_id == payee_account_id,
+            ThirdPartyObligation.status.in_({"posted", "partially_paid"}),
+        ).order_by(ThirdPartyObligation.id).with_for_update()))
+        by_id = {item.id: item for item in obligations}
+        if len(by_id) != len(obligation_ids):
+            raise ThirdPartyObligationError("Every allocation must target an open obligation for this payee.")
+        currency = obligations[0].currency
+        if check.currency != currency or any(item.currency != currency for item in obligations):
+            raise ThirdPartyObligationError("Check and all obligations must use the same currency.")
+        total = sum(amounts)
+        if total != int(check.amount_minor):
+            raise ThirdPartyObligationError("Obligation allocations must exactly equal the outgoing check amount.")
+        for obligation_id, amount in zip(obligation_ids, amounts):
+            obligation = by_id[obligation_id]
+            paid = _third_party_paid_amount(db, obligation_id)
+            reserved = _third_party_reserved_amount(db, obligation_id)
+            if paid + reserved + amount > int(obligation.total_minor):
+                raise ThirdPartyObligationError("Check reservation exceeds an obligation's unreserved balance.")
+        payment = ThirdPartyPayment(
+            organization_id=organization_id,
+            payee_account_id=payee_account_id,
+            payment_no=number,
+            payment_date=datetime.now(timezone.utc),
+            amount_minor=total,
+            currency=currency,
+            method="issued_check",
+            treasury_check_id=check.id,
+            status="pending_clear",
+            created_by=created_by,
+            memo=memo,
+        )
+        db.add(payment)
+        db.flush()
+        for obligation_id, amount in zip(obligation_ids, amounts):
+            db.add(ThirdPartyPaymentAllocation(
+                payment_id=payment.id,
+                obligation_id=obligation_id,
+                amount_minor=amount,
+            ))
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=created_by,
+            event_code="finance.third_party_check_payment.scheduled",
+            entity_type="third_party_payment",
+            entity_id=payment.id,
+            details={
+                "treasury_check_id": check.id,
+                "amount_minor": total,
+                "currency": currency,
+                "status": "pending_clear",
             },
         ))
         return payment.id

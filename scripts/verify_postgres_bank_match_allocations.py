@@ -212,11 +212,11 @@ def main():
         mixed_event_id = event.id
     mixed_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
-        statement_reference=f"MIXED-{suffix}", statement_date=now,
-        currency="IRR", opening_balance_minor=0, closing_balance_minor=250,
+        statement_reference=f"MIXED-{suffix}", statement_date=later,
+        currency="IRR", opening_balance_minor=1000, closing_balance_minor=1250,
     )
     mixed_line = add_bank_statement_line(
-        statement_id=mixed_statement, line_number=1, transaction_date=now,
+        statement_id=mixed_statement, line_number=1, transaction_date=later,
         description="Already matched GL movement", amount_minor=250, currency="IRR",
     )
     try:

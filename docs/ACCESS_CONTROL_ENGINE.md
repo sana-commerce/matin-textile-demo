@@ -36,3 +36,15 @@ A delegation only contributes a permission when it is approved, active, within i
 validity interval, tied to the delegate's active organization membership, and the
 delegator still holds that same permission in the requested scope. This prevents a
 delegation from expanding the delegator's current rights.
+
+
+## Administrative operations
+
+The access-control administration service provides role assignment, delegation
+creation, approval, and revocation. Role assignment requires the actor to hold
+the dedicated assignment permission and every permission contained in the target
+role at the requested scope. System roles additionally require the system-role
+assignment permission. Delegations are created pending approval, cannot be
+self-delegated or self-approved, and are revalidated against the delegator's
+current direct permissions at approval time. Only the delegator or a separately
+authorized manager may revoke a delegation.

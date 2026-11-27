@@ -46,15 +46,17 @@ def main():
         )
         requester = User(username=f"bank-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"bank-approve-{suffix}", password_hash="test-hash")
+        reverser = User(username=f"bank-reverse-{suffix}", password_hash="test-hash")
         role = Role(code=f"BANK-ROLE-{suffix}", title="Bank adjustment test")
-        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver, role])
+        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver, reverser, role])
         db.flush()
         db.add_all([
             Membership(user_id=requester.id, organization_id=org.id, role_id=role.id, is_active=True),
             Membership(user_id=approver.id, organization_id=org.id, role_id=role.id, is_active=True),
+            Membership(user_id=reverser.id, organization_id=org.id, role_id=role.id, is_active=True),
         ])
         bank_id, clearing_id, adjustment_bank_id, expense_id, org_id = bank.id, clearing.id, adjustment_bank.id, expense.id, org.id
-        requester_id, approver_id = requester.id, approver.id
+        requester_id, approver_id, reverser_id = requester.id, approver.id, reverser.id
         event_ids = []
         for index, amount in enumerate((600, 400), start=1):
             check = TreasuryCheck(
@@ -334,8 +336,17 @@ def main():
         )))
         if sum(int(row.debit_minor) for row in posted_lines) != 20 or sum(int(row.credit_minor) for row in posted_lines) != 20:
             raise AssertionError("Bank adjustment journal is not balanced.")
+    try:
+        reverse_bank_reconciliation_adjustment(
+            adjustment_id=adjustment_id, reversed_by=approver_id,
+            reason="Self-reversal must be blocked",
+        )
+    except BankReconciliationError:
+        pass
+    else:
+        raise AssertionError("Original adjustment approver was allowed to reverse their own posting.")
     reversal_id = reverse_bank_reconciliation_adjustment(
-        adjustment_id=adjustment_id, reversed_by=approver_id,
+        adjustment_id=adjustment_id, reversed_by=reverser_id,
         reason="Integration test reversal",
     )
     with session_scope() as db:

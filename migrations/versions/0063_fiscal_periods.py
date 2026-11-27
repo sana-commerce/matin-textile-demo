@@ -143,10 +143,10 @@ def upgrade():
             end_date = date(year, 12, 31)
             connection.execute(sa.text("""
                 INSERT INTO fiscal_periods
-                (id, calendar_id, period_code, title, start_date, end_date,
-                 period_type, status, close_version, created_at, updated_at)
-                VALUES (:id, :calendar_id, :code, :title, :start_date, :end_date,
-                        'annual', 'open', 0, :now, :now)
+                (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
+                 period_type, status, version, close_version, created_at, updated_at)
+                VALUES (:id, :organization_id, :calendar_id, :code, :name, :title, :start_date, :end_date,
+                        'annual', 'open', 1, 0, :now, :now)
             """), {
                 "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
                 "code": f"FY-{year}", "name": f"Fiscal year {year}", "title": f"Fiscal year {year}",
@@ -169,6 +169,27 @@ def upgrade():
         raise RuntimeError(f"Fiscal-period backfill left {remaining} journal entries unassigned.")
     op.alter_column("journal_entries", "fiscal_period_id", nullable=False)
 
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_organization()
+    RETURNS trigger AS $
+    DECLARE
+        v_org_id varchar(36);
+    BEGIN
+        SELECT organization_id INTO v_org_id
+        FROM fiscal_calendars WHERE id = NEW.calendar_id;
+        IF v_org_id IS NULL OR v_org_id <> NEW.organization_id THEN
+            RAISE EXCEPTION 'Fiscal period and calendar must belong to the same organization';
+        END IF;
+        RETURN NEW;
+    END;
+    $ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_fiscal_period_organization_guard
+    BEFORE INSERT OR UPDATE OF organization_id, calendar_id
+    ON fiscal_periods
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_fiscal_period_organization();
+    """)
     op.execute("""
     CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_overlap()
     RETURNS trigger AS $$
@@ -322,6 +343,8 @@ def upgrade():
 
 def downgrade():
     op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_definition_guard ON fiscal_periods")
+    op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_organization_guard ON fiscal_periods")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_organization()")
     op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_definition()")
     op.execute("DROP TRIGGER IF EXISTS trg_journal_lines_fiscal_period_guard ON journal_lines")
     op.execute("DROP FUNCTION IF EXISTS sana_guard_journal_line_fiscal_period()")

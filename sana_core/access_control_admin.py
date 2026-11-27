@@ -164,6 +164,8 @@ def create_delegation(db, *, delegator_identity_id: str,
         db, delegator_identity_id, organization_id,
         branch_id if scope_type == "branch" else None, now,
     )
+    if "access.delegations.create" not in granted:
+        raise AccessControlError("مجوز ایجاد تفویض اختیار را ندارید.")
     if not set(codes).issubset(granted):
         raise AccessControlError("تفویض شامل مجوزی خارج از اختیارات مستقیم شماست.")
     permissions = db.execute(select(Permission.id, Permission.code).where(

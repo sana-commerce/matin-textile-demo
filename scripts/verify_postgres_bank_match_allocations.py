@@ -40,7 +40,7 @@ def main():
             check = TreasuryCheck(
                 organization_id=org.id, direction="received",
                 check_number=f"RC-{suffix}-{index}", amount_minor=amount,
-                currency="IRR", due_date=now + timedelta(days=5),
+                currency="IRR", received_at=now, due_date=now + timedelta(days=5),
                 status="cleared", allocation_status="unallocated",
                 current_custodian="bank",
             )

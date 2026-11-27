@@ -1322,6 +1322,8 @@ def reverse_bank_reconciliation_adjustment(
         ).with_for_update())
         if adjustment is None or adjustment.status != "posted":
             raise BankReconciliationError("Only a posted adjustment can be reversed.")
+        if reversed_by is None or reversed_by == adjustment.approved_by:
+            raise BankReconciliationError("A different authorized reviewer must reverse the original approver's adjustment.")
         _require_bank_adjustment_actor(db, adjustment.organization_id, reversed_by)
         statement = db.scalar(select(BankStatement).where(
             BankStatement.id == adjustment.statement_id

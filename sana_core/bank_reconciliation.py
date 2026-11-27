@@ -392,7 +392,7 @@ def confirm_bank_match_allocation(
         bank_lines = list(db.scalars(select(JournalLine).where(
             JournalLine.journal_entry_id == journal.id,
             JournalLine.account_id == account.id,
-        )))
+        ).with_for_update()))
         if len(bank_lines) != 1:
             raise BankReconciliationError("Treasury event matching requires exactly one bank-account journal line.")
         bank_journal_line = bank_lines[0]

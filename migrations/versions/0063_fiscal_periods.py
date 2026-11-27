@@ -110,6 +110,7 @@ def upgrade():
     op.create_index("ix_period_reopen_events_fiscal_period_id", "period_reopen_events", ["fiscal_period_id"])
 
     op.add_column("journal_entries", sa.Column("fiscal_period_id", sa.String(36), nullable=True))
+    op.add_column("journal_entries", sa.Column("posting_txid", sa.BigInteger(), nullable=True))
     op.create_foreign_key(
         "fk_journal_entries_fiscal_period_id_fiscal_periods",
         "journal_entries", "fiscal_periods", ["fiscal_period_id"], ["id"],
@@ -550,6 +551,7 @@ def downgrade():
     op.drop_column("journal_entries", "posting_txid")
     op.drop_index("ix_journal_entries_fiscal_period_id", table_name="journal_entries")
     op.drop_constraint("fk_journal_entries_fiscal_period_id_fiscal_periods", "journal_entries", type_="foreignkey")
+    op.drop_column("journal_entries", "posting_txid")
     op.drop_column("journal_entries", "fiscal_period_id")
     op.drop_index("ix_period_reopen_events_fiscal_period_id", table_name="period_reopen_events")
     op.drop_index("ix_period_reopen_events_organization_id", table_name="period_reopen_events")

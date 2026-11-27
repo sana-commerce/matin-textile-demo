@@ -1088,7 +1088,7 @@ def calculate_bank_reconciliation_report(
         unmatched_ledger_movement = 0
         for journal_line_id, item in ledger_by_id.items():
             entry = item["entry"]
-            if not (period_start <= entry.entry_date <= statement.statement_date):
+            if not (_utc_calendar_date(period_start) <= _utc_calendar_date(entry.entry_date) <= _utc_calendar_date(statement.statement_date)):
                 continue
             signed = int(item["signed"])
             matched = ledger_matched[journal_line_id]

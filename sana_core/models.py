@@ -361,6 +361,9 @@ class BankReconciliationAdjustment(Base, TimestampMixin):
     statement_id: Mapped[str] = mapped_column(
         ForeignKey("bank_statements.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+    statement_line_id: Mapped[str] = mapped_column(
+        ForeignKey("bank_statement_lines.id", ondelete="RESTRICT"), nullable=False
+    )
     offset_account_id: Mapped[str] = mapped_column(
         ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
     )

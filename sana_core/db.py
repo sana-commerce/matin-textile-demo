@@ -40,7 +40,7 @@ def _guard_posted_journal_fiscal_period(session, flush_context, instances):
 
     candidates = list(session.new) + list(session.dirty)
     for entry in candidates:
-        if not isinstance(entry, JournalEntry) or entry.status != "posted":
+        if not isinstance(entry, JournalEntry):
             continue
         state = sa_inspect(entry)
         changed = entry in session.new or any(
@@ -54,6 +54,7 @@ def _guard_posted_journal_fiscal_period(session, flush_context, instances):
             organization_id=entry.organization_id,
             effective_at=entry.entry_date,
             fiscal_period_id=entry.fiscal_period_id,
+            require_open=(entry.status == "posted"),
         )
         entry.fiscal_period_id = period.id
 

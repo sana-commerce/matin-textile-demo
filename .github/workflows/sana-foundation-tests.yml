@@ -40,7 +40,7 @@ jobs:
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
         run: alembic upgrade head
-      - name: Verify PostgreSQL journal-line organization isolation
+      - name: Verify PostgreSQL journal and branch organization isolation
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
           PYTHONPATH: .

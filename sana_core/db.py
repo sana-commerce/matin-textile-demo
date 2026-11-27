@@ -1,7 +1,7 @@
 """SQLAlchemy engine/session factory. No implicit schema creation in production."""
 from __future__ import annotations
 from contextlib import contextmanager
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, inspect as sa_inspect, text
 from sqlalchemy.orm import sessionmaker, Session
 from .config import settings
 
@@ -31,6 +31,32 @@ def session_scope():
         raise
     finally:
         session.close()
+
+@event.listens_for(Session, "before_flush")
+def _guard_posted_journal_fiscal_period(session, flush_context, instances):
+    """Attach every newly posted journal to exactly one open accounting period."""
+    from .fiscal_periods import resolve_fiscal_period
+    from .models import JournalEntry
+
+    candidates = list(session.new) + list(session.dirty)
+    for entry in candidates:
+        if not isinstance(entry, JournalEntry) or entry.status != "posted":
+            continue
+        state = sa_inspect(entry)
+        changed = entry in session.new or any(
+            state.attrs[name].history.has_changes()
+            for name in ("status", "organization_id", "entry_date", "fiscal_period_id")
+        )
+        if not changed:
+            continue
+        period = resolve_fiscal_period(
+            session,
+            organization_id=entry.organization_id,
+            effective_at=entry.entry_date,
+            fiscal_period_id=entry.fiscal_period_id,
+        )
+        entry.fiscal_period_id = period.id
+
 
 def database_health() -> bool:
     with session_scope() as session:

@@ -148,7 +148,7 @@ def add_bank_statement_line(
         )
         if statement is None or statement.status != "draft":
             raise BankReconciliationError("Only an existing draft statement accepts new lines.")
-        if not (_utc_comparable(statement.period_start) <= _utc_comparable(transaction_date) <= _utc_comparable(statement.statement_date)):
+        if not (_utc_comparable(statement.period_start).date() <= _utc_comparable(transaction_date).date() <= _utc_comparable(statement.statement_date).date()):
             raise BankReconciliationError("Bank transaction date must fall within the stored statement period.")
         if currency != statement.currency:
             raise BankReconciliationError("Statement line currency does not match the statement.")
@@ -707,7 +707,7 @@ def import_bank_statement_file(
     file_hash = hashlib.sha256(raw).hexdigest()
     rows = _read_statement_rows(raw, extension, column_map, currency, sheet_name)
     period_start = period_start or min(row["transaction_date"] for row in rows)
-    if any(not (_utc_comparable(period_start) <= _utc_comparable(row["transaction_date"]) <= _utc_comparable(statement_date)) for row in rows):
+    if any(not (_utc_comparable(period_start).date() <= _utc_comparable(row["transaction_date"]).date() <= _utc_comparable(statement_date).date()) for row in rows):
         raise BankReconciliationError("Imported transaction dates must fall within the stored statement period.")
     if any(row["currency"] != currency for row in rows):
         raise BankReconciliationError("Every imported row currency must match the statement currency.")

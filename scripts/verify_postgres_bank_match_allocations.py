@@ -6,12 +6,15 @@ from sqlalchemy import select
 from sana_core.db import session_scope
 from sana_core.models import (
     BankMatch, BankStatement, BankStatementLine, JournalEntry, JournalLine,
-    LedgerAccount, Organization, TreasuryCheck, TreasuryCheckEvent,
+    BankReconciliationAdjustment, LedgerAccount, Organization, TreasuryCheck,
+    TreasuryCheckEvent, User,
 )
 from sana_core.bank_reconciliation import (
     BankReconciliationError, add_bank_statement_line, calculate_bank_reconciliation_report,
     confirm_bank_match_allocation, confirm_bank_ledger_line_allocation,
-    create_bank_statement, finalize_bank_statement, reverse_bank_match_allocation,
+    create_bank_statement, finalize_bank_statement, reject_bank_reconciliation_adjustment,
+    request_bank_reconciliation_adjustment, approve_bank_reconciliation_adjustment,
+    reverse_bank_reconciliation_adjustment, reverse_bank_match_allocation,
 )
 
 
@@ -33,9 +36,16 @@ def main():
             organization_id=org.id, code=f"CLR-{suffix}", title="Clearing",
             account_type="liability", currency="IRR", is_active=True,
         )
-        db.add_all([bank, clearing])
+        expense = LedgerAccount(
+            organization_id=org.id, code=f"EXP-{suffix}", title="Bank fees",
+            account_type="expense", currency="IRR", is_active=True,
+        )
+        requester = User(username=f"bank-request-{suffix}", password_hash="test-hash")
+        approver = User(username=f"bank-approve-{suffix}", password_hash="test-hash")
+        db.add_all([bank, clearing, expense, requester, approver])
         db.flush()
-        bank_id, clearing_id, org_id = bank.id, clearing.id, org.id
+        bank_id, clearing_id, expense_id, org_id = bank.id, clearing.id, expense.id, org.id
+        requester_id, approver_id = requester.id, approver.id
         event_ids = []
         for index, amount in enumerate((600, 400), start=1):
             check = TreasuryCheck(
@@ -272,6 +282,67 @@ def main():
         if match is None or match.treasury_event_id is not None or match.journal_line_id != bank_gl_line_id:
             raise AssertionError("Direct bank-to-ledger match was not persisted correctly.")
         db.delete(match)  # Keep the 0058 downgrade safely reversible in this disposable test DB.
+
+
+    # Dual-control bank fee adjustment: request, reject self-approval, post, reconcile and reverse.
+    adjustment_statement = create_bank_statement(
+        organization_id=org_id, ledger_account_id=bank_id,
+        statement_reference=f"ADJ-{suffix}", statement_date=later2,
+        currency="IRR", opening_balance_minor=1250, closing_balance_minor=1230,
+    )
+    fee_line = add_bank_statement_line(
+        statement_id=adjustment_statement, line_number=1, transaction_date=later2,
+        description="Bank service fee", amount_minor=-20, currency="IRR",
+    )
+    adjustment_id = request_bank_reconciliation_adjustment(
+        statement_id=adjustment_statement, statement_line_id=fee_line,
+        offset_account_id=expense_id, amount_minor=20, bank_effect="decrease",
+        reason_code="bank_fee", description="Monthly bank service fee",
+        requested_by=requester_id,
+    )
+    try:
+        approve_bank_reconciliation_adjustment(
+            adjustment_id=adjustment_id, approved_by=requester_id,
+        )
+    except BankReconciliationError:
+        pass
+    else:
+        raise AssertionError("Adjustment self-approval was not rejected.")
+    journal_id = approve_bank_reconciliation_adjustment(
+        adjustment_id=adjustment_id, approved_by=approver_id,
+    )
+    adjustment_report = calculate_bank_reconciliation_report(
+        statement_id=adjustment_statement, period_start=later2,
+    )
+    if adjustment_report["status"] != "balanced" or adjustment_report["adjusted_difference_minor"] != 0:
+        raise AssertionError("Approved bank fee adjustment did not reconcile bank and ledger.")
+    with session_scope() as db:
+        adjustment = db.get(BankReconciliationAdjustment, adjustment_id)
+        if adjustment.status != "posted" or adjustment.journal_entry_id != journal_id:
+            raise AssertionError("Approved adjustment journal was not linked to its adjustment.")
+        posted_lines = list(db.scalars(select(JournalLine).where(
+            JournalLine.journal_entry_id == journal_id
+        )))
+        if sum(int(row.debit_minor) for row in posted_lines) != 20 or sum(int(row.credit_minor) for row in posted_lines) != 20:
+            raise AssertionError("Bank adjustment journal is not balanced.")
+    reversal_id = reverse_bank_reconciliation_adjustment(
+        adjustment_id=adjustment_id, reversed_by=approver_id,
+        reason="Integration test reversal",
+    )
+    with session_scope() as db:
+        adjustment = db.get(BankReconciliationAdjustment, adjustment_id)
+        if adjustment.status != "reversed" or adjustment.reversal_journal_entry_id != reversal_id:
+            raise AssertionError("Bank adjustment reversal was not recorded.")
+        reversal_lines = list(db.scalars(select(JournalLine).where(
+            JournalLine.journal_entry_id == reversal_id
+        )))
+        if sum(int(row.debit_minor) for row in reversal_lines) != 20 or sum(int(row.credit_minor) for row in reversal_lines) != 20:
+            raise AssertionError("Bank adjustment reversal journal is not balanced.")
+    after_reversal = calculate_bank_reconciliation_report(
+        statement_id=adjustment_statement, period_start=later2,
+    )
+    if after_reversal["status"] != "open":
+        raise AssertionError("Reversed bank adjustment incorrectly remained reconciled.")
 
     print("PostgreSQL many-to-many bank reconciliation allocation: passed")
 

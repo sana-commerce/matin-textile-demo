@@ -15,6 +15,7 @@ from sana_core.models import (
 from sana_core.treasury import (
     receive_check, create_supplier_check_transfer,
     acknowledge_supplier_check_transfer, record_supplier_check_transfer_bounce,
+    record_supplier_check_transfer_clear,
 )
 from sana_core.finance import allocate_received_check
 
@@ -161,6 +162,26 @@ class ReceivedCheckSupplierTransferTests(unittest.TestCase):
             self.assertEqual(db.query(JournalEntry).filter(
                 JournalEntry.source_type == "treasury_check_transfer_bounce"
             ).count(), 1)
+
+    def test_bank_clearance_is_separate_from_supplier_acknowledgment(self):
+        check_id, transfer_id = self._prepared_transfer()
+        acknowledge_supplier_check_transfer(transfer_id=transfer_id)
+        record_supplier_check_transfer_clear(
+            transfer_id=transfer_id, evidence_reference="BANK-CLEAR-001",
+        )
+        with db_module.session_scope() as db:
+            transfer = db.get(TreasuryCheckTransfer, transfer_id)
+            check = db.get(TreasuryCheck, check_id)
+            events = list(db.scalars(select(TreasuryCheckTransferEvent).where(
+                TreasuryCheckTransferEvent.transfer_id == transfer_id
+            )))
+            self.assertEqual(transfer.status, "cleared")
+            self.assertEqual(check.status, "cleared")
+            self.assertEqual(check.current_custodian, "bank")
+            self.assertEqual([x.event_code for x in events],
+                             ["delivered", "acknowledged", "cleared"])
+        with self.assertRaises(ValueError):
+            record_supplier_check_transfer_bounce(transfer_id=transfer_id)
 
     def test_transfer_rejects_partial_or_wrong_supplier_allocations(self):
         check_id = receive_check(

@@ -455,8 +455,15 @@ def upgrade():
     op.execute("""
     CREATE OR REPLACE FUNCTION sana_guard_period_close_run_immutable()
     RETURNS trigger AS $close$
+    DECLARE
+        v_org_id varchar(36);
     BEGIN
         IF TG_OP = 'INSERT' THEN
+            SELECT organization_id INTO v_org_id
+            FROM fiscal_periods WHERE id = NEW.fiscal_period_id;
+            IF v_org_id IS NULL OR v_org_id <> NEW.organization_id THEN
+                RAISE EXCEPTION 'Period close run must belong to its fiscal period organization';
+            END IF;
             IF NEW.status = 'completed' AND (
                 NEW.requested_by IS NULL OR NEW.approved_by IS NULL
                 OR NEW.requested_by = NEW.approved_by OR NEW.completed_at IS NULL
@@ -477,8 +484,23 @@ def upgrade():
     op.execute("""
     CREATE OR REPLACE FUNCTION sana_guard_period_reopen_event()
     RETURNS trigger AS $reopen$
+    DECLARE
+        v_org_id varchar(36);
+        v_close_period_id varchar(36);
     BEGIN
         IF TG_OP = 'INSERT' THEN
+            SELECT organization_id INTO v_org_id
+            FROM fiscal_periods WHERE id = NEW.fiscal_period_id;
+            IF v_org_id IS NULL OR v_org_id <> NEW.organization_id THEN
+                RAISE EXCEPTION 'Period reopen event must belong to its fiscal period organization';
+            END IF;
+            IF NEW.close_run_id IS NOT NULL THEN
+                SELECT fiscal_period_id INTO v_close_period_id
+                FROM period_close_runs WHERE id = NEW.close_run_id;
+                IF v_close_period_id IS DISTINCT FROM NEW.fiscal_period_id THEN
+                    RAISE EXCEPTION 'Period reopen event must reference a close run for the same period';
+                END IF;
+            END IF;
             IF NEW.status <> 'pending' OR length(trim(NEW.request_reason)) = 0 THEN
                 RAISE EXCEPTION 'Period reopen events must begin pending with a reason';
             END IF;

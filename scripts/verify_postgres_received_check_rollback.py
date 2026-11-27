@@ -21,7 +21,7 @@ from sana_core.treasury import (
 def _install_failure_trigger(engine, suffix, source_type, source_id):
     function_name = f"test_fail_{suffix}"
     trigger_name = f"test_fail_trigger_{suffix}"
-    ddl = f"""
+    function_ddl = f"""
     CREATE FUNCTION {function_name}() RETURNS trigger AS $$
     BEGIN
         IF NEW.source_type = '{source_type}' AND NEW.source_id = '{source_id}' THEN
@@ -29,13 +29,16 @@ def _install_failure_trigger(engine, suffix, source_type, source_id):
         END IF;
         RETURN NEW;
     END;
-    $$ LANGUAGE plpgsql;
+    $$ LANGUAGE plpgsql
+    """
+    trigger_ddl = f"""
     CREATE TRIGGER {trigger_name}
     BEFORE INSERT ON journal_entries
-    FOR EACH ROW EXECUTE FUNCTION {function_name}();
+    FOR EACH ROW EXECUTE FUNCTION {function_name}()
     """
     with engine.begin() as conn:
-        conn.exec_driver_sql(ddl)
+        conn.exec_driver_sql(function_ddl)
+        conn.exec_driver_sql(trigger_ddl)
 
 
 def _drop_failure_trigger(engine, suffix):

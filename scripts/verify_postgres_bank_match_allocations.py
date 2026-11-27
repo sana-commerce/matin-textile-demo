@@ -10,7 +10,8 @@ from sana_core.models import (
 )
 from sana_core.bank_reconciliation import (
     BankReconciliationError, add_bank_statement_line, confirm_bank_match_allocation,
-    create_bank_statement, finalize_bank_statement, reverse_bank_match_allocation,
+    confirm_bank_ledger_line_allocation, create_bank_statement,
+    finalize_bank_statement, reverse_bank_match_allocation,
 )
 
 
@@ -34,7 +35,7 @@ def main():
         )
         db.add_all([bank, clearing])
         db.flush()
-        bank_id, org_id = bank.id, org.id
+        bank_id, clearing_id, org_id = bank.id, clearing.id, org.id
         event_ids = []
         for index, amount in enumerate((600, 400), start=1):
             check = TreasuryCheck(
@@ -130,6 +131,59 @@ def main():
             raise AssertionError("Expected exactly three active bank match allocations.")
         if not any(row.status == "reversed" for row in rows):
             raise AssertionError("Reversal history was not preserved.")
+
+    # A non-treasury bank movement must also be matchable directly to a GL line.
+    with session_scope() as db:
+        entry = JournalEntry(
+            organization_id=org_id, entry_no=f"JE-DIRECT-{suffix}",
+            entry_date=now, description="Direct bank ledger match",
+            status="posted", source_type="test", source_id=suffix, posted_at=now,
+        )
+        db.add(entry)
+        db.flush()
+        bank_gl_line = JournalLine(
+            journal_entry_id=entry.id, account_id=bank_id,
+            description="Direct bank deposit", debit_minor=250,
+            credit_minor=0, currency="IRR",
+        )
+        db.add_all([
+            bank_gl_line,
+            JournalLine(
+                journal_entry_id=entry.id, account_id=clearing_id,
+                description="Direct counter-entry", debit_minor=0,
+                credit_minor=250, currency="IRR",
+            ),
+        ])
+        db.flush()
+        bank_gl_line_id = bank_gl_line.id
+
+    direct_statement = create_bank_statement(
+        organization_id=org_id, ledger_account_id=bank_id,
+        statement_reference=f"DIRECT-{suffix}", statement_date=now,
+        currency="IRR", opening_balance_minor=0, closing_balance_minor=250,
+    )
+    direct_line = add_bank_statement_line(
+        statement_id=direct_statement, line_number=1, transaction_date=now,
+        description="Unclassified bank credit", amount_minor=250, currency="IRR",
+    )
+    direct_match = confirm_bank_ledger_line_allocation(
+        line_id=direct_line, journal_line_id=bank_gl_line_id, amount_minor=250,
+    )
+    try:
+        confirm_bank_ledger_line_allocation(
+            line_id=direct_line, journal_line_id=bank_gl_line_id, amount_minor=1,
+        )
+    except BankReconciliationError:
+        pass
+    else:
+        raise AssertionError("Direct GL line over-allocation was not rejected.")
+    finalize_bank_statement(direct_statement)
+    with session_scope() as db:
+        match = db.get(BankMatch, direct_match)
+        if match is None or match.treasury_event_id is not None or match.journal_line_id != bank_gl_line_id:
+            raise AssertionError("Direct bank-to-ledger match was not persisted correctly.")
+        db.delete(match)  # Keep the 0058 downgrade safely reversible in this disposable test DB.
+
     print("PostgreSQL many-to-many bank reconciliation allocation: passed")
 
 

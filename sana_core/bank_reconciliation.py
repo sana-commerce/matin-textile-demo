@@ -1146,6 +1146,11 @@ def request_bank_reconciliation_adjustment(
         expected_effect = "increase" if int(line.amount_minor) > 0 else "decrease"
         if int(line.amount_minor) == 0 or abs(int(line.amount_minor)) != amount or effect != expected_effect:
             raise BankReconciliationError("Adjustment amount and bank effect must exactly match the selected bank line.")
+        if db.scalar(select(BankMatch.id).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.status == "active",
+        )) is not None:
+            raise BankReconciliationError("A partially or fully allocated bank line cannot receive an adjustment request.")
         account = db.scalar(select(LedgerAccount).where(
             LedgerAccount.id == statement.ledger_account_id,
             LedgerAccount.organization_id == statement.organization_id,

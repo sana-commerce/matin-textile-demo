@@ -14,6 +14,7 @@ from sana_core.third_party_payables import (
     ThirdPartyObligationError, configure_third_party_accounting_rule,
     create_third_party_obligation, create_third_party_payee_account,
     pay_third_party_obligations, post_third_party_obligation,
+    schedule_third_party_check_payment,
 )
 
 
@@ -47,10 +48,14 @@ class ThirdPartyObligationTests(unittest.TestCase):
                 organization_id=org.id, code="1000", title="Cash",
                 account_type="asset", currency="IRR", is_active=True,
             )
-            db.add_all([person, payable, expense, cash])
+            bank = LedgerAccount(
+                organization_id=org.id, code="1100", title="Bank",
+                account_type="asset", currency="IRR", is_active=True,
+            )
+            db.add_all([person, payable, expense, cash, bank])
             db.flush()
             self.org_id, self.person_id = org.id, person.id
-            self.payable_id, self.expense_id, self.cash_id = payable.id, expense.id, cash.id
+            self.payable_id, self.expense_id, self.cash_id, self.bank_id = payable.id, expense.id, cash.id, bank.id
 
     def tearDown(self):
         Base.metadata.drop_all(self.engine)
@@ -157,6 +162,54 @@ class ThirdPartyObligationTests(unittest.TestCase):
                 method="cash",
                 allocations=[{"obligation_id": obligation_id, "amount_minor": 1}],
             )
+
+    def test_outgoing_check_reserves_until_bank_clearance_then_settles(self):
+        from sana_core.treasury import (
+            create_issued_check, transition_issued_check,
+        )
+        payee_id, obligation_id = self._create_payee_and_obligation()
+        configure_third_party_accounting_rule(
+            organization_id=self.org_id, currency="IRR",
+            accounts_payable_account_id=self.payable_id,
+            expense_account_id=self.expense_id,
+            bank_account_id=self.bank_id,
+        )
+        post_third_party_obligation(obligation_id)
+        with db_module.session_scope() as db:
+            person_id = db.get(ThirdPartyPayeeAccount, payee_id).person_id
+        check_id = create_issued_check(
+            organization_id=self.org_id,
+            check_number="TP-CHECK-001",
+            amount_minor=125000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=5),
+            issued_to_person_id=person_id,
+            currency="IRR",
+        )
+        payment_id = schedule_third_party_check_payment(
+            organization_id=self.org_id,
+            payee_account_id=payee_id,
+            payment_no="TP-CHECK-PAY-001",
+            check_id=check_id,
+            allocations=[{"obligation_id": obligation_id, "amount_minor": 125000}],
+        )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(ThirdPartyObligation, obligation_id).status, "posted")
+            self.assertEqual(db.get(ThirdPartyPayment, payment_id).status, "pending_clear")
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="clear")
+        with db_module.session_scope() as db:
+            obligation = db.get(ThirdPartyObligation, obligation_id)
+            payment = db.get(ThirdPartyPayment, payment_id)
+            entry = db.get(JournalEntry, payment.accounting_journal_entry_id)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == entry.id
+            )))
+            self.assertEqual(obligation.status, "paid")
+            self.assertEqual(payment.status, "posted")
+            self.assertEqual(entry.source_type, "third_party_check_clearance")
+            self.assertEqual(sum(line.debit_minor for line in lines), 125000)
+            self.assertEqual(sum(line.credit_minor for line in lines), 125000)
 
     def test_payee_relationship_is_organization_scoped(self):
         with db_module.session_scope() as db:

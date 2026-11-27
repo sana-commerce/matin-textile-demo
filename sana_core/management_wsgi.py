@@ -152,7 +152,10 @@ def _form(environ):
     try:
         length = min(int(environ.get("CONTENT_LENGTH") or 0), 16384)
         raw = environ["wsgi.input"].read(length).decode("utf-8")
-        return {key: values[0] for key, values in parse_qs(raw, keep_blank_values=True).items() if values}
+        return {
+            key: (",".join(values) if key == "permission_codes" else values[0])
+            for key, values in parse_qs(raw, keep_blank_values=True).items() if values
+        }
     except (ValueError, UnicodeDecodeError, KeyError):
         return {}
 
@@ -245,11 +248,19 @@ def _dashboard(user_id, organization_id, branch_id, org_name, branch_name, csrf_
             cards.append(f'<a href="{href}"><b>{_e(title)}</b><div class="small">{_e(description)}</div></a>')
     if not cards:
         cards.append('<div class="disabled">هنوز ماژول فعالی برای نقش شما در این محیط تعریف نشده است.</div>')
+    access_available = any(has_permission(user_id, organization_id, code, branch_id) for code in (
+        "access.roles.assign", "access.delegations.create",
+        "access.delegations.approve", "access.delegations.manage", "access.audit.view",
+    ))
+    if access_available:
+        cards.append('<a href="/manage/access"><b>نقش‌ها و تفویض اختیار</b><div class="small">واگذاری نقش، تأیید تفویض و ممیزی دسترسی</div></a>')
     mobile_links = ['<a href="/manage" aria-label="داشبورد"><span>⌂</span><span>خانه</span></a>']
     if has_permission(user_id, organization_id, "users.view", branch_id) or has_permission(user_id, organization_id, "users.manage", branch_id):
         mobile_links.append('<a href="/manage/users" aria-label="مدیریت کاربران"><span>♙</span><span>کاربران</span></a>')
     if has_permission(user_id, organization_id, "events.view", branch_id):
         mobile_links.append('<a href="/manage/events" aria-label="رویدادها"><span>◷</span><span>رویدادها</span></a>')
+    if access_available:
+        mobile_links.append('<a href="/manage/access" aria-label="مدیریت دسترسی"><span>♧</span><span>دسترسی</span></a>')
     mobile_links.append('<a href="/manage/select" aria-label="تغییر محیط"><span>⇄</span><span>محیط</span></a>')
     branch_label = branch_name or "همه شعب مجاز"
     content = f"""
@@ -415,6 +426,18 @@ def create_management_wsgi_app():
             if not org or not org.is_active:
                 return _reply(start_response, 403, _page("دسترسی رد شد", "کسب‌وکار فعال در دسترس نیست."))
             return _reply(start_response, 200, _dashboard(user_id, org.id, context.get("branch_id"), org.display_name, branch.name if branch else "", csrf_cookie or ""))
+
+        if path == "/manage/access":
+            if not context.get("organization_id"):
+                start_response("302 Found", [("Location", "/manage/select")])
+                return [b""]
+            environ["sana.user_id"] = user_id
+            environ["sana.organization_id"] = context["organization_id"]
+            environ["sana.branch_id"] = context.get("branch_id")
+            environ["sana.csrf_token"] = csrf_cookie or ""
+            environ["sana.raw_session"] = raw or ""
+            from .access_admin_wsgi import create_access_wsgi_app
+            return create_access_wsgi_app()(environ, start_response)
 
         if path == "/manage/users":
             if not context.get("organization_id"):

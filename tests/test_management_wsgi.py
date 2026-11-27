@@ -60,6 +60,7 @@ class ManagementShellTests(unittest.TestCase):
         self.assertIn('name="csrf_token" value="csrf-value"', page)
         self.assertIn("/manage/reports", page)
         self.assertIn("/manage/events", page)
+        self.assertIn('href="/manage/access"', page)
         self.assertIn('class="mobile-nav"', page)
         self.assertIn('aria-label="میانبرهای پنل"', page)
         self.assertIn("env(safe-area-inset-bottom)", page)
@@ -73,6 +74,7 @@ class ManagementShellTests(unittest.TestCase):
         self.assertIn('href="/manage/select"', nav)
         self.assertNotIn('href="/manage/users"', nav)
         self.assertNotIn('href="/manage/events"', nav)
+        self.assertNotIn('href="/manage/access"', page)
 
 
 

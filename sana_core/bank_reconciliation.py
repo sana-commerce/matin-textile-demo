@@ -583,6 +583,11 @@ def _parse_statement_date(value, default_timezone=timezone.utc) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=default_timezone)
 
 
+def _normalize_bank_header(value: object) -> str:
+    """Normalize Arabic Yeh/Kaf variants commonly found in Windows-1256 exports."""
+    return str(value).strip().replace("\u064a", "\u06cc").replace("\u0643", "\u06a9")
+
+
 def _read_statement_rows(
     raw_content: bytes,
     file_format: str,
@@ -608,9 +613,9 @@ def _read_statement_rows(
             except csv.Error:
                 dialect = csv.excel
             reader = csv.DictReader(StringIO(text_content), dialect=dialect)
-            headers = [str(header).strip() for header in (reader.fieldnames or [])]
+            headers = [_normalize_bank_header(header) for header in (reader.fieldnames or [])]
             source_rows = [
-                {str(key).strip(): value for key, value in row.items() if key is not None}
+                {_normalize_bank_header(key): value for key, value in row.items() if key is not None}
                 for row in reader
             ]
         except (UnicodeDecodeError, csv.Error) as exc:
@@ -621,7 +626,7 @@ def _read_statement_rows(
             workbook = load_workbook(BytesIO(raw_content), read_only=True, data_only=True)
             worksheet = workbook[sheet_name] if sheet_name else workbook.active
             iterator = worksheet.iter_rows(values_only=True)
-            headers = [str(value).strip() if value is not None else "" for value in next(iterator)]
+            headers = [_normalize_bank_header(value) if value is not None else "" for value in next(iterator)]
             source_rows = [
                 dict(zip(headers, row))
                 for row in iterator
@@ -635,7 +640,8 @@ def _read_statement_rows(
 
     if len(source_rows) > MAX_BANK_STATEMENT_ROWS:
         raise BankReconciliationError("Bank statement imports are limited to 100,000 transaction rows.")
-    normalized_headers = {str(header).strip(): str(header).strip() for header in headers if header}
+    normalized_headers = {header: header for header in headers if header}
+    column_map = {canonical: _normalize_bank_header(source_header) for canonical, source_header in column_map.items()}
     for canonical, source_header in column_map.items():
         if source_header not in normalized_headers:
             raise BankReconciliationError(f"Mapped column was not found in the file: {source_header}")

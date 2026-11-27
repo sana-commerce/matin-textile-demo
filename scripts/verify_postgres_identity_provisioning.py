@@ -15,6 +15,7 @@ from sana_core.access_control_models import (
 from sana_core.identity_bootstrap import (
     IdentityBootstrapError, ensure_identity_for_user_in_session,
     revoke_legacy_membership_grant_in_session,
+    grant_explicit_legacy_membership_in_session,
 )
 
 
@@ -88,7 +89,9 @@ def main():
             new_role_id=replacement_role.id, new_branch_id=branch.id,
             new_is_active=True,
         )
-        ensure_identity_for_user_in_session(db, user.id)
+        grant_explicit_legacy_membership_in_session(
+            db, identity_id=identity_id, membership=org_membership,
+        )
         db.commit()
         branch_assignments = db.scalars(select(MembershipRoleAssignment).where(
             MembershipRoleAssignment.membership_id == canonical[0].id,

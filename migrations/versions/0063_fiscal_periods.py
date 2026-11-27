@@ -1,0 +1,340 @@
+"""Introduce fiscal calendars and bind posted journal entries to periods."""
+from alembic import op
+import sqlalchemy as sa
+from datetime import date, datetime, timezone
+import uuid
+
+revision = "0063_fiscal_periods"
+down_revision = "0062_bank_recon_snapshot"
+branch_labels = None
+depends_on = None
+
+
+def _id():
+    return str(uuid.uuid4())
+
+
+def upgrade():
+    op.create_table(
+        "fiscal_calendars",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("code", sa.String(40), nullable=False),
+        sa.Column("name", sa.String(160), nullable=False),
+        sa.Column("calendar_type", sa.String(20), nullable=False, server_default="gregorian"),
+        sa.Column("timezone_name", sa.String(80), nullable=False, server_default="UTC"),
+        sa.Column("year_start_month", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("year_start_day", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("is_default", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.UniqueConstraint("organization_id", "code", name="uq_fiscal_calendar_org_code"),
+        sa.CheckConstraint("calendar_type IN ('gregorian', 'jalali', 'custom')", name="ck_fiscal_calendar_type"),
+        sa.CheckConstraint("year_start_month BETWEEN 1 AND 12", name="ck_fiscal_calendar_start_month"),
+        sa.CheckConstraint("year_start_day BETWEEN 1 AND 31", name="ck_fiscal_calendar_start_day"),
+    )
+    op.create_index("ix_fiscal_calendars_organization_id", "fiscal_calendars", ["organization_id"])
+    op.execute("""
+        CREATE UNIQUE INDEX uq_fiscal_calendar_default_org
+        ON fiscal_calendars (organization_id)
+        WHERE is_default IS TRUE AND is_active IS TRUE
+    """)
+
+    op.create_table(
+        "fiscal_periods",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("calendar_id", sa.String(36), sa.ForeignKey("fiscal_calendars.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("period_code", sa.String(40), nullable=False),
+        sa.Column("title", sa.String(160), nullable=False),
+        sa.Column("start_date", sa.Date(), nullable=False),
+        sa.Column("end_date", sa.Date(), nullable=False),
+        sa.Column("period_type", sa.String(20), nullable=False, server_default="annual"),
+        sa.Column("status", sa.String(20), nullable=False, server_default="open"),
+        sa.Column("close_version", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("closed_at", sa.DateTime(timezone=True)),
+        sa.Column("closed_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.UniqueConstraint("calendar_id", "period_code", name="uq_fiscal_period_calendar_code"),
+        sa.CheckConstraint("start_date <= end_date", name="ck_fiscal_period_date_range"),
+        sa.CheckConstraint("period_type IN ('monthly', 'quarterly', 'annual', 'opening', 'adjustment')", name="ck_fiscal_period_type"),
+        sa.CheckConstraint("status IN ('open', 'soft_close', 'closing', 'closed', 'reopened')", name="ck_fiscal_period_status"),
+        sa.CheckConstraint("close_version >= 0", name="ck_fiscal_period_close_version"),
+    )
+    op.create_index("ix_fiscal_periods_calendar_id", "fiscal_periods", ["calendar_id"])
+
+    op.create_table(
+        "period_close_runs",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("fiscal_period_id", sa.String(36), sa.ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("close_version", sa.Integer(), nullable=False),
+        sa.Column("status", sa.String(16), nullable=False),
+        sa.Column("checks_json", sa.JSON(), nullable=False),
+        sa.Column("trial_balance_json", sa.JSON(), nullable=False),
+        sa.Column("snapshot_sha256", sa.String(64), nullable=False),
+        sa.Column("requested_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
+        sa.Column("approved_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
+        sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("completed_at", sa.DateTime(timezone=True)),
+        sa.UniqueConstraint("fiscal_period_id", "close_version", name="uq_period_close_version"),
+        sa.CheckConstraint("close_version > 0", name="ck_period_close_positive_version"),
+        sa.CheckConstraint("status IN ('completed', 'failed')", name="ck_period_close_status"),
+    )
+    op.create_index("ix_period_close_runs_organization_id", "period_close_runs", ["organization_id"])
+    op.create_index("ix_period_close_runs_fiscal_period_id", "period_close_runs", ["fiscal_period_id"])
+
+    op.create_table(
+        "period_reopen_events",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("fiscal_period_id", sa.String(36), sa.ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("close_run_id", sa.String(36), sa.ForeignKey("period_close_runs.id", ondelete="RESTRICT")),
+        sa.Column("request_reason", sa.String(1000), nullable=False),
+        sa.Column("status", sa.String(16), nullable=False),
+        sa.Column("requested_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("decided_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
+        sa.Column("requested_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("decided_at", sa.DateTime(timezone=True)),
+        sa.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_period_reopen_status"),
+    )
+    op.create_index("ix_period_reopen_events_organization_id", "period_reopen_events", ["organization_id"])
+    op.create_index("ix_period_reopen_events_fiscal_period_id", "period_reopen_events", ["fiscal_period_id"])
+
+    op.add_column("journal_entries", sa.Column("fiscal_period_id", sa.String(36), nullable=True))
+    op.create_foreign_key(
+        "fk_journal_entries_fiscal_period_id_fiscal_periods",
+        "journal_entries", "fiscal_periods", ["fiscal_period_id"], ["id"],
+        ondelete="RESTRICT",
+    )
+    op.create_index("ix_journal_entries_fiscal_period_id", "journal_entries", ["fiscal_period_id"])
+
+    # Backfill a default Gregorian annual calendar for every existing organization,
+    # covering every historical journal year (or the current year if there are none).
+    connection = op.get_bind()
+    organizations = connection.execute(sa.text("SELECT id FROM organizations")).scalars().all()
+    now = datetime.now(timezone.utc)
+    for organization_id in organizations:
+        min_date, max_date = connection.execute(sa.text("""
+            SELECT MIN((entry_date AT TIME ZONE 'UTC')::date),
+                   MAX((entry_date AT TIME ZONE 'UTC')::date)
+            FROM journal_entries
+            WHERE organization_id = :organization_id
+        """), {"organization_id": organization_id}).one()
+        first_year = min_date.year if min_date else now.year
+        last_year = max_date.year if max_date else now.year
+        calendar_id = _id()
+        connection.execute(sa.text("""
+            INSERT INTO fiscal_calendars
+            (id, organization_id, code, name, calendar_type, timezone_name,
+             year_start_month, year_start_day, is_default, is_active, created_at, updated_at)
+            VALUES (:id, :organization_id, 'DEFAULT', 'Default Gregorian Fiscal Calendar',
+                    'gregorian', 'UTC', 1, 1, TRUE, TRUE, :now, :now)
+        """), {"id": calendar_id, "organization_id": organization_id, "now": now})
+        for year in range(first_year, last_year + 1):
+            period_id = _id()
+            start_date = date(year, 1, 1)
+            end_date = date(year, 12, 31)
+            connection.execute(sa.text("""
+                INSERT INTO fiscal_periods
+                (id, calendar_id, period_code, title, start_date, end_date,
+                 period_type, status, close_version, created_at, updated_at)
+                VALUES (:id, :calendar_id, :code, :title, :start_date, :end_date,
+                        'annual', 'open', 0, :now, :now)
+            """), {
+                "id": period_id, "calendar_id": calendar_id,
+                "code": f"FY-{year}", "title": f"Fiscal year {year}",
+                "start_date": start_date, "end_date": end_date, "now": now,
+            })
+        connection.execute(sa.text("""
+            UPDATE journal_entries AS entry
+            SET fiscal_period_id = period.id
+            FROM fiscal_periods AS period
+            WHERE entry.organization_id = :organization_id
+              AND period.calendar_id = :calendar_id
+              AND (entry.entry_date AT TIME ZONE 'UTC')::date
+                  BETWEEN period.start_date AND period.end_date
+        """), {"organization_id": organization_id, "calendar_id": calendar_id})
+
+    remaining = connection.execute(sa.text(
+        "SELECT COUNT(*) FROM journal_entries WHERE fiscal_period_id IS NULL"
+    )).scalar_one()
+    if remaining:
+        raise RuntimeError(f"Fiscal-period backfill left {remaining} journal entries unassigned.")
+    op.alter_column("journal_entries", "fiscal_period_id", nullable=False)
+
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_overlap()
+    RETURNS trigger AS $$
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtextextended(NEW.calendar_id, 0));
+        IF EXISTS (
+            SELECT 1 FROM fiscal_periods AS p
+            WHERE p.calendar_id = NEW.calendar_id
+              AND p.id IS DISTINCT FROM NEW.id
+              AND daterange(p.start_date, p.end_date, '[]')
+                  && daterange(NEW.start_date, NEW.end_date, '[]')
+        ) THEN
+            RAISE EXCEPTION 'Fiscal periods may not overlap within a calendar';
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_fiscal_periods_no_overlap
+    BEFORE INSERT OR UPDATE OF calendar_id, start_date, end_date
+    ON fiscal_periods
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_fiscal_period_overlap();
+    """)
+
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_journal_entry_fiscal_period()
+    RETURNS trigger AS $$
+    DECLARE
+        v_org_id varchar(36);
+        v_timezone varchar(80);
+        v_start date;
+        v_end date;
+        v_status varchar(20);
+        v_entry_date date;
+    BEGIN
+        IF TG_OP = 'UPDATE' AND OLD.status = 'posted' THEN
+            IF NEW.status <> 'posted'
+               OR NEW.organization_id IS DISTINCT FROM OLD.organization_id
+               OR NEW.branch_id IS DISTINCT FROM OLD.branch_id
+               OR NEW.entry_date IS DISTINCT FROM OLD.entry_date
+               OR NEW.fiscal_period_id IS DISTINCT FROM OLD.fiscal_period_id
+               OR NEW.entry_no IS DISTINCT FROM OLD.entry_no
+               OR NEW.description IS DISTINCT FROM OLD.description
+               OR NEW.source_type IS DISTINCT FROM OLD.source_type
+               OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
+                RAISE EXCEPTION 'Posted journal entries are immutable; use a reversal or adjustment entry';
+            END IF;
+        END IF;
+
+        IF NEW.status = 'posted' THEN
+            IF NEW.fiscal_period_id IS NULL THEN
+                SELECT p.id INTO NEW.fiscal_period_id
+                FROM fiscal_periods AS p
+                JOIN fiscal_calendars AS c ON c.id = p.calendar_id
+                WHERE c.organization_id = NEW.organization_id
+                  AND c.is_default IS TRUE AND c.is_active IS TRUE
+                  AND (NEW.entry_date AT TIME ZONE c.timezone_name)::date
+                      BETWEEN p.start_date AND p.end_date
+                LIMIT 2;
+                IF NEW.fiscal_period_id IS NULL THEN
+                    RAISE EXCEPTION 'No fiscal period covers this journal entry date';
+                END IF;
+            END IF;
+
+            SELECT c.organization_id, c.timezone_name, p.start_date, p.end_date
+            INTO v_org_id, v_timezone, v_start, v_end
+            FROM fiscal_periods AS p
+            JOIN fiscal_calendars AS c ON c.id = p.calendar_id
+            WHERE p.id = NEW.fiscal_period_id;
+
+            IF v_org_id IS NULL OR v_org_id <> NEW.organization_id THEN
+                RAISE EXCEPTION 'Journal entry fiscal period belongs to another organization';
+            END IF;
+            v_entry_date := (NEW.entry_date AT TIME ZONE v_timezone)::date;
+            IF v_entry_date < v_start OR v_entry_date > v_end THEN
+                RAISE EXCEPTION 'Journal entry date falls outside its fiscal period';
+            END IF;
+
+            SELECT status INTO v_status
+            FROM fiscal_periods
+            WHERE id = NEW.fiscal_period_id
+            FOR SHARE;
+            IF v_status NOT IN ('open', 'reopened') THEN
+                RAISE EXCEPTION 'Fiscal period is not open for posting';
+            END IF;
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_journal_entries_fiscal_period_guard
+    BEFORE INSERT OR UPDATE ON journal_entries
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_journal_entry_fiscal_period();
+    """)
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_journal_line_fiscal_period()
+    RETURNS trigger AS $$
+    DECLARE
+        v_status varchar(20);
+        v_entry_status varchar(20);
+        v_period_id varchar(36);
+    BEGIN
+        IF TG_OP = 'UPDATE' OR TG_OP = 'DELETE' THEN
+            SELECT status INTO v_entry_status FROM journal_entries WHERE id = OLD.journal_entry_id;
+            IF v_entry_status = 'posted' THEN
+                RAISE EXCEPTION 'Posted journal lines are immutable; use a reversal or adjustment entry';
+            END IF;
+            IF TG_OP = 'DELETE' THEN
+                RETURN OLD;
+            END IF;
+        END IF;
+        SELECT je.status, je.fiscal_period_id INTO v_entry_status, v_period_id
+        FROM journal_entries AS je WHERE je.id = NEW.journal_entry_id;
+        IF v_entry_status = 'posted' THEN
+            SELECT status INTO v_status FROM fiscal_periods WHERE id = v_period_id FOR SHARE;
+            IF v_status NOT IN ('open', 'reopened') THEN
+                RAISE EXCEPTION 'Fiscal period is not open for journal-line changes';
+            END IF;
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_journal_lines_fiscal_period_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON journal_lines
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_journal_line_fiscal_period();
+    """)
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_definition()
+    RETURNS trigger AS $$
+    BEGIN
+        IF EXISTS (SELECT 1 FROM journal_entries WHERE fiscal_period_id = OLD.id)
+           AND (NEW.calendar_id IS DISTINCT FROM OLD.calendar_id
+             OR NEW.start_date IS DISTINCT FROM OLD.start_date
+             OR NEW.end_date IS DISTINCT FROM OLD.end_date) THEN
+            RAISE EXCEPTION 'Fiscal period dates and calendar are immutable after journal assignment';
+        END IF;
+        RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_fiscal_period_definition_guard
+    BEFORE UPDATE ON fiscal_periods
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_fiscal_period_definition();
+    """)
+
+
+def downgrade():
+    op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_definition_guard ON fiscal_periods")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_definition()")
+    op.execute("DROP TRIGGER IF EXISTS trg_journal_lines_fiscal_period_guard ON journal_lines")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_journal_line_fiscal_period()")
+    op.execute("DROP TRIGGER IF EXISTS trg_journal_entries_fiscal_period_guard ON journal_entries")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_journal_entry_fiscal_period()")
+    op.execute("DROP TRIGGER IF EXISTS trg_fiscal_periods_no_overlap ON fiscal_periods")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_overlap()")
+    op.drop_index("ix_journal_entries_fiscal_period_id", table_name="journal_entries")
+    op.drop_constraint("fk_journal_entries_fiscal_period_id_fiscal_periods", "journal_entries", type_="foreignkey")
+    op.drop_column("journal_entries", "fiscal_period_id")
+    op.drop_index("ix_period_reopen_events_fiscal_period_id", table_name="period_reopen_events")
+    op.drop_index("ix_period_reopen_events_organization_id", table_name="period_reopen_events")
+    op.drop_table("period_reopen_events")
+    op.drop_index("ix_period_close_runs_fiscal_period_id", table_name="period_close_runs")
+    op.drop_index("ix_period_close_runs_organization_id", table_name="period_close_runs")
+    op.drop_table("period_close_runs")
+    op.drop_index("ix_fiscal_periods_calendar_id", table_name="fiscal_periods")
+    op.drop_table("fiscal_periods")
+    op.execute("DROP INDEX IF EXISTS uq_fiscal_calendar_default_org")
+    op.drop_index("ix_fiscal_calendars_organization_id", table_name="fiscal_calendars")
+    op.drop_table("fiscal_calendars")

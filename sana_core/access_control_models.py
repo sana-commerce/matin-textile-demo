@@ -89,6 +89,8 @@ class IdentityDelegation(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False)
     membership_id: Mapped[str] = mapped_column(ForeignKey("organization_memberships.id", ondelete="RESTRICT"), nullable=False)
+    scope_type: Mapped[str] = mapped_column(String(20), nullable=False, default="organization")
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
     delegator_identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="RESTRICT"), nullable=False)
     delegate_identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id", ondelete="RESTRICT"), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
@@ -99,6 +101,8 @@ class IdentityDelegation(Base, TimestampMixin):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
+        CheckConstraint("scope_type IN ('organization','branch')", name="ck_delegation_scope"),
+        CheckConstraint("(scope_type = 'organization' AND branch_id IS NULL) OR (scope_type = 'branch' AND branch_id IS NOT NULL)", name="ck_delegation_branch_scope"),
         CheckConstraint("delegator_identity_id <> delegate_identity_id", name="ck_delegation_not_self"),
         CheckConstraint("valid_until > valid_from", name="ck_delegation_validity"),
         CheckConstraint("status IN ('pending','active','rejected','revoked','expired')", name="ck_delegation_status"),

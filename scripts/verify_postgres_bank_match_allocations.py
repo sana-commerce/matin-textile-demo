@@ -36,15 +36,19 @@ def main():
             organization_id=org.id, code=f"CLR-{suffix}", title="Clearing",
             account_type="liability", currency="IRR", is_active=True,
         )
+        adjustment_bank = LedgerAccount(
+            organization_id=org.id, code=f"ADJBANK-{suffix}", title="Adjustment test bank",
+            account_type="asset", currency="IRR", is_active=True,
+        )
         expense = LedgerAccount(
             organization_id=org.id, code=f"EXP-{suffix}", title="Bank fees",
             account_type="expense", currency="IRR", is_active=True,
         )
         requester = User(username=f"bank-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"bank-approve-{suffix}", password_hash="test-hash")
-        db.add_all([bank, clearing, expense, requester, approver])
+        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver])
         db.flush()
-        bank_id, clearing_id, expense_id, org_id = bank.id, clearing.id, expense.id, org.id
+        bank_id, clearing_id, adjustment_bank_id, expense_id, org_id = bank.id, clearing.id, adjustment_bank.id, expense.id, org.id
         requester_id, approver_id = requester.id, approver.id
         event_ids = []
         for index, amount in enumerate((600, 400), start=1):
@@ -286,9 +290,9 @@ def main():
 
     # Dual-control bank fee adjustment: request, reject self-approval, post, reconcile and reverse.
     adjustment_statement = create_bank_statement(
-        organization_id=org_id, ledger_account_id=bank_id,
+        organization_id=org_id, ledger_account_id=adjustment_bank_id,
         statement_reference=f"ADJ-{suffix}", statement_date=later2,
-        currency="IRR", opening_balance_minor=1250, closing_balance_minor=1230,
+        currency="IRR", opening_balance_minor=0, closing_balance_minor=-20,
     )
     fee_line = add_bank_statement_line(
         statement_id=adjustment_statement, line_number=1, transaction_date=later2,

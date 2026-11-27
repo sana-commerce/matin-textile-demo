@@ -6,6 +6,7 @@ from sana_core.models import Base
 import sana_core.party_models  # register canonical Party/Business metadata
 import sana_core.identity_core_models  # register canonical Identity/security metadata
 import sana_core.access_control_models  # register organization RBAC/policy metadata
+import sana_core.instance_models  # register dedicated-instance metadata
 
 config = context.config
 if config.config_file_name:

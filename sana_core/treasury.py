@@ -345,6 +345,120 @@ def transition_issued_check(
                     event_code="payables.supplier_check_payment.cancelled",
                     entity_type="supplier_payment", entity_id=linked_payment.id,
                     details={"treasury_check_id": check.id, "check_action": action}))
+        # Third-party obligations remain reserved until the bank confirms clearance.
+        from .models import (
+            ThirdPartyPayment, ThirdPartyPaymentAllocation,
+            ThirdPartyAccountingRule, ThirdPartyObligation,
+        )
+        third_party_payment = db.scalar(select(ThirdPartyPayment).where(
+            ThirdPartyPayment.treasury_check_id == check.id
+        ).with_for_update())
+        if third_party_payment is not None and third_party_payment.status == "pending_clear":
+            if action == "clear":
+                rule = db.scalar(select(ThirdPartyAccountingRule).where(
+                    ThirdPartyAccountingRule.organization_id == check.organization_id,
+                    ThirdPartyAccountingRule.currency == check.currency,
+                    ThirdPartyAccountingRule.is_active.is_(True),
+                ).with_for_update())
+                if rule is None or not rule.bank_account_id:
+                    raise ValueError("Configure the third-party settlement bank account before clearing this check.")
+                accounts = {account.id: account for account in db.scalars(select(LedgerAccount).where(
+                    LedgerAccount.id.in_({rule.accounts_payable_account_id, rule.bank_account_id}),
+                    LedgerAccount.organization_id == check.organization_id,
+                    LedgerAccount.is_active.is_(True),
+                ).with_for_update())}
+                if set(accounts) != {rule.accounts_payable_account_id, rule.bank_account_id}:
+                    raise ValueError("Third-party payable and bank accounts must be active in this organization.")
+                payable, bank = accounts[rule.accounts_payable_account_id], accounts[rule.bank_account_id]
+                if payable.account_type != "liability" or bank.account_type != "asset":
+                    raise ValueError("Third-party check clearance requires liability and asset accounts.")
+                if payable.currency != check.currency or bank.currency != check.currency:
+                    raise ValueError("Third-party check settlement accounts must match check currency.")
+                allocations = list(db.scalars(select(ThirdPartyPaymentAllocation).where(
+                    ThirdPartyPaymentAllocation.payment_id == third_party_payment.id
+                )))
+                allocated_total = sum(int(row.amount_minor) for row in allocations)
+                if allocated_total != int(check.amount_minor) or allocated_total != int(third_party_payment.amount_minor):
+                    raise ValueError("Linked third-party check allocations no longer match its amount.")
+                obligation_ids = sorted({row.obligation_id for row in allocations})
+                obligations = list(db.scalars(select(ThirdPartyObligation).where(
+                    ThirdPartyObligation.id.in_(obligation_ids),
+                    ThirdPartyObligation.organization_id == check.organization_id,
+                ).order_by(ThirdPartyObligation.id).with_for_update()))
+                by_id = {row.id: row for row in obligations}
+                if len(by_id) != len(obligation_ids):
+                    raise ValueError("A linked third-party obligation is missing or belongs to another organization.")
+                for allocation in allocations:
+                    obligation = by_id[allocation.obligation_id]
+                    if obligation.currency != check.currency or obligation.payee_account_id != third_party_payment.payee_account_id:
+                        raise ValueError("Linked third-party obligation no longer matches the check beneficiary or currency.")
+                entry = JournalEntry(
+                    organization_id=check.organization_id,
+                    entry_no=f"TPCHK-{third_party_payment.id}",
+                    entry_date=datetime.now(timezone.utc),
+                    description=f"Cleared third-party check {check.check_number}",
+                    status="posted",
+                    source_type="third_party_check_clearance",
+                    source_id=check.id,
+                    posted_at=datetime.now(timezone.utc),
+                    created_by=actor_user_id,
+                )
+                db.add(entry)
+                db.flush()
+                db.add_all([
+                    JournalLine(
+                        journal_entry_id=entry.id,
+                        account_id=payable.id,
+                        description="Settle third-party payable on bank clearance",
+                        debit_minor=allocated_total,
+                        credit_minor=0,
+                        currency=check.currency,
+                    ),
+                    JournalLine(
+                        journal_entry_id=entry.id,
+                        account_id=bank.id,
+                        description="Bank cleared outgoing third-party check",
+                        debit_minor=0,
+                        credit_minor=allocated_total,
+                        currency=check.currency,
+                    ),
+                ])
+                third_party_payment.status = "posted"
+                third_party_payment.accounting_journal_entry_id = entry.id
+                third_party_payment.payment_date = datetime.now(timezone.utc)
+                db.flush()
+                for obligation in obligations:
+                    paid = db.scalar(
+                        select(func.coalesce(func.sum(ThirdPartyPaymentAllocation.amount_minor), 0))
+                        .join(ThirdPartyPayment, ThirdPartyPayment.id == ThirdPartyPaymentAllocation.payment_id)
+                        .where(
+                            ThirdPartyPaymentAllocation.obligation_id == obligation.id,
+                            ThirdPartyPayment.status == "posted",
+                        )
+                    ) or 0
+                    obligation.status = "paid" if int(paid) >= int(obligation.total_minor) else "partially_paid"
+                db.add(AuditEvent(
+                    organization_id=check.organization_id,
+                    actor_user_id=actor_user_id,
+                    event_code="finance.third_party_check_payment.cleared",
+                    entity_type="third_party_payment",
+                    entity_id=third_party_payment.id,
+                    details={
+                        "treasury_check_id": check.id,
+                        "journal_entry_id": entry.id,
+                        "amount_minor": allocated_total,
+                    },
+                ))
+            elif action in {"bounce", "void", "stop_payment"}:
+                third_party_payment.status = "cancelled"
+                db.add(AuditEvent(
+                    organization_id=check.organization_id,
+                    actor_user_id=actor_user_id,
+                    event_code="finance.third_party_check_payment.cancelled",
+                    entity_type="third_party_payment",
+                    entity_id=third_party_payment.id,
+                    details={"treasury_check_id": check.id, "check_action": action},
+                ))
         db.add(TreasuryCheckEvent(
             check_id=check.id,
             event_code=f"issued_{action}",

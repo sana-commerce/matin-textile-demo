@@ -14,6 +14,7 @@
 **مستندات مهم:**
 - [وضعیت زیرساخت، پایگاه داده و استقرار SANA](docs/SANA_INFRASTRUCTURE_STATUS_FA.md)
 - [خط مبنای معماری SANA](SANA_ARCHITECTURE_BASELINE_FA.md)
+- [نگاشت مدل داده واقعی سه هسته پایه](docs/SANA_CORE_CANONICAL_DATA_MAPPING_FA.md)
 - [ثبت سناریوها و نیازمندی‌ها](docs/SANA_SCENARIO_REGISTER_FA.md)
 - [معماری هسته حسابداری جامع](docs/UNIVERSAL_ACCOUNTING_CORE_ARCHITECTURE_FA.md)
 

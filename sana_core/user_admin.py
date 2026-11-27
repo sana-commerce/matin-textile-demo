@@ -10,6 +10,7 @@ from .models import (
 )
 from .security import has_permission, hash_password
 from .user_security import mark_initial_password_change_required
+from .identity_core_models import Identity, IdentityUserAccountLink
 
 class UserAdminError(ValueError):
     pass
@@ -19,6 +20,17 @@ _UNSET = object()
 
 
 def _actor_permissions(db, actor_id: str, organization_id: str, branch_id: str | None) -> set[str]:
+    link = db.scalar(select(IdentityUserAccountLink).where(
+        IdentityUserAccountLink.user_id == actor_id
+    ))
+    if link:
+        identity = db.get(Identity, link.identity_id)
+        if link.link_status != "active" or not identity or identity.status != "active":
+            return set()
+        from .access_control_admin import _direct_permission_codes
+        return _direct_permission_codes(db, identity.id, organization_id, branch_id)
+
+    # Legacy fallback is limited to accounts not yet linked to canonical Identity.
     stmt = select(Permission.code).join(
         RolePermission, RolePermission.permission_id == Permission.id
     ).join(Membership, Membership.role_id == RolePermission.role_id).where(
@@ -159,8 +171,20 @@ def create_or_assign_user(
             ))
         # Provision canonical Identity in the same transaction as the legacy
         # membership write; a failed bridge rolls back both changes.
-        from .identity_bootstrap import ensure_identity_for_user_in_session
-        ensure_identity_for_user_in_session(db, user.id)
+        from .identity_bootstrap import (
+            ensure_identity_for_user_in_session,
+            grant_explicit_legacy_membership_in_session,
+        )
+        identity_id = ensure_identity_for_user_in_session(db, user.id)
+        assigned_membership = db.scalar(select(Membership).where(
+            Membership.user_id == user.id,
+            Membership.organization_id == organization_id,
+            Membership.branch_id == target_branch_id,
+            Membership.role_id == role_id,
+        ))
+        grant_explicit_legacy_membership_in_session(
+            db, identity_id=identity_id, membership=assigned_membership,
+        )
         user_id = user.id
         role_code = role.code
     record_event(
@@ -215,6 +239,7 @@ def update_membership(
             raise UserAdminError("عضویت موردنظر در این کسب‌وکار پیدا نشد.")
         from .identity_bootstrap import (
             ensure_identity_for_user_in_session,
+            grant_explicit_legacy_membership_in_session,
             revoke_legacy_membership_grant_in_session,
         )
         identity_id = ensure_identity_for_user_in_session(db, membership.user_id)
@@ -319,6 +344,9 @@ def update_membership(
         # A role/scope change creates the new canonical assignment; a
         # deactivation remains suspended and a reactivation is not auto-granted.
         ensure_identity_for_user_in_session(db, membership.user_id)
+        grant_explicit_legacy_membership_in_session(
+            db, identity_id=identity_id, membership=membership,
+        )
         target_user_id = membership.user_id
         final_role_code = new_role.code
         final_active = membership.is_active

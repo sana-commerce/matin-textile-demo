@@ -116,6 +116,7 @@ def upgrade():
         ondelete="RESTRICT",
     )
     op.create_index("ix_journal_entries_fiscal_period_id", "journal_entries", ["fiscal_period_id"])
+    op.add_column("journal_entries", sa.Column("posting_txid", sa.BigInteger(), nullable=True))
 
     # Backfill a default Gregorian annual calendar for every existing organization,
     # covering every historical journal year (or the current year if there are none).
@@ -283,12 +284,16 @@ def upgrade():
                OR NEW.source_type IS DISTINCT FROM OLD.source_type
                OR NEW.source_id IS DISTINCT FROM OLD.source_id
                OR NEW.posted_at IS DISTINCT FROM OLD.posted_at
-               OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+               OR NEW.created_by IS DISTINCT FROM OLD.created_by
+               OR NEW.posting_txid IS DISTINCT FROM OLD.posting_txid THEN
                 RAISE EXCEPTION 'Posted journal entries are immutable; use a reversal or adjustment entry';
             END IF;
         END IF;
 
         IF NEW.status = 'posted' THEN
+            IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'posted' THEN
+                NEW.posting_txid := txid_current();
+            END IF;
             IF NEW.fiscal_period_id IS NULL THEN
                 SELECT p.id INTO NEW.fiscal_period_id
                 FROM fiscal_periods AS p
@@ -341,6 +346,7 @@ def upgrade():
         v_status varchar(20);
         v_entry_status varchar(20);
         v_period_id varchar(36);
+        v_posting_txid bigint;
     BEGIN
         IF TG_OP = 'UPDATE' OR TG_OP = 'DELETE' THEN
             SELECT status INTO v_entry_status FROM journal_entries WHERE id = OLD.journal_entry_id;
@@ -351,9 +357,13 @@ def upgrade():
                 RETURN OLD;
             END IF;
         END IF;
-        SELECT je.status, je.fiscal_period_id INTO v_entry_status, v_period_id
+        SELECT je.status, je.fiscal_period_id, je.posting_txid
+        INTO v_entry_status, v_period_id, v_posting_txid
         FROM journal_entries AS je WHERE je.id = NEW.journal_entry_id;
         IF v_entry_status = 'posted' THEN
+            IF v_posting_txid IS NULL OR v_posting_txid <> txid_current() THEN
+                RAISE EXCEPTION 'Posted journal lines may only be inserted in the original posting transaction';
+            END IF;
             SELECT status INTO v_status FROM fiscal_periods WHERE id = v_period_id FOR SHARE;
             IF v_status NOT IN ('open', 'reopened') THEN
                 RAISE EXCEPTION 'Fiscal period is not open for journal-line changes';
@@ -513,6 +523,7 @@ def downgrade():
     op.execute("DROP FUNCTION IF EXISTS sana_guard_journal_entry_fiscal_period()")
     op.execute("DROP TRIGGER IF EXISTS trg_fiscal_periods_no_overlap ON fiscal_periods")
     op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_overlap()")
+    op.drop_column("journal_entries", "posting_txid")
     op.drop_index("ix_journal_entries_fiscal_period_id", table_name="journal_entries")
     op.drop_constraint("fk_journal_entries_fiscal_period_id_fiscal_periods", "journal_entries", type_="foreignkey")
     op.drop_column("journal_entries", "fiscal_period_id")

@@ -643,6 +643,25 @@ def acknowledge_supplier_check_transfer(
         allocations = list(db.scalars(select(TreasuryCheckAllocation).where(
             TreasuryCheckAllocation.check_id == check.id
         ).with_for_update()))
+        active_total = 0
+        for allocation in allocations:
+            if allocation.target_type != "supplier_bill":
+                raise ValueError("Supplier transfer contains a non-payable allocation.")
+            bill = db.scalar(select(SupplierBill).where(
+                SupplierBill.id == allocation.target_id,
+                SupplierBill.organization_id == transfer.organization_id,
+                SupplierBill.supplier_account_id == supplier.id,
+                SupplierBill.currency == transfer.currency,
+                SupplierBill.status.in_({"posted", "partially_paid"}),
+            ).with_for_update())
+            if bill is None:
+                raise ValueError("An allocated supplier bill changed or is no longer open.")
+            reversed_amount = int(db.scalar(select(
+                func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0)
+            ).where(TreasuryCheckAllocationReversal.allocation_id == allocation.id)) or 0)
+            active_total += int(allocation.amount_minor) - reversed_amount
+        if active_total != int(transfer.amount_minor):
+            raise ValueError("Active supplier-bill allocations no longer match the transfer amount.")
         payment = SupplierPayment(
             organization_id=transfer.organization_id,
             supplier_account_id=supplier.id,
@@ -742,6 +761,8 @@ def record_supplier_check_transfer_bounce(
         ).with_for_update())
         if check is None or supplier is None or rule is None or payment is None:
             raise ValueError("Transfer settlement records are incomplete.")
+        if check.status != "endorsed" or check.current_custodian != f"supplier:{supplier.id}":
+            raise ValueError("Returned check must still be in the supplier custody stage.")
         if not transfer.settlement_journal_entry_id or not rule.received_check_account_id:
             raise ValueError("Original settlement journal or received-check account is missing.")
         account_ids = {rule.accounts_payable_account_id, rule.received_check_account_id}
@@ -845,8 +866,8 @@ def record_supplier_check_transfer_clear(
         check = db.scalar(select(TreasuryCheck).where(
             TreasuryCheck.id == transfer.check_id
         ).with_for_update())
-        if check is None or check.status != "endorsed":
-            raise ValueError("Check status is inconsistent with the acknowledged transfer.")
+        if check is None or check.status != "endorsed" or check.current_custodian != f"supplier:{transfer.supplier_account_id}":
+            raise ValueError("Check status or custody is inconsistent with the acknowledged transfer.")
         check.status = "cleared"
         check.current_custodian = "bank"
         transfer.status = "cleared"

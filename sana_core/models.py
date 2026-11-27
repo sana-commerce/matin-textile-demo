@@ -1,7 +1,7 @@
 """Initial shared identity, organization, session and audit data model."""
 from __future__ import annotations
 import uuid
-from sqlalchemy import BigInteger
+from sqlalchemy import BigInteger, LargeBinary
 from datetime import datetime, timezone
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -316,6 +316,40 @@ class BankStatementLine(Base):
     )
 
 
+
+
+class BankStatementImport(Base, TimestampMixin):
+    """Immutable uploaded bank statement file and its idempotency fingerprint."""
+    __tablename__ = "bank_statement_imports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    ledger_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    statement_id: Mapped[str] = mapped_column(
+        ForeignKey("bank_statements.id", ondelete="RESTRICT"), nullable=False, unique=True
+    )
+    source_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_format: Mapped[str] = mapped_column(String(12), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    raw_content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    parser_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_count: Mapped[int] = mapped_column(nullable=False)
+    import_status: Mapped[str] = mapped_column(String(20), default="imported", nullable=False)
+    imported_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "ledger_account_id", "content_sha256",
+            name="uq_bank_import_org_account_hash",
+        ),
+        CheckConstraint("content_size_bytes > 0", name="ck_bank_import_positive_size"),
+        CheckConstraint("row_count > 0", name="ck_bank_import_positive_rows"),
+        CheckConstraint("file_format IN ('csv', 'xlsx')", name="ck_bank_import_format"),
+    )
 
 class BankMatch(Base):
     """Positive-value allocation between a bank line and a posted treasury event."""

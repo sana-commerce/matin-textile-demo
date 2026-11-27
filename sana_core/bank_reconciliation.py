@@ -1029,7 +1029,7 @@ def calculate_bank_reconciliation_report(
                     "journal_line_id": journal_line_id,
                     "entry_no": entry.entry_no,
                     "entry_date": entry.entry_date.isoformat(),
-                    "description": journal_line.description,
+                    "description": item["line"].description,
                     "amount_minor": remaining,
                     "currency": statement.currency,
                 })

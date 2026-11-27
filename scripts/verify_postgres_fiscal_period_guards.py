@@ -7,8 +7,8 @@ from sqlalchemy import select, text
 
 from sana_core.db import session_scope
 from sana_core.models import (
-    FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, Organization,
-    PeriodCloseRun, PeriodReopenEvent, User,
+    FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount,
+    Organization, PeriodCloseRun, PeriodReopenEvent, User,
 )
 
 
@@ -35,6 +35,13 @@ def main():
         approver = User(username=f"period-approve-{suffix}", password_hash="test-hash")
         db.add_all([organization, requester, approver])
         db.flush()
+        bank_account = LedgerAccount(
+            organization_id=organization.id, code="FISCAL-BANK",
+            title="Fiscal test bank", account_type="asset", currency="IRR", is_active=True,
+        )
+        db.add(bank_account)
+        db.flush()
+        bank_account_id = bank_account.id
         calendar = FiscalCalendar(
             organization_id=organization.id, code="DEFAULT",
             name="Fiscal PostgreSQL Test", calendar_type="gregorian",
@@ -78,6 +85,11 @@ def main():
             "id": posted_id, "org": org_id, "entry_no": f"FISCAL-AUTO-{suffix}",
             "entry_date": now, "source_id": suffix, "posted_at": now,
         })
+        db.add(JournalLine(
+            journal_entry_id=posted_id, account_id=bank_account_id,
+            description="Line inserted in original posting transaction",
+            debit_minor=100, credit_minor=0, currency="IRR",
+        ))
     with session_scope() as db:
         assigned = db.get(JournalEntry, posted_id)
         if assigned is None or assigned.fiscal_period_id != period_id:
@@ -93,6 +105,18 @@ def main():
         with session_scope() as db:
             db.execute(text("DELETE FROM journal_entries WHERE id=:id"), {"id": posted_id})
     expect_database_rejection("Posted journal deletion", delete_posted_header, "Posted journal entries cannot be deleted")
+
+    def insert_late_posted_line():
+        with session_scope() as db:
+            db.add(JournalLine(
+                journal_entry_id=posted_id, account_id=bank_account_id,
+                description="Late line insertion", debit_minor=1,
+                credit_minor=0, currency="IRR",
+            ))
+    expect_database_rejection(
+        "Late posted journal-line insertion", insert_late_posted_line,
+        "original posting transaction",
+    )
 
     # A period cannot be closed without a completed, independently approved close run.
     def close_without_run():

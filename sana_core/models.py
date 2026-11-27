@@ -162,6 +162,86 @@ class LedgerAccount(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_ledger_account_org_code"),)
 
+class FiscalCalendar(Base, TimestampMixin):
+    __tablename__ = "fiscal_calendars"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    calendar_type: Mapped[str] = mapped_column(String(20), default="gregorian", nullable=False)
+    timezone_name: Mapped[str] = mapped_column(String(80), default="UTC", nullable=False)
+    year_start_month: Mapped[int] = mapped_column(default=1, nullable=False)
+    year_start_day: Mapped[int] = mapped_column(default=1, nullable=False)
+    is_default: Mapped[bool] = mapped_column(default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "code", name="uq_fiscal_calendar_org_code"),
+        CheckConstraint("calendar_type IN ('gregorian', 'jalali', 'custom')", name="ck_fiscal_calendar_type"),
+        CheckConstraint("year_start_month BETWEEN 1 AND 12", name="ck_fiscal_calendar_start_month"),
+        CheckConstraint("year_start_day BETWEEN 1 AND 31", name="ck_fiscal_calendar_start_day"),
+    )
+
+
+class FiscalPeriod(Base, TimestampMixin):
+    __tablename__ = "fiscal_periods"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    calendar_id: Mapped[str] = mapped_column(ForeignKey("fiscal_calendars.id", ondelete="RESTRICT"), nullable=False, index=True)
+    period_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    period_type: Mapped[str] = mapped_column(String(20), default="annual", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
+    close_version: Mapped[int] = mapped_column(default=0, nullable=False)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    __table_args__ = (
+        UniqueConstraint("calendar_id", "period_code", name="uq_fiscal_period_calendar_code"),
+        CheckConstraint("start_date <= end_date", name="ck_fiscal_period_date_range"),
+        CheckConstraint("period_type IN ('monthly', 'quarterly', 'annual', 'opening', 'adjustment')", name="ck_fiscal_period_type"),
+        CheckConstraint("status IN ('open', 'soft_close', 'closing', 'closed', 'reopened')", name="ck_fiscal_period_status"),
+        CheckConstraint("close_version >= 0", name="ck_fiscal_period_close_version"),
+    )
+
+
+class PeriodCloseRun(Base):
+    __tablename__ = "period_close_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    fiscal_period_id: Mapped[str] = mapped_column(ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False, index=True)
+    close_version: Mapped[int] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    checks_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    trial_balance_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    snapshot_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("fiscal_period_id", "close_version", name="uq_period_close_version"),
+        CheckConstraint("close_version > 0", name="ck_period_close_positive_version"),
+        CheckConstraint("status IN ('completed', 'failed')", name="ck_period_close_status"),
+    )
+
+
+class PeriodReopenEvent(Base):
+    __tablename__ = "period_reopen_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
+    fiscal_period_id: Mapped[str] = mapped_column(ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False, index=True)
+    close_run_id: Mapped[str | None] = mapped_column(ForeignKey("period_close_runs.id", ondelete="RESTRICT"))
+    request_reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    requested_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_period_reopen_status"),
+    )
+
+
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -169,6 +249,7 @@ class JournalEntry(Base):
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
     entry_no: Mapped[str] = mapped_column(String(60), nullable=False)
     entry_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    fiscal_period_id: Mapped[str | None] = mapped_column(ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
     source_type: Mapped[str | None] = mapped_column(String(80))

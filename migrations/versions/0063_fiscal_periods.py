@@ -291,7 +291,9 @@ def upgrade():
         END IF;
 
         IF NEW.status = 'posted' THEN
-            IF TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'posted' THEN
+            IF TG_OP = 'INSERT' THEN
+                NEW.posting_txid := txid_current();
+            ELSIF OLD.status IS DISTINCT FROM 'posted' THEN
                 NEW.posting_txid := txid_current();
             END IF;
             IF NEW.fiscal_period_id IS NULL THEN

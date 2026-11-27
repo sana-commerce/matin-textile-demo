@@ -341,9 +341,52 @@ class ThirdPartyAccountingRule(Base, TimestampMixin):
     expense_account_id: Mapped[str] = mapped_column(
         ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
     )
+    cash_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
+    bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     __table_args__ = (
         UniqueConstraint("organization_id", "currency", name="uq_third_party_rule_org_currency"),
+    )
+
+
+class ThirdPartyPayment(Base, TimestampMixin):
+    """Cash/bank payment made against one or more third-party obligations."""
+    __tablename__ = "third_party_payments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    payee_account_id: Mapped[str] = mapped_column(
+        ForeignKey("third_party_payee_accounts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    payment_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    payment_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    method: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="posted", nullable=False)
+    accounting_journal_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    memo: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "payment_no", name="uq_third_party_payment_org_no"),
+    )
+
+
+class ThirdPartyPaymentAllocation(Base):
+    __tablename__ = "third_party_payment_allocations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    payment_id: Mapped[str] = mapped_column(
+        ForeignKey("third_party_payments.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    obligation_id: Mapped[str] = mapped_column(
+        ForeignKey("third_party_obligations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("payment_id", "obligation_id", name="uq_third_party_payment_obligation"),
     )
 
 

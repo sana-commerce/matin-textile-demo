@@ -7,7 +7,7 @@ from sana_core.db import session_scope
 from sana_core.models import (
     BankMatch, BankStatement, BankStatementLine, JournalEntry, JournalLine,
     BankReconciliationAdjustment, LedgerAccount, Organization, TreasuryCheck,
-    TreasuryCheckEvent, User, Membership, Role,
+    TreasuryCheckEvent, User, Membership, Role, Permission, RolePermission,
 )
 from sana_core.bank_reconciliation import (
     BankReconciliationError, add_bank_statement_line, calculate_bank_reconciliation_report,
@@ -47,16 +47,33 @@ def main():
         requester = User(username=f"bank-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"bank-approve-{suffix}", password_hash="test-hash")
         reverser = User(username=f"bank-reverse-{suffix}", password_hash="test-hash")
+        unprivileged = User(username=f"bank-unprivileged-{suffix}", password_hash="test-hash")
         role = Role(code=f"BANK-ROLE-{suffix}", title="Bank adjustment test")
-        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver, reverser, role])
+        unprivileged_role = Role(code=f"BANK-NO-PERM-{suffix}", title="No bank adjustment permission")
+        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver, reverser, unprivileged, role, unprivileged_role])
         db.flush()
+        required_permissions = {
+            "bank_adjustment.view", "bank_adjustment.request",
+            "bank_adjustment.approve", "bank_adjustment.reject",
+            "bank_adjustment.reverse",
+        }
+        permission_rows = list(db.scalars(select(Permission).where(
+            Permission.code.in_(required_permissions)
+        )))
+        if {row.code for row in permission_rows} != required_permissions:
+            raise AssertionError("Bank adjustment permission migration did not register every required permission.")
+        db.add_all([
+            RolePermission(role_id=role.id, permission_id=permission.id)
+            for permission in permission_rows
+        ])
         db.add_all([
             Membership(user_id=requester.id, organization_id=org.id, role_id=role.id, is_active=True),
             Membership(user_id=approver.id, organization_id=org.id, role_id=role.id, is_active=True),
             Membership(user_id=reverser.id, organization_id=org.id, role_id=role.id, is_active=True),
+            Membership(user_id=unprivileged.id, organization_id=org.id, role_id=unprivileged_role.id, is_active=True),
         ])
         bank_id, clearing_id, adjustment_bank_id, expense_id, org_id = bank.id, clearing.id, adjustment_bank.id, expense.id, org.id
-        requester_id, approver_id, reverser_id = requester.id, approver.id, reverser.id
+        requester_id, approver_id, reverser_id, unprivileged_id = requester.id, approver.id, reverser.id, unprivileged.id
         event_ids = []
         for index, amount in enumerate((600, 400), start=1):
             check = TreasuryCheck(
@@ -305,6 +322,17 @@ def main():
         statement_id=adjustment_statement, line_number=1, transaction_date=later2,
         description="Bank service fee", amount_minor=-20, currency="IRR",
     )
+    try:
+        request_bank_reconciliation_adjustment(
+            statement_id=adjustment_statement, statement_line_id=fee_line,
+            offset_account_id=expense_id, amount_minor=20, bank_effect="decrease",
+            reason_code="bank_fee", description="Unauthorized bank fee request",
+            requested_by=unprivileged_id,
+        )
+    except BankReconciliationError:
+        pass
+    else:
+        raise AssertionError("Active membership without bank-adjustment permission was accepted.")
     adjustment_id = request_bank_reconciliation_adjustment(
         statement_id=adjustment_statement, statement_line_id=fee_line,
         offset_account_id=expense_id, amount_minor=20, bank_effect="decrease",

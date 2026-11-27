@@ -155,25 +155,37 @@ def upgrade():
             "calendar_type": calendar_type, "timezone_name": timezone_name, "now": now,
         })
         for year in range(first_year, last_year + 1):
-            period_id = _id()
-            if is_persian:
-                start_date = jdatetime.date(year, 1, 1).togregorian()
-                end_date = jdatetime.date(year + 1, 1, 1).togregorian() - timedelta(days=1)
-                code, title = f"JY-{year}", f"سال مالی {year}"
-            else:
-                start_date, end_date = date(year, 1, 1), date(year, 12, 31)
-                code, title = f"FY-{year}", f"Fiscal year {year}"
-            connection.execute(sa.text("""
-                INSERT INTO fiscal_periods
-                (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
-                 period_type, status, version, close_version, created_at, updated_at)
-                VALUES (:id, :organization_id, :calendar_id, :code, :name, :title, :start_date, :end_date,
-                        'annual', 'open', 1, 0, :now, :now)
-            """), {
-                "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
-                "code": code, "name": title, "title": title,
-                "start_date": start_date, "end_date": end_date, "now": now,
-            })
+            for month in range(1, 13):
+                period_id = _id()
+                if is_persian:
+                    start_date = jdatetime.date(year, month, 1).togregorian()
+                    if month == 12:
+                        next_start = jdatetime.date(year + 1, 1, 1).togregorian()
+                    else:
+                        next_start = jdatetime.date(year, month + 1, 1).togregorian()
+                    end_date = next_start - timedelta(days=1)
+                    code = f"{year:04d}-{month:02d}"
+                    title = f"{year:04d}-{month:02d}"
+                else:
+                    start_date = date(year, month, 1)
+                    if month == 12:
+                        next_start = date(year + 1, 1, 1)
+                    else:
+                        next_start = date(year, month + 1, 1)
+                    end_date = next_start - timedelta(days=1)
+                    code = f"{year:04d}-{month:02d}"
+                    title = code
+                connection.execute(sa.text("""
+                    INSERT INTO fiscal_periods
+                    (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
+                     period_type, status, version, close_version, created_at, updated_at)
+                    VALUES (:id, :organization_id, :calendar_id, :code, :name, :title, :start_date, :end_date,
+                            'monthly', 'open', 1, 0, :now, :now)
+                """), {
+                    "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
+                    "code": code, "name": title, "title": title,
+                    "start_date": start_date, "end_date": end_date, "now": now,
+                })
         connection.execute(sa.text("""
             UPDATE journal_entries AS entry
             SET fiscal_period_id = period.id

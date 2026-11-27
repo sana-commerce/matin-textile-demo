@@ -90,11 +90,14 @@ def main():
             "id": posted_id, "org": org_id, "entry_no": f"FISCAL-AUTO-{suffix}",
             "entry_date": now, "source_id": suffix, "posted_at": now,
         })
-        db.add(JournalLine(
+        posted_line = JournalLine(
             journal_entry_id=posted_id, account_id=bank_account_id,
             description="Line inserted in original posting transaction",
             debit_minor=100, credit_minor=0, currency="IRR",
-        ))
+        )
+        db.add(posted_line)
+        db.flush()
+        posted_line_id = posted_line.id
     with session_scope() as db:
         assigned = db.get(JournalEntry, posted_id)
         if assigned is None or assigned.fiscal_period_id != period_id:
@@ -180,6 +183,17 @@ def main():
             db.execute(text("UPDATE journal_entries SET status='posted', posted_at=:now WHERE id=:id"),
                        {"now": now, "id": draft_id})
     expect_database_rejection("Promoting draft in closed period", promote_closed_draft, "Fiscal period is not open for posting")
+
+    def mutate_posted_line():
+        with session_scope() as db:
+            db.execute(text("UPDATE journal_lines SET description='tampered' WHERE id=:id"),
+                       {"id": posted_line_id})
+    expect_database_rejection("Posted journal-line mutation", mutate_posted_line, "Posted journal lines are immutable")
+
+    def delete_posted_line():
+        with session_scope() as db:
+            db.execute(text("DELETE FROM journal_lines WHERE id=:id"), {"id": posted_line_id})
+    expect_database_rejection("Posted journal-line deletion", delete_posted_line, "Posted journal lines are immutable")
 
     # Reopen requires a pending event and a different approver, then posting is permitted again.
     reopen_id = str(uuid.uuid4())

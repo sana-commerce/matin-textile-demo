@@ -393,12 +393,20 @@ def confirm_bank_match_allocation(
             JournalLine.journal_entry_id == journal.id,
             JournalLine.account_id == account.id,
         )))
-        if not bank_lines:
-            raise BankReconciliationError("Journal entry does not post to this statement's bank account.")
-        gl_signed = sum(int(row.debit_minor) - int(row.credit_minor) for row in bank_lines)
+        if len(bank_lines) != 1:
+            raise BankReconciliationError("Treasury event matching requires exactly one bank-account journal line.")
+        bank_journal_line = bank_lines[0]
+        gl_signed = int(bank_journal_line.debit_minor) - int(bank_journal_line.credit_minor)
         expected_signed = _signed_event_amount(event, check)
         if gl_signed != expected_signed:
             raise BankReconciliationError("Posted bank-account movement does not agree with the treasury event.")
+        other_line_match = db.scalar(select(BankMatch.id).where(
+            BankMatch.journal_line_id == bank_journal_line.id,
+            BankMatch.status == "active",
+            BankMatch.treasury_event_id != event.id,
+        ))
+        if other_line_match is not None:
+            raise BankReconciliationError("This ledger line is already used by another bank match workflow.")
         if (line.amount_minor > 0) != (expected_signed > 0):
             raise BankReconciliationError("Bank line direction does not agree with the treasury event.")
         line_used = int(db.scalar(select(
@@ -427,6 +435,7 @@ def confirm_bank_match_allocation(
         match = BankMatch(
             bank_statement_line_id=line.id,
             treasury_event_id=event.id,
+            journal_line_id=bank_journal_line.id,
             amount_minor=amount,
             status="active",
             matched_at=now,
@@ -714,3 +723,113 @@ def import_bank_statement_file(
         raise BankReconciliationError(
             "The file or statement reference conflicts with an existing import."
         ) from exc
+
+
+def confirm_bank_ledger_line_allocation(
+    *,
+    line_id: str,
+    journal_line_id: str,
+    amount_minor: int,
+    matched_by: str | None = None,
+) -> str:
+    """Allocate a bank statement movement directly to a posted GL bank-account line."""
+    amount = int(amount_minor)
+    if amount <= 0:
+        raise BankReconciliationError("Bank match allocation must be positive.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        line = db.scalar(select(BankStatementLine).where(
+            BankStatementLine.id == line_id
+        ).with_for_update())
+        if line is None:
+            raise BankReconciliationError("Bank statement line was not found.")
+        if line.match_status == "ignored":
+            raise BankReconciliationError("An ignored bank line cannot receive a match allocation.")
+        if line.matched_treasury_event_id is not None:
+            raise BankReconciliationError("Legacy one-to-one matching already occupies this bank line.")
+        statement = db.scalar(select(BankStatement).where(
+            BankStatement.id == line.statement_id
+        ).with_for_update())
+        if statement is None or statement.status != "draft":
+            raise BankReconciliationError("Statement is not open for reconciliation.")
+        journal_line = db.scalar(select(JournalLine).where(
+            JournalLine.id == journal_line_id
+        ).with_for_update())
+        if journal_line is None:
+            raise BankReconciliationError("Ledger journal line was not found.")
+        entry = db.scalar(select(JournalEntry).where(
+            JournalEntry.id == journal_line.journal_entry_id
+        ).with_for_update())
+        account = db.scalar(select(LedgerAccount).where(
+            LedgerAccount.id == journal_line.account_id
+        ).with_for_update())
+        if entry is None or entry.organization_id != statement.organization_id or entry.status != "posted":
+            raise BankReconciliationError("Only a posted journal entry in this organization can be reconciled.")
+        if account is None or account.id != statement.ledger_account_id:
+            raise BankReconciliationError("Ledger line must belong to this statement's bank account.")
+        if account.organization_id != statement.organization_id or account.account_type != "asset" or not account.is_active:
+            raise BankReconciliationError("Ledger line account must be an active bank asset in this organization.")
+        if account.currency != statement.currency or journal_line.currency != statement.currency or line.currency != statement.currency:
+            raise BankReconciliationError("Statement, bank line and ledger account currencies must match.")
+        signed_amount = int(journal_line.debit_minor) - int(journal_line.credit_minor)
+        if signed_amount == 0:
+            raise BankReconciliationError("A zero-value ledger line cannot be reconciled.")
+        if (line.amount_minor > 0) != (signed_amount > 0):
+            raise BankReconciliationError("Bank line direction does not agree with the ledger posting.")
+        event_match = db.scalar(select(BankMatch.id).where(
+            BankMatch.journal_line_id == journal_line.id,
+            BankMatch.status == "active",
+            BankMatch.treasury_event_id.is_not(None),
+        ))
+        if event_match is not None:
+            raise BankReconciliationError("This ledger line is already reconciled through a treasury event.")
+        line_used = int(db.scalar(select(
+            func.coalesce(func.sum(BankMatch.amount_minor), 0)
+        ).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.status == "active",
+        )) or 0)
+        ledger_used = int(db.scalar(select(
+            func.coalesce(func.sum(BankMatch.amount_minor), 0)
+        ).where(
+            BankMatch.journal_line_id == journal_line.id,
+            BankMatch.status == "active",
+        )) or 0)
+        if line_used + amount > abs(int(line.amount_minor)):
+            raise BankReconciliationError("Bank line would be over-allocated.")
+        if ledger_used + amount > abs(signed_amount):
+            raise BankReconciliationError("Ledger journal line would be over-allocated.")
+        active_pair = db.scalar(select(BankMatch.id).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.journal_line_id == journal_line.id,
+            BankMatch.status == "active",
+        ))
+        if active_pair is not None:
+            raise BankReconciliationError("This bank line and ledger line already have an active match.")
+        match = BankMatch(
+            bank_statement_line_id=line.id,
+            treasury_event_id=None,
+            journal_line_id=journal_line.id,
+            amount_minor=amount,
+            status="active",
+            matched_at=now,
+            matched_by=matched_by,
+        )
+        db.add(match)
+        db.flush()
+        if line_used + amount == abs(int(line.amount_minor)):
+            line.match_status = "matched"
+        else:
+            line.match_status = "unmatched"
+        db.add(AuditEvent(
+            organization_id=statement.organization_id,
+            actor_user_id=matched_by,
+            event_code="finance.bank_statement.ledger_line_matched",
+            entity_type="bank_match",
+            entity_id=match.id,
+            details={
+                "line_id": line.id, "journal_line_id": journal_line.id,
+                "journal_entry_id": entry.id, "amount_minor": amount,
+            },
+        ))
+        return match.id

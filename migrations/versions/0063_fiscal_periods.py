@@ -266,6 +266,9 @@ def upgrade():
         v_status varchar(20);
         v_entry_date date;
     BEGIN
+        IF TG_OP = 'DELETE' AND OLD.status = 'posted' THEN
+            RAISE EXCEPTION 'Posted journal entries cannot be deleted; use a reversal entry';
+        END IF;
         IF TG_OP = 'UPDATE' AND OLD.status = 'posted' THEN
             IF NEW.status <> 'posted'
                OR NEW.organization_id IS DISTINCT FROM OLD.organization_id
@@ -275,7 +278,9 @@ def upgrade():
                OR NEW.entry_no IS DISTINCT FROM OLD.entry_no
                OR NEW.description IS DISTINCT FROM OLD.description
                OR NEW.source_type IS DISTINCT FROM OLD.source_type
-               OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
+               OR NEW.source_id IS DISTINCT FROM OLD.source_id
+               OR NEW.posted_at IS DISTINCT FROM OLD.posted_at
+               OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
                 RAISE EXCEPTION 'Posted journal entries are immutable; use a reversal or adjustment entry';
             END IF;
         END IF;
@@ -323,7 +328,7 @@ def upgrade():
     """)
     op.execute("""
     CREATE TRIGGER trg_journal_entries_fiscal_period_guard
-    BEFORE INSERT OR UPDATE ON journal_entries
+    BEFORE INSERT OR UPDATE OR DELETE ON journal_entries
     FOR EACH ROW EXECUTE FUNCTION sana_guard_journal_entry_fiscal_period();
     """)
     op.execute("""
@@ -381,7 +386,120 @@ def upgrade():
     """)
 
 
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_fiscal_period_state()
+    RETURNS trigger AS $state$
+    BEGIN
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.status <> 'open' OR NEW.close_version <> 0 THEN
+                RAISE EXCEPTION 'New fiscal periods must begin open and unclosed';
+            END IF;
+            RETURN NEW;
+        END IF;
+        IF NEW.status = 'closed' AND OLD.status <> 'closed' THEN
+            IF NEW.close_version <> OLD.close_version + 1 OR NOT EXISTS (
+                SELECT 1 FROM period_close_runs AS run
+                WHERE run.fiscal_period_id = OLD.id
+                  AND run.close_version = NEW.close_version
+                  AND run.status = 'completed'
+                  AND run.completed_at IS NOT NULL
+                  AND run.requested_by IS NOT NULL
+                  AND run.approved_by IS NOT NULL
+                  AND run.requested_by <> run.approved_by
+            ) THEN
+                RAISE EXCEPTION 'A completed independently approved close run is required';
+            END IF;
+        ELSIF OLD.status = 'closed' AND NEW.status = 'reopened' THEN
+            IF NOT EXISTS (
+                SELECT 1 FROM period_reopen_events AS event
+                WHERE event.fiscal_period_id = OLD.id
+                  AND event.status = 'approved'
+                  AND event.decided_by IS NOT NULL
+                  AND event.decided_at IS NOT NULL
+                  AND event.decided_by <> event.requested_by
+                  AND event.close_run_id = (
+                      SELECT run.id FROM period_close_runs AS run
+                      WHERE run.fiscal_period_id = OLD.id
+                        AND run.close_version = OLD.close_version
+                  )
+            ) THEN
+                RAISE EXCEPTION 'An independently approved reopen event is required';
+            END IF;
+        ELSIF OLD.status = 'closed' AND NEW.status <> 'closed' THEN
+            RAISE EXCEPTION 'Closed fiscal periods must use the approved reopen workflow';
+        END IF;
+        RETURN NEW;
+    END;
+    $state$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_fiscal_period_state_guard
+    BEFORE INSERT OR UPDATE OF status, close_version ON fiscal_periods
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_fiscal_period_state();
+    """)
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_period_close_run_immutable()
+    RETURNS trigger AS $close$
+    BEGIN
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.status = 'completed' AND (
+                NEW.requested_by IS NULL OR NEW.approved_by IS NULL
+                OR NEW.requested_by = NEW.approved_by OR NEW.completed_at IS NULL
+            ) THEN
+                RAISE EXCEPTION 'Completed period close requires independent approval';
+            END IF;
+            RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'Period close runs are immutable';
+    END;
+    $close$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_period_close_runs_immutable
+    BEFORE INSERT OR UPDATE OR DELETE ON period_close_runs
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_period_close_run_immutable();
+    """)
+    op.execute("""
+    CREATE OR REPLACE FUNCTION sana_guard_period_reopen_event()
+    RETURNS trigger AS $reopen$
+    BEGIN
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.status <> 'pending' OR length(trim(NEW.request_reason)) = 0 THEN
+                RAISE EXCEPTION 'Period reopen events must begin pending with a reason';
+            END IF;
+            RETURN NEW;
+        END IF;
+        IF TG_OP = 'UPDATE' AND OLD.status = 'pending'
+           AND NEW.status IN ('approved', 'rejected')
+           AND NEW.organization_id = OLD.organization_id
+           AND NEW.fiscal_period_id = OLD.fiscal_period_id
+           AND NEW.close_run_id IS NOT DISTINCT FROM OLD.close_run_id
+           AND NEW.request_reason = OLD.request_reason
+           AND NEW.requested_by = OLD.requested_by
+           AND NEW.requested_at = OLD.requested_at
+           AND NEW.decided_by IS NOT NULL
+           AND NEW.decided_at IS NOT NULL
+           AND NEW.decided_by <> NEW.requested_by THEN
+            RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'Period reopen events are append-only and may be decided only once';
+    END;
+    $reopen$ LANGUAGE plpgsql;
+    """)
+    op.execute("""
+    CREATE TRIGGER trg_period_reopen_events_append_only
+    BEFORE INSERT OR UPDATE OR DELETE ON period_reopen_events
+    FOR EACH ROW EXECUTE FUNCTION sana_guard_period_reopen_event();
+    """)
+
+
 def downgrade():
+    op.execute("DROP TRIGGER IF EXISTS trg_period_reopen_events_append_only ON period_reopen_events")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_period_reopen_event()")
+    op.execute("DROP TRIGGER IF EXISTS trg_period_close_runs_immutable ON period_close_runs")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_period_close_run_immutable()")
+    op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_state_guard ON fiscal_periods")
+    op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_state()")
     op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_definition_guard ON fiscal_periods")
     op.execute("DROP TRIGGER IF EXISTS trg_fiscal_period_organization_guard ON fiscal_periods")
     op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_organization()")

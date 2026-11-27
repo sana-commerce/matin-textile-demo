@@ -560,11 +560,11 @@ MAX_BANK_STATEMENT_ROWS = 100_000
 BANK_STATEMENT_PARSER_VERSION = "1"
 
 
-def _parse_statement_date(value) -> datetime:
+def _parse_statement_date(value, default_timezone=timezone.utc) -> datetime:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=default_timezone)
     if isinstance(value, date):
-        return datetime.combine(value, time.min, tzinfo=timezone.utc)
+        return datetime.combine(value, time.min, tzinfo=default_timezone)
     text = str(value or "").strip()
     if not text:
         raise BankReconciliationError("A transaction date is required in every imported row.")
@@ -572,10 +572,10 @@ def _parse_statement_date(value) -> datetime:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         try:
-            parsed = datetime.combine(date.fromisoformat(text), time.min, tzinfo=timezone.utc)
+            parsed = datetime.combine(date.fromisoformat(text), time.min, tzinfo=default_timezone)
         except ValueError as exc:
             raise BankReconciliationError(f"Unsupported transaction date: {text}") from exc
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=default_timezone)
 
 
 def _read_statement_rows(
@@ -584,6 +584,7 @@ def _read_statement_rows(
     column_map: dict[str, str],
     default_currency: str,
     sheet_name: str | None = None,
+    default_timezone=timezone.utc,
 ) -> list[dict]:
     required = {"transaction_date", "description", "amount_minor"}
     if not required.issubset(column_map):
@@ -659,8 +660,8 @@ def _read_statement_rows(
                 raise ValueError("bank reference exceeds 160 characters")
             parsed_rows.append({
                 "line_number": len(parsed_rows) + 1,
-                "transaction_date": _parse_statement_date(source.get(column_map["transaction_date"])),
-                "value_date": _parse_statement_date(source.get(value_date_key)) if value_date_key and source.get(value_date_key) not in (None, "") else None,
+                "transaction_date": _parse_statement_date(source.get(column_map["transaction_date"]), default_timezone),
+                "value_date": _parse_statement_date(source.get(value_date_key), default_timezone) if value_date_key and source.get(value_date_key) not in (None, "") else None,
                 "description": description,
                 "amount_minor": amount_value,
                 "currency": currency,
@@ -716,7 +717,9 @@ def import_bank_statement_file(
     if extension not in {"csv", "xlsx"}:
         raise BankReconciliationError("Only .csv and .xlsx files can be imported.")
     file_hash = hashlib.sha256(raw).hexdigest()
-    rows = _read_statement_rows(raw, extension, column_map, currency, sheet_name)
+    rows = _read_statement_rows(
+        raw, extension, column_map, currency, sheet_name, statement_date.tzinfo
+    )
     period_start = period_start or min(row["transaction_date"] for row in rows)
     if any(not (_utc_comparable(period_start).date() <= _utc_comparable(row["transaction_date"]).date() <= _utc_comparable(statement_date).date()) for row in rows):
         raise BankReconciliationError("Imported transaction dates must fall within the stored statement period.")

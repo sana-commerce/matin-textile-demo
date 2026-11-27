@@ -248,6 +248,27 @@ def main():
             raise AssertionError("A ledger account hierarchy cycle was unexpectedly accepted")
 
     with Session(engine) as db:
+        self_parent = LedgerAccount(
+            organization_id=org_b_id, code=f"SELF-{suffix}",
+            title="Self parent", account_type="asset", currency="IRR",
+        )
+        db.add(self_parent)
+        db.flush()
+        self_parent_id = self_parent.id
+        try:
+            db.execute(
+                update(LedgerAccount)
+                .where(LedgerAccount.id == self_parent_id)
+                .values(parent_id=self_parent_id)
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A ledger account was unexpectedly allowed to parent itself")
+
+    with Session(engine) as db:
         try:
             db.execute(
                 update(LedgerAccount)

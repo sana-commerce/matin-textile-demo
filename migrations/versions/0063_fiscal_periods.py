@@ -123,89 +123,90 @@ def upgrade():
     # The full organization/calendar/year backfill runs in online migration mode.
     if not context.is_offline_mode():
         connection = op.get_bind()
-            organizations = connection.execute(sa.text(
-                "SELECT id, COALESCE(default_locale, '') FROM organizations"
-            )).all()
-            now = datetime.now(timezone.utc)
-            for organization_id, default_locale in organizations:
-                is_persian = str(default_locale).lower().startswith("fa")
-                timezone_name = "Asia/Tehran" if is_persian else "UTC"
-                calendar_type = "jalali" if is_persian else "gregorian"
-                local_today = now.astimezone(ZoneInfo(timezone_name)).date()
-                min_date, max_date = connection.execute(sa.text("""
-                    SELECT MIN((entry_date AT TIME ZONE :timezone_name)::date),
-                           MAX((entry_date AT TIME ZONE :timezone_name)::date)
-                    FROM journal_entries
-                    WHERE organization_id = :organization_id
-                """), {"organization_id": organization_id, "timezone_name": timezone_name}).one()
-                min_date = min_date or local_today
-                max_date = max_date or local_today
-                if is_persian:
-                    first_year = jdatetime.date.fromgregorian(date=min_date).year
-                    last_year = jdatetime.date.fromgregorian(date=max_date).year
-                else:
-                    first_year, last_year = min_date.year, max_date.year
-                calendar_id = _id()
-                connection.execute(sa.text("""
-                    INSERT INTO fiscal_calendars
-                    (id, organization_id, code, name, calendar_type, timezone_name,
-                     year_start_month, year_start_day, is_default, is_active, created_at, updated_at)
-                    VALUES (:id, :organization_id, 'DEFAULT', :name, :calendar_type,
-                            :timezone_name, 1, 1, TRUE, TRUE, :now, :now)
-                """), {
-                    "id": calendar_id, "organization_id": organization_id,
-                    "name": "تقویم مالی پیش‌فرض" if is_persian else "Default Gregorian Fiscal Calendar",
-                    "calendar_type": calendar_type, "timezone_name": timezone_name, "now": now,
-                })
-                for year in range(first_year, last_year + 1):
-                    for month in range(1, 13):
-                        period_id = _id()
-                        if is_persian:
-                            start_date = jdatetime.date(year, month, 1).togregorian()
-                            if month == 12:
-                                next_start = jdatetime.date(year + 1, 1, 1).togregorian()
-                            else:
-                                next_start = jdatetime.date(year, month + 1, 1).togregorian()
-                            end_date = next_start - timedelta(days=1)
-                            code = f"{year:04d}-{month:02d}"
-                            title = f"{year:04d}-{month:02d}"
+        organizations = connection.execute(sa.text(
+            "SELECT id, COALESCE(default_locale, '') FROM organizations"
+        )).all()
+        now = datetime.now(timezone.utc)
+        for organization_id, default_locale in organizations:
+            is_persian = str(default_locale).lower().startswith("fa")
+            timezone_name = "Asia/Tehran" if is_persian else "UTC"
+            calendar_type = "jalali" if is_persian else "gregorian"
+            local_today = now.astimezone(ZoneInfo(timezone_name)).date()
+            min_date, max_date = connection.execute(sa.text("""
+                SELECT MIN((entry_date AT TIME ZONE :timezone_name)::date),
+                       MAX((entry_date AT TIME ZONE :timezone_name)::date)
+                FROM journal_entries
+                WHERE organization_id = :organization_id
+            """), {"organization_id": organization_id, "timezone_name": timezone_name}).one()
+            min_date = min_date or local_today
+            max_date = max_date or local_today
+            if is_persian:
+                first_year = jdatetime.date.fromgregorian(date=min_date).year
+                last_year = jdatetime.date.fromgregorian(date=max_date).year
+            else:
+                first_year, last_year = min_date.year, max_date.year
+            calendar_id = _id()
+            connection.execute(sa.text("""
+                INSERT INTO fiscal_calendars
+                (id, organization_id, code, name, calendar_type, timezone_name,
+                 year_start_month, year_start_day, is_default, is_active, created_at, updated_at)
+                VALUES (:id, :organization_id, 'DEFAULT', :name, :calendar_type,
+                        :timezone_name, 1, 1, TRUE, TRUE, :now, :now)
+            """), {
+                "id": calendar_id, "organization_id": organization_id,
+                "name": "تقویم مالی پیش‌فرض" if is_persian else "Default Gregorian Fiscal Calendar",
+                "calendar_type": calendar_type, "timezone_name": timezone_name, "now": now,
+            })
+            for year in range(first_year, last_year + 1):
+                for month in range(1, 13):
+                    period_id = _id()
+                    if is_persian:
+                        start_date = jdatetime.date(year, month, 1).togregorian()
+                        if month == 12:
+                            next_start = jdatetime.date(year + 1, 1, 1).togregorian()
                         else:
-                            start_date = date(year, month, 1)
-                            if month == 12:
-                                next_start = date(year + 1, 1, 1)
-                            else:
-                                next_start = date(year, month + 1, 1)
-                            end_date = next_start - timedelta(days=1)
-                            code = f"{year:04d}-{month:02d}"
-                            title = code
-                        connection.execute(sa.text("""
-                            INSERT INTO fiscal_periods
-                            (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
-                             period_type, status, version, close_version, created_at, updated_at)
-                            VALUES (:id, :organization_id, :calendar_id, :code, :name, :title, :start_date, :end_date,
-                                    'monthly', 'open', 1, 0, :now, :now)
-                        """), {
-                            "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
-                            "code": code, "name": title, "title": title,
-                            "start_date": start_date, "end_date": end_date, "now": now,
-                        })
-                connection.execute(sa.text("""
-                    UPDATE journal_entries AS entry
-                    SET fiscal_period_id = period.id
-                    FROM fiscal_periods AS period
-                    JOIN fiscal_calendars AS calendar ON calendar.id = period.calendar_id
-                    WHERE entry.organization_id = :organization_id
-                      AND period.calendar_id = :calendar_id
-                      AND (entry.entry_date AT TIME ZONE calendar.timezone_name)::date
-                          BETWEEN period.start_date AND period.end_date
-                """), {"organization_id": organization_id, "calendar_id": calendar_id})
-        
-            remaining = connection.execute(sa.text(
-                "SELECT COUNT(*) FROM journal_entries WHERE fiscal_period_id IS NULL"
-            )).scalar_one()
-            if remaining:
-                raise RuntimeError(f"Fiscal-period backfill left {remaining} journal entries unassigned.")
+                            next_start = jdatetime.date(year, month + 1, 1).togregorian()
+                        end_date = next_start - timedelta(days=1)
+                        code = f"{year:04d}-{month:02d}"
+                        title = f"{year:04d}-{month:02d}"
+                    else:
+                        start_date = date(year, month, 1)
+                        if month == 12:
+                            next_start = date(year + 1, 1, 1)
+                        else:
+                            next_start = date(year, month + 1, 1)
+                        end_date = next_start - timedelta(days=1)
+                        code = f"{year:04d}-{month:02d}"
+                        title = code
+                    connection.execute(sa.text("""
+                        INSERT INTO fiscal_periods
+                        (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
+                         period_type, status, version, close_version, created_at, updated_at)
+                        VALUES (:id, :organization_id, :calendar_id, :code, :name, :title, :start_date, :end_date,
+                                'monthly', 'open', 1, 0, :now, :now)
+                    """), {
+                        "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
+                        "code": code, "name": title, "title": title,
+                        "start_date": start_date, "end_date": end_date, "now": now,
+                    })
+            connection.execute(sa.text("""
+                UPDATE journal_entries AS entry
+                SET fiscal_period_id = period.id
+                FROM fiscal_periods AS period
+                JOIN fiscal_calendars AS calendar ON calendar.id = period.calendar_id
+                WHERE entry.organization_id = :organization_id
+                  AND period.calendar_id = :calendar_id
+                  AND (entry.entry_date AT TIME ZONE calendar.timezone_name)::date
+                      BETWEEN period.start_date AND period.end_date
+            """), {"organization_id": organization_id, "calendar_id": calendar_id})
     
+        remaining = connection.execute(sa.text(
+            "SELECT COUNT(*) FROM journal_entries WHERE fiscal_period_id IS NULL"
+        )).scalar_one()
+        if remaining:
+            raise RuntimeError(f"Fiscal-period backfill left {remaining} journal entries unassigned.")
+
+
     op.alter_column("journal_entries", "fiscal_period_id", nullable=False)
 
     op.execute("""

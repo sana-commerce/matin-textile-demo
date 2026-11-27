@@ -358,8 +358,11 @@ class BankMatch(Base):
     bank_statement_line_id: Mapped[str] = mapped_column(
         ForeignKey("bank_statement_lines.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    treasury_event_id: Mapped[str] = mapped_column(
-        ForeignKey("treasury_check_events.id", ondelete="RESTRICT"), nullable=False, index=True
+    treasury_event_id: Mapped[str | None] = mapped_column(
+        ForeignKey("treasury_check_events.id", ondelete="RESTRICT"), index=True
+    )
+    journal_line_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_lines.id", ondelete="RESTRICT"), index=True
     )
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
@@ -371,6 +374,10 @@ class BankMatch(Base):
     __table_args__ = (
         CheckConstraint("amount_minor > 0", name="ck_bank_match_positive_amount"),
         CheckConstraint("status IN ('active', 'reversed')", name="ck_bank_match_status"),
+        CheckConstraint(
+            "treasury_event_id IS NOT NULL OR journal_line_id IS NOT NULL",
+            name="ck_bank_match_has_target",
+        ),
     )
 
 

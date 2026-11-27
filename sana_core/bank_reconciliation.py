@@ -913,6 +913,8 @@ def calculate_bank_reconciliation_report(
             ledger_item = ledger_by_id.get(journal_line_id)
             if bank_line is None or ledger_item is None:
                 raise BankReconciliationError("A bank match points outside this statement or posted ledger period.")
+            if not (period_start <= ledger_item["entry"].entry_date <= statement.statement_date):
+                raise BankReconciliationError("A matched ledger line falls outside the reconciliation period.")
             signed_gl = int(ledger_item["signed"])
             if amount <= 0 or signed_gl == 0:
                 raise BankReconciliationError("A bank match has an invalid allocation or zero ledger line.")
@@ -967,6 +969,8 @@ def calculate_bank_reconciliation_report(
         bank_movement = 0
         unmatched_bank_movement = 0
         for bank_line in bank_lines:
+            if not (period_start <= bank_line.transaction_date <= statement.statement_date):
+                raise BankReconciliationError("A bank statement line falls outside the reconciliation period.")
             signed = int(bank_line.amount_minor)
             bank_movement += signed
             matched = bank_matched[bank_line.id]
@@ -1013,6 +1017,9 @@ def calculate_bank_reconciliation_report(
         adjusted_bank = bank_closing + unmatched_ledger_movement
         adjusted_ledger = ledger_closing + unmatched_bank_movement
         difference = adjusted_bank - adjusted_ledger
+        opening_difference = int(statement.opening_balance_minor) - ledger_opening
+        fully_allocated = not unmatched_bank_items and not unmatched_ledger_items
+        report_status = "balanced" if difference == 0 and opening_difference == 0 and fully_allocated else "open"
         return {
             "statement_id": statement.id,
             "organization_id": statement.organization_id,
@@ -1030,12 +1037,13 @@ def calculate_bank_reconciliation_report(
                 "movement_minor": ledger_movement,
                 "closing_balance_minor": ledger_closing,
             },
+            "opening_balance_difference_minor": opening_difference,
             "unmatched_bank_movement_minor": unmatched_bank_movement,
             "unmatched_ledger_movement_minor": unmatched_ledger_movement,
             "adjusted_bank_balance_minor": adjusted_bank,
             "adjusted_ledger_balance_minor": adjusted_ledger,
             "adjusted_difference_minor": difference,
-            "status": "balanced" if difference == 0 else "open",
+            "status": report_status,
             "unmatched_bank_items": unmatched_bank_items,
             "unmatched_ledger_items": unmatched_ledger_items,
         }

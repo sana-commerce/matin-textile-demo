@@ -207,8 +207,7 @@ def create_access_wsgi_app():
             ).where(IdentityDelegation.organization_id == organization_id)
             if branch_id:
                 delegation_stmt = delegation_stmt.where(
-                    (IdentityDelegation.branch_id == branch_id)
-                    | (IdentityDelegation.scope_type == "organization")
+                    IdentityDelegation.branch_id == branch_id
                 )
             if not any(permissions[x] for x in (
                 "access.delegations.create", "access.delegations.approve",

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from .db import session_scope
 from .models import (
     AuditEvent,
     BankStatement,
     Branch,
     BankStatementLine,
+    BankMatch,
     JournalEntry,
     JournalLine,
     LedgerAccount,
@@ -331,3 +332,185 @@ def finalize_bank_statement(
             },
         ))
         return statement.id
+
+
+def confirm_bank_match_allocation(
+    *,
+    line_id: str,
+    treasury_event_id: str,
+    amount_minor: int,
+    matched_by: str | None = None,
+) -> str:
+    """Allocate part of a signed bank line to part of a posted treasury event.
+
+    Multiple active allocations may share a line or event. Positive amounts are
+    stored; direction is validated against the signed bank movement and GL posting.
+    """
+    amount = int(amount_minor)
+    if amount <= 0:
+        raise BankReconciliationError("Bank match allocation must be positive.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        line = db.scalar(
+            select(BankStatementLine).where(
+                BankStatementLine.id == line_id
+            ).with_for_update()
+        )
+        if line is None:
+            raise BankReconciliationError("Bank statement line was not found.")
+        statement = db.scalar(
+            select(BankStatement).where(
+                BankStatement.id == line.statement_id
+            ).with_for_update()
+        )
+        if statement is None or statement.status != "draft":
+            raise BankReconciliationError("Statement is not open for reconciliation.")
+        event = db.scalar(
+            select(TreasuryCheckEvent).where(
+                TreasuryCheckEvent.id == treasury_event_id
+            ).with_for_update()
+        )
+        if event is None:
+            raise BankReconciliationError("Treasury event was not found.")
+        check = db.scalar(
+            select(TreasuryCheck).where(
+                TreasuryCheck.id == event.check_id
+            ).with_for_update()
+        )
+        if check is None or check.organization_id != statement.organization_id:
+            raise BankReconciliationError("Treasury event belongs to another organization.")
+        if check.currency != statement.currency or line.currency != statement.currency:
+            raise BankReconciliationError("Check, statement and bank line currencies must match.")
+        if event.accounting_journal_entry_id is None:
+            raise BankReconciliationError("Treasury event must have a posted journal entry before bank matching.")
+        journal = db.scalar(
+            select(JournalEntry).where(
+                JournalEntry.id == event.accounting_journal_entry_id,
+                JournalEntry.organization_id == statement.organization_id,
+                JournalEntry.status == "posted",
+            )
+        )
+        if journal is None:
+            raise BankReconciliationError("Only a posted journal entry in this organization can be reconciled.")
+        account = db.scalar(
+            select(LedgerAccount).where(
+                LedgerAccount.id == statement.ledger_account_id,
+                LedgerAccount.organization_id == statement.organization_id,
+                LedgerAccount.is_active.is_(True),
+                LedgerAccount.account_type == "asset",
+                LedgerAccount.currency == statement.currency,
+            )
+        )
+        if account is None:
+            raise BankReconciliationError("Statement bank account is no longer eligible for reconciliation.")
+        bank_lines = list(db.scalars(select(JournalLine).where(
+            JournalLine.journal_entry_id == journal.id,
+            JournalLine.account_id == account.id,
+        )))
+        if not bank_lines:
+            raise BankReconciliationError("Journal entry does not post to this statement's bank account.")
+        gl_signed = sum(int(row.debit_minor) - int(row.credit_minor) for row in bank_lines)
+        expected_signed = _signed_event_amount(event, check)
+        if gl_signed != expected_signed:
+            raise BankReconciliationError("Posted bank-account movement does not agree with the treasury event.")
+        if (line.amount_minor > 0) != (expected_signed > 0):
+            raise BankReconciliationError("Bank line direction does not agree with the treasury event.")
+        line_used = int(db.scalar(select(
+            func.coalesce(func.sum(BankMatch.amount_minor), 0)
+        ).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.status == "active",
+        )) or 0)
+        event_used = int(db.scalar(select(
+            func.coalesce(func.sum(BankMatch.amount_minor), 0)
+        ).where(
+            BankMatch.treasury_event_id == event.id,
+            BankMatch.status == "active",
+        )) or 0)
+        if line_used + amount > abs(int(line.amount_minor)):
+            raise BankReconciliationError("Bank line would be over-allocated.")
+        if event_used + amount > abs(expected_signed):
+            raise BankReconciliationError("Treasury event would be over-allocated.")
+        existing = db.scalar(select(BankMatch).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.treasury_event_id == event.id,
+        ).with_for_update())
+        if existing is not None:
+            if existing.status == "active":
+                raise BankReconciliationError("This bank line and treasury event already have an active match.")
+            existing.amount_minor = amount
+            existing.status = "active"
+            existing.matched_at = now
+            existing.matched_by = matched_by
+            existing.reversed_at = None
+            existing.reversed_by = None
+            existing.reversal_reason = None
+            match = existing
+        else:
+            match = BankMatch(
+                bank_statement_line_id=line.id,
+                treasury_event_id=event.id,
+                amount_minor=amount,
+                status="active",
+                matched_at=now,
+                matched_by=matched_by,
+            )
+            db.add(match)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=statement.organization_id,
+            actor_user_id=matched_by,
+            event_code="finance.bank_statement.allocation_matched",
+            entity_type="bank_match",
+            entity_id=match.id,
+            details={
+                "line_id": line.id,
+                "treasury_event_id": event.id,
+                "amount_minor": amount,
+                "journal_entry_id": journal.id,
+            },
+        ))
+        return match.id
+
+
+def reverse_bank_match_allocation(
+    *,
+    match_id: str,
+    reason: str,
+    actor_user_id: str | None = None,
+) -> str:
+    explanation = reason.strip()
+    if not explanation:
+        raise BankReconciliationError("A reason is required to reverse a bank match.")
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        match = db.scalar(
+            select(BankMatch).where(BankMatch.id == match_id).with_for_update()
+        )
+        if match is None or match.status != "active":
+            raise BankReconciliationError("Only an active bank match can be reversed.")
+        line = db.scalar(
+            select(BankStatementLine).where(
+                BankStatementLine.id == match.bank_statement_line_id
+            ).with_for_update()
+        )
+        statement = db.scalar(
+            select(BankStatement).where(
+                BankStatement.id == line.statement_id
+            ).with_for_update()
+        ) if line is not None else None
+        if statement is None or statement.status != "draft":
+            raise BankReconciliationError("A finalized statement cannot be changed.")
+        match.status = "reversed"
+        match.reversed_at = now
+        match.reversed_by = actor_user_id
+        match.reversal_reason = explanation
+        db.add(AuditEvent(
+            organization_id=statement.organization_id,
+            actor_user_id=actor_user_id,
+            event_code="finance.bank_statement.allocation_reversed",
+            entity_type="bank_match",
+            entity_id=match.id,
+            details={"reason": explanation, "amount_minor": int(match.amount_minor)},
+        ))
+        return match.id

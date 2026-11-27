@@ -348,6 +348,15 @@ def main():
     if after_reversal["status"] != "open":
         raise AssertionError("Reversed bank adjustment incorrectly remained reconciled.")
 
+    # Remove generic GL-only matches from this disposable database so migration 0058
+    # can safely demonstrate its guarded downgrade without discarding user data.
+    with session_scope() as db:
+        generic_matches = list(db.scalars(select(BankMatch).where(
+            BankMatch.treasury_event_id.is_(None)
+        )))
+        for row in generic_matches:
+            db.delete(row)
+
     print("PostgreSQL many-to-many bank reconciliation allocation: passed")
 
 

@@ -99,6 +99,25 @@ def main():
         },
     )
 
+    # Date-only bank rows inherit the statement's local timezone (Iran UTC+03:30).
+    iran_tz = timezone(timedelta(hours=3, minutes=30))
+    iran_statement_date = datetime(2026, 11, 27, 0, 30, tzinfo=iran_tz)
+    local_date_csv = (
+        "date,description,amount_minor,currency\\n"
+        "2026-11-27,Local date deposit,10,IRR\\n"
+    ).encode("utf-8")
+    local_date_import = import_bank_statement_file(
+        organization_id=org_id, ledger_account_id=account_id,
+        statement_reference=f"LOCAL-{suffix}", statement_date=iran_statement_date,
+        currency="IRR", opening_balance_minor=0,
+        closing_balance_minor=10, source_filename="bank-local.csv",
+        raw_content=local_date_csv,
+        column_map={
+            "transaction_date": "date", "description": "description",
+            "amount_minor": "amount_minor", "currency": "currency",
+        },
+    )
+
     try:
         import_bank_statement_file(
             organization_id=org_id, ledger_account_id=account_id,
@@ -119,6 +138,9 @@ def main():
         persian_lines = list(db.scalars(select(BankStatementLine).where(
             BankStatementLine.statement_id == persian_import["statement_id"]
         )))
+        local_date_lines = list(db.scalars(select(BankStatementLine).where(
+            BankStatementLine.statement_id == local_date_import["statement_id"]
+        )))
         csv_lines = list(db.scalars(select(BankStatementLine).where(
             BankStatementLine.statement_id == imported["statement_id"]
         )))
@@ -131,9 +153,11 @@ def main():
             raise AssertionError("Original XLSX bytes were not preserved.")
         if persian_record.raw_content != persian_csv or len(persian_lines) != 1 or persian_lines[0].description != "واریز مشتری":
             raise AssertionError("Persian Windows-1256 CSV was not decoded and imported correctly.")
+        if len(local_date_lines) != 1 or local_date_lines[0].transaction_date.astimezone(iran_tz).date().isoformat() != "2026-11-27":
+            raise AssertionError("Date-only bank rows did not inherit the statement's local timezone.")
         if len(csv_lines) != 2 or csv_record.row_count != 2:
             raise AssertionError("CSV rows were not imported exactly.")
-        if statement_count != 3:
+        if statement_count != 4:
             raise AssertionError("Duplicate or invalid import created an extra statement.")
     print("PostgreSQL idempotent CSV/XLSX bank statement import: passed")
 

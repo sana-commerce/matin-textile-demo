@@ -13,7 +13,8 @@ from sana_core.fiscal_periods import (
 )
 from sana_core.models import (
     FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount,
-    Membership, Organization, PeriodCloseRun, PeriodReopenEvent, Role, User,
+    Membership, Organization, Permission, PeriodCloseRun, PeriodReopenEvent,
+    Role, RolePermission, User,
 )
 
 
@@ -46,8 +47,27 @@ def main():
         db.flush()
         manager_role = db.scalar(select(Role).where(Role.code == "organization_manager"))
         owner_role = db.scalar(select(Role).where(Role.code == "organization_owner"))
-        if manager_role is None or owner_role is None:
-            raise AssertionError("System owner and manager roles must exist.")
+        if manager_role is None:
+            raise AssertionError("System organization-manager role must be seeded by migration.")
+        if owner_role is None:
+            owner_role = Role(code="organization_owner", title="Test organization owner", is_system=True)
+            db.add(owner_role)
+            db.flush()
+        fiscal_codes = [
+            "fiscal_period.view", "fiscal_period.create", "fiscal_period.soft_close",
+            "fiscal_period.close.request", "fiscal_period.close.approve",
+            "fiscal_period.reopen.request", "fiscal_period.reopen.approve",
+            "fiscal_period.snapshot.view",
+        ]
+        fiscal_permissions = list(db.scalars(select(Permission).where(Permission.code.in_(fiscal_codes))))
+        existing_permission_ids = set(db.scalars(select(RolePermission.permission_id).where(
+            RolePermission.role_id == owner_role.id
+        )))
+        db.add_all([
+            RolePermission(role_id=owner_role.id, permission_id=permission.id)
+            for permission in fiscal_permissions if permission.id not in existing_permission_ids
+        ])
+        db.flush()
         db.add_all([
             Membership(user_id=requester.id, organization_id=organization.id,
                        role_id=manager_role.id, is_active=True),

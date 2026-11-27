@@ -1,12 +1,15 @@
 """PostgreSQL integration for many-to-many bank reconciliation allocations."""
 import uuid
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sana_core.db import session_scope
 from sana_core.models import (
     BankMatch, BankStatement, BankStatementLine, JournalEntry, JournalLine,
-    BankReconciliationAdjustment, LedgerAccount, Organization, TreasuryCheck,
+    BankReconciliationAdjustment, BankReconciliationSnapshot,
+    LedgerAccount, Organization, TreasuryCheck,
     TreasuryCheckEvent, User, Membership, Role, Permission, RolePermission,
 )
 from sana_core.bank_reconciliation import (
@@ -170,6 +173,35 @@ def main():
             raise AssertionError("Expected exactly three active bank match allocations.")
         if not any(row.status == "reversed" for row in rows):
             raise AssertionError("Reversal history was not preserved.")
+        snapshot = db.scalar(select(BankReconciliationSnapshot).where(
+            BankReconciliationSnapshot.statement_id == statement_id,
+            BankReconciliationSnapshot.snapshot_version == 1,
+        ))
+        if snapshot is None or snapshot.reconciliation_status != "balanced":
+            raise AssertionError("Finalized bank statement did not persist a balanced snapshot.")
+        expected_hash = hashlib.sha256(json.dumps(
+            snapshot.report_json, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        if snapshot.report_sha256 != expected_hash:
+            raise AssertionError("Bank reconciliation snapshot SHA-256 does not match its JSON payload.")
+        snapshot_id = snapshot.id
+
+    for operation in ("update", "delete"):
+        try:
+            with session_scope() as db:
+                if operation == "update":
+                    db.execute(update(BankReconciliationSnapshot).where(
+                        BankReconciliationSnapshot.id == snapshot_id
+                    ).values(reconciliation_status="open"))
+                else:
+                    db.execute(delete(BankReconciliationSnapshot).where(
+                        BankReconciliationSnapshot.id == snapshot_id
+                    ))
+        except Exception as exc:
+            if "Bank reconciliation snapshots are immutable" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"Bank reconciliation snapshot {operation} was not blocked by PostgreSQL.")
 
     report = calculate_bank_reconciliation_report(
         statement_id=statement_id, period_start=now - timedelta(days=1),
@@ -324,6 +356,12 @@ def main():
         raise AssertionError("Ignored bank exceptions or matched ledger movement were reported incorrectly.")
     if open_report["exception_adjusted_difference_minor"] != 0:
         raise AssertionError("Documented exception did not explain the reconciliation difference.")
+    with session_scope() as db:
+        exception_snapshot = db.scalar(select(BankReconciliationSnapshot).where(
+            BankReconciliationSnapshot.statement_id == open_statement,
+        ))
+        if exception_snapshot is None or exception_snapshot.reconciliation_status != "balanced_with_exceptions":
+            raise AssertionError("Finalized exception statement did not retain its exception snapshot.")
 
     with session_scope() as db:
         match = db.get(BankMatch, direct_match)

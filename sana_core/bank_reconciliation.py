@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timezone
 import csv
 import hashlib
+import json
 from io import BytesIO, StringIO
 
 from sqlalchemy import func, select
@@ -18,6 +19,7 @@ from .models import (
     BankMatch,
     BankStatementImport,
     BankReconciliationAdjustment,
+    BankReconciliationSnapshot,
     JournalEntry,
     JournalLine,
     LedgerAccount,
@@ -333,8 +335,30 @@ def finalize_bank_statement(
                 f"unmatched ledger items={len(report['unmatched_ledger_items'])}; "
                 f"ignored bank items={len(report['ignored_bank_items'])}."
             )
+        finalized_at = datetime.now(timezone.utc)
+        previous_version = int(db.scalar(select(
+            func.coalesce(func.max(BankReconciliationSnapshot.snapshot_version), 0)
+        ).where(BankReconciliationSnapshot.statement_id == statement.id)) or 0)
+        report_bytes = json.dumps(
+            report, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        snapshot = BankReconciliationSnapshot(
+            organization_id=statement.organization_id,
+            statement_id=statement.id,
+            snapshot_version=previous_version + 1,
+            period_start=statement.period_start,
+            period_end=statement.statement_date,
+            currency=statement.currency,
+            reconciliation_status=report["status"],
+            report_json=report,
+            report_sha256=hashlib.sha256(report_bytes).hexdigest(),
+            finalized_by=reconciled_by,
+            finalized_at=finalized_at,
+        )
+        db.add(snapshot)
+        db.flush()
         statement.status = "reconciled"
-        statement.reconciled_at = datetime.now(timezone.utc)
+        statement.reconciled_at = finalized_at
         statement.reconciled_by = reconciled_by
         db.add(AuditEvent(
             organization_id=statement.organization_id,
@@ -348,6 +372,9 @@ def finalize_bank_statement(
                 "movement_total_minor": sum(int(line.amount_minor) for line in lines),
                 "closing_balance_minor": calculated_closing,
                 "reconciliation_status": report["status"],
+                "snapshot_id": snapshot.id,
+                "snapshot_version": snapshot.snapshot_version,
+                "snapshot_sha256": snapshot.report_sha256,
                 "ignored_bank_movement_minor": report["ignored_bank_movement_minor"],
                 "adjusted_difference_minor": report["adjusted_difference_minor"],
             },

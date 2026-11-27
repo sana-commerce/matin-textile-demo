@@ -32,6 +32,8 @@ class ThirdPartyObligationTests(unittest.TestCase):
             org = Organization(
                 code="TP-TEST", legal_name="Third Party Test", display_name="Third Party Test",
             )
+            db.add(org)
+            db.flush()
             person = Person(person_type="company", display_name="External carrier")
             payable = LedgerAccount(
                 organization_id=org.id, code="2200", title="Third-party payables",
@@ -41,11 +43,6 @@ class ThirdPartyObligationTests(unittest.TestCase):
                 organization_id=org.id, code="6200", title="Transport expense",
                 account_type="expense", currency="IRR", is_active=True,
             )
-            db.add(org)
-            db.flush()
-            person = Person(person_type="company", display_name="External carrier")
-            payable.organization_id = org.id
-            expense.organization_id = org.id
             db.add_all([person, payable, expense])
             db.flush()
             self.org_id, self.person_id = org.id, person.id

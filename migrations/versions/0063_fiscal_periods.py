@@ -122,7 +122,6 @@ def upgrade():
     # Offline Alembic validation emits the DDL but cannot query historical rows.
     # The full organization/calendar/year backfill runs in online migration mode.
     if not context.is_offline_mode():
-        if not context.is_offline_mode():
         connection = op.get_bind()
             organizations = connection.execute(sa.text(
                 "SELECT id, COALESCE(default_locale, '') FROM organizations"

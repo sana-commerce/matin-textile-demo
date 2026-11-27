@@ -594,15 +594,23 @@ def _read_statement_rows(
         )
     if file_format == "csv":
         try:
-            text_content = raw_content.decode("utf-8-sig")
-            reader = csv.DictReader(StringIO(text_content))
+            try:
+                text_content = raw_content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                # Common Persian Windows exports use Windows-1256.
+                text_content = raw_content.decode("cp1256")
+            try:
+                dialect = csv.Sniffer().sniff(text_content[:4096], delimiters=",;\\t")
+            except csv.Error:
+                dialect = csv.excel
+            reader = csv.DictReader(StringIO(text_content), dialect=dialect)
             headers = [str(header).strip() for header in (reader.fieldnames or [])]
             source_rows = [
                 {str(key).strip(): value for key, value in row.items() if key is not None}
                 for row in reader
             ]
         except (UnicodeDecodeError, csv.Error) as exc:
-            raise BankReconciliationError("CSV must be valid UTF-8 text with a header row.") from exc
+            raise BankReconciliationError("CSV must be valid UTF-8 or Windows-1256 text with a header row.") from exc
     elif file_format == "xlsx":
         try:
             from openpyxl import load_workbook

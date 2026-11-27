@@ -14,6 +14,7 @@ def upgrade():
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("organization_id", sa.String(36), sa.ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("statement_id", sa.String(36), sa.ForeignKey("bank_statements.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("statement_line_id", sa.String(36), sa.ForeignKey("bank_statement_lines.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("offset_account_id", sa.String(36), sa.ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("amount_minor", sa.BigInteger(), nullable=False),
         sa.Column("bank_effect", sa.String(12), nullable=False),

@@ -211,6 +211,50 @@ class ThirdPartyObligationTests(unittest.TestCase):
             self.assertEqual(sum(line.debit_minor for line in lines), 125000)
             self.assertEqual(sum(line.credit_minor for line in lines), 125000)
 
+    def test_bounced_outgoing_check_releases_obligation_reservation(self):
+        from sana_core.treasury import create_issued_check, transition_issued_check
+        payee_id, obligation_id = self._create_payee_and_obligation()
+        configure_third_party_accounting_rule(
+            organization_id=self.org_id, currency="IRR",
+            accounts_payable_account_id=self.payable_id,
+            expense_account_id=self.expense_id,
+            cash_account_id=self.cash_id,
+        )
+        post_third_party_obligation(obligation_id)
+        with db_module.session_scope() as db:
+            person_id = db.get(ThirdPartyPayeeAccount, payee_id).person_id
+        check_id = create_issued_check(
+            organization_id=self.org_id,
+            check_number="TP-CHECK-BOUNCE",
+            amount_minor=125000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=5),
+            issued_to_person_id=person_id,
+            currency="IRR",
+        )
+        schedule_third_party_check_payment(
+            organization_id=self.org_id,
+            payee_account_id=payee_id,
+            payment_no="TP-CHECK-BOUNCE-PAY",
+            check_id=check_id,
+            allocations=[{"obligation_id": obligation_id, "amount_minor": 125000}],
+        )
+        transition_issued_check(check_id=check_id, action="issue")
+        transition_issued_check(check_id=check_id, action="present")
+        transition_issued_check(check_id=check_id, action="bounce")
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(ThirdPartyObligation, obligation_id).status, "posted")
+        cash_payment_id = pay_third_party_obligations(
+            organization_id=self.org_id,
+            payee_account_id=payee_id,
+            payment_no="TP-AFTER-BOUNCE",
+            payment_date=datetime.now(timezone.utc),
+            method="cash",
+            allocations=[{"obligation_id": obligation_id, "amount_minor": 125000}],
+        )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(ThirdPartyObligation, obligation_id).status, "paid")
+            self.assertEqual(db.get(ThirdPartyPayment, cash_payment_id).status, "posted")
+
     def test_payee_relationship_is_organization_scoped(self):
         with db_module.session_scope() as db:
             other_org = Organization(

@@ -85,6 +85,9 @@ def assign_role(db, *, actor_identity_id: str, membership_id: str,
     role = db.get(Role, role_id)
     if not target or target.status not in {"active", "invited"}:
         raise AccessControlError("عضویت مقصد معتبر یا قابل استفاده نیست.")
+    target_identity = db.get(Identity, target.identity_id)
+    if not target_identity or target_identity.status != "active":
+        raise AccessControlError("هویت عضو مقصد فعال نیست.")
     if not role:
         raise AccessControlError("نقش انتخاب‌شده وجود ندارد.")
     _validate_scope(db, target.organization_id, scope_type, branch_id)
@@ -105,6 +108,15 @@ def assign_role(db, *, actor_identity_id: str, membership_id: str,
         raise AccessControlError("نمی‌توانید نقشی با اختیارات بیشتر از اختیارات فعلی خود واگذار کنید.")
     if valid_from and valid_until and valid_until < valid_from:
         raise AccessControlError("پایان اعتبار نقش نمی‌تواند پیش از شروع آن باشد.")
+    duplicate = db.scalar(select(MembershipRoleAssignment.id).where(
+        MembershipRoleAssignment.membership_id == membership_id,
+        MembershipRoleAssignment.role_id == role_id,
+        MembershipRoleAssignment.scope_type == scope_type,
+        MembershipRoleAssignment.branch_id == branch_id,
+        MembershipRoleAssignment.status == "active",
+    ).limit(1))
+    if duplicate:
+        raise AccessControlError("این نقش در همین محدوده قبلاً به عضو واگذار شده است.")
     assignment = MembershipRoleAssignment(
         membership_id=membership_id, role_id=role_id,
         scope_type=scope_type, branch_id=branch_id,
@@ -197,6 +209,9 @@ def approve_delegation(db, *, delegation_id: str,
     )
     if "access.delegations.approve" not in approver_permissions:
         raise AccessControlError("مجوز تأیید تفویض اختیار را ندارید.")
+    delegate_membership = db.get(OrganizationMembership, delegation.membership_id)
+    if not delegate_membership or delegate_membership.status != "active":
+        raise AccessControlError("عضویت دریافت‌کننده تفویض دیگر فعال نیست.")
     rows = db.execute(
         select(Permission.code)
         .join(DelegationPermission, DelegationPermission.permission_id == Permission.id)

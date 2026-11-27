@@ -12,7 +12,7 @@ from sana_core.models import (
 from sana_core.bank_reconciliation import (
     BankReconciliationError, add_bank_statement_line, calculate_bank_reconciliation_report,
     confirm_bank_match_allocation, confirm_bank_ledger_line_allocation,
-    create_bank_statement, finalize_bank_statement, reject_bank_reconciliation_adjustment,
+    create_bank_statement, finalize_bank_statement, ignore_bank_statement_line, reject_bank_reconciliation_adjustment,
     request_bank_reconciliation_adjustment, approve_bank_reconciliation_adjustment,
     reverse_bank_reconciliation_adjustment, reverse_bank_match_allocation,
 )
@@ -269,45 +269,61 @@ def main():
     else:
         raise AssertionError("A generic GL match was reused through the treasury-event path.")
 
-    # Unmatched bank and GL movements remain open even when adjusted balances agree.
+    # A documented ignored bank item can be an explicit exception, not a silent match.
     later2 = now + timedelta(days=2)
     with session_scope() as db:
         entry = JournalEntry(
             organization_id=org_id, entry_no=f"JE-OPEN-{suffix}",
-            entry_date=later2, description="Outstanding GL movement",
+            entry_date=later2, description="Matched GL movement",
             status="posted", source_type="test", source_id=suffix, posted_at=later2,
         )
         db.add(entry)
         db.flush()
+        open_gl_line = JournalLine(
+            journal_entry_id=entry.id, account_id=bank_id,
+            description="Matched ledger deposit", debit_minor=30,
+            credit_minor=0, currency="IRR",
+        )
         db.add_all([
-            JournalLine(
-                journal_entry_id=entry.id, account_id=bank_id,
-                description="Unmatched ledger deposit", debit_minor=30,
-                credit_minor=0, currency="IRR",
-            ),
+            open_gl_line,
             JournalLine(
                 journal_entry_id=entry.id, account_id=clearing_id,
-                description="Unmatched ledger counter-entry", debit_minor=0,
+                description="Matched ledger counter-entry", debit_minor=0,
                 credit_minor=30, currency="IRR",
             ),
         ])
+        db.flush()
+        open_gl_line_id = open_gl_line.id
     open_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
         statement_reference=f"OPEN-{suffix}", statement_date=later2,
         period_start=later2,
-        currency="IRR", opening_balance_minor=1250, closing_balance_minor=1300,
+        currency="IRR", opening_balance_minor=1250, closing_balance_minor=1330,
     )
-    add_bank_statement_line(
+    ignored_line = add_bank_statement_line(
         statement_id=open_statement, line_number=1, transaction_date=later2,
-        description="Unmatched bank movement", amount_minor=50, currency="IRR",
+        description="Documented bank-only exception", amount_minor=50, currency="IRR",
     )
+    matched_open_line = add_bank_statement_line(
+        statement_id=open_statement, line_number=2, transaction_date=later2,
+        description="Matched bank deposit", amount_minor=30, currency="IRR",
+    )
+    ignore_bank_statement_line(
+        line_id=ignored_line, reason="Bank narrative is informational only",
+    )
+    confirm_bank_ledger_line_allocation(
+        line_id=matched_open_line, journal_line_id=open_gl_line_id, amount_minor=30,
+    )
+    finalize_bank_statement(open_statement)
     open_report = calculate_bank_reconciliation_report(
         statement_id=open_statement, period_start=later2,
     )
-    if open_report["status"] != "open" or open_report["adjusted_difference_minor"] != 0:
-        raise AssertionError("Unmatched movements were incorrectly treated as fully reconciled.")
-    if open_report["unmatched_bank_movement_minor"] != 50 or open_report["unmatched_ledger_movement_minor"] != 30:
-        raise AssertionError("Unmatched bank and ledger movements were not reported accurately.")
+    if open_report["status"] != "balanced_with_exceptions":
+        raise AssertionError("Documented ignored bank items were not reported as explicit exceptions.")
+    if open_report["ignored_bank_movement_minor"] != 50 or open_report["unmatched_ledger_movement_minor"] != 0:
+        raise AssertionError("Ignored bank exceptions or matched ledger movement were reported incorrectly.")
+    if open_report["exception_adjusted_difference_minor"] != 0:
+        raise AssertionError("Documented exception did not explain the reconciliation difference.")
 
     with session_scope() as db:
         match = db.get(BankMatch, direct_match)

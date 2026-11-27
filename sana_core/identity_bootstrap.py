@@ -38,6 +38,7 @@ def ensure_identity_for_user_in_session(db, user_id: str) -> str:
             IdentityUserAccountLink.user_id == user_id
         )
     )
+    created_link = link is None
     if link:
         identity = db.get(Identity, link.identity_id)
         if not identity or identity.status != "active" or link.link_status != "active":
@@ -61,72 +62,72 @@ def ensure_identity_for_user_in_session(db, user_id: str) -> str:
         db.add(link)
         db.flush()
 
-    memberships = db.scalars(
-        select(Membership)
-        .where(Membership.user_id == user.id)
-        .order_by(Membership.organization_id, Membership.id)
-    ).all()
-
-    for legacy in memberships:
-        organization = db.get(Organization, legacy.organization_id)
-        if not organization:
-            raise IdentityBootstrapError("سازمان عضویت قدیمی پیدا نشد.")
-        if legacy.branch_id:
-            branch = db.get(Branch, legacy.branch_id)
-            if (
-                not branch
-                or branch.organization_id != legacy.organization_id
-            ):
-                raise IdentityBootstrapError(
-                    "شعبه عضویت با سازمان همان عضویت تطابق ندارد؛ تبدیل متوقف شد."
+    if created_link:
+        memberships = db.scalars(
+            select(Membership)
+            .where(Membership.user_id == user.id)
+            .order_by(Membership.organization_id, Membership.id)
+        ).all()
+    
+        for legacy in memberships:
+            organization = db.get(Organization, legacy.organization_id)
+            if not organization:
+                raise IdentityBootstrapError("سازمان عضویت قدیمی پیدا نشد.")
+            if legacy.branch_id:
+                branch = db.get(Branch, legacy.branch_id)
+                if (
+                    not branch
+                    or branch.organization_id != legacy.organization_id
+                ):
+                    raise IdentityBootstrapError(
+                        "شعبه عضویت با سازمان همان عضویت تطابق ندارد؛ تبدیل متوقف شد."
+                    )
+    
+            canonical_membership = db.scalar(
+                select(OrganizationMembership).where(
+                    OrganizationMembership.identity_id == identity.id,
+                    OrganizationMembership.organization_id == legacy.organization_id,
                 )
-
-        canonical_membership = db.scalar(
-            select(OrganizationMembership).where(
-                OrganizationMembership.identity_id == identity.id,
-                OrganizationMembership.organization_id == legacy.organization_id,
             )
-        )
-        if not canonical_membership:
-            active = bool(
-                user.is_active and organization.is_active and legacy.is_active
-            )
-            canonical_membership = OrganizationMembership(
-                identity_id=identity.id,
-                organization_id=legacy.organization_id,
-                status="active" if active else "suspended",
-                joined_at=legacy.created_at if active else None,
-                suspended_at=None if active else legacy.updated_at,
-            )
-            db.add(canonical_membership)
-            db.flush()
-
-        scope_type = "branch" if legacy.branch_id else "organization"
-        assignment = db.scalar(
-            select(MembershipRoleAssignment).where(
-                MembershipRoleAssignment.membership_id == canonical_membership.id,
-                MembershipRoleAssignment.role_id == legacy.role_id,
-                MembershipRoleAssignment.scope_type == scope_type,
-                MembershipRoleAssignment.branch_id == legacy.branch_id,
-            ).limit(1)
-        )
-        if not assignment:
-            active = bool(
-                user.is_active
-                and organization.is_active
-                and legacy.is_active
-                and canonical_membership.status == "active"
-            )
-            db.add(
-                MembershipRoleAssignment(
-                    membership_id=canonical_membership.id,
-                    role_id=legacy.role_id,
-                    scope_type=scope_type,
-                    branch_id=legacy.branch_id,
+            if not canonical_membership:
+                active = bool(
+                    user.is_active and organization.is_active and legacy.is_active
+                )
+                canonical_membership = OrganizationMembership(
+                    identity_id=identity.id,
+                    organization_id=legacy.organization_id,
                     status="active" if active else "suspended",
+                    joined_at=legacy.created_at if active else None,
+                    suspended_at=None if active else legacy.updated_at,
                 )
+                db.add(canonical_membership)
+                db.flush()
+    
+            scope_type = "branch" if legacy.branch_id else "organization"
+            assignment = db.scalar(
+                select(MembershipRoleAssignment).where(
+                    MembershipRoleAssignment.membership_id == canonical_membership.id,
+                    MembershipRoleAssignment.role_id == legacy.role_id,
+                    MembershipRoleAssignment.scope_type == scope_type,
+                    MembershipRoleAssignment.branch_id == legacy.branch_id,
+                ).limit(1)
             )
-
+            if not assignment:
+                active = bool(
+                    user.is_active
+                    and organization.is_active
+                    and legacy.is_active
+                    and canonical_membership.status == "active"
+                )
+                db.add(
+                    MembershipRoleAssignment(
+                        membership_id=canonical_membership.id,
+                        role_id=legacy.role_id,
+                        scope_type=scope_type,
+                        branch_id=legacy.branch_id,
+                        status="active" if active else "suspended",
+                    )
+                )
     # Link a legacy person to its canonical Party when one already exists.
     if user.person_id:
         party = db.scalar(
@@ -190,3 +191,44 @@ def revoke_legacy_membership_grant_in_session(
     )
     if old_assignment:
         old_assignment.status = "revoked" if changed else "suspended"
+
+def grant_explicit_legacy_membership_in_session(db, *, identity_id: str,
+                                                 membership: Membership) -> None:
+    """Apply a newly requested admin grant without reviving old canonical rows."""
+    organization = db.get(Organization, membership.organization_id)
+    if not organization or not organization.is_active or not membership.is_active:
+        return
+    if membership.branch_id:
+        branch = db.get(Branch, membership.branch_id)
+        if not branch or branch.organization_id != membership.organization_id or not branch.is_active:
+            raise IdentityBootstrapError("شعبه عضویت با سازمان تطابق ندارد یا فعال نیست.")
+    canonical_membership = db.scalar(
+        select(OrganizationMembership).where(
+            OrganizationMembership.identity_id == identity_id,
+            OrganizationMembership.organization_id == membership.organization_id,
+        )
+    )
+    if not canonical_membership:
+        canonical_membership = OrganizationMembership(
+            identity_id=identity_id, organization_id=membership.organization_id,
+            status="active", joined_at=membership.created_at,
+        )
+        db.add(canonical_membership)
+        db.flush()
+    if canonical_membership.status != "active":
+        return
+    scope_type = "branch" if membership.branch_id else "organization"
+    existing = db.scalar(
+        select(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical_membership.id,
+            MembershipRoleAssignment.role_id == membership.role_id,
+            MembershipRoleAssignment.scope_type == scope_type,
+            MembershipRoleAssignment.branch_id == membership.branch_id,
+        ).limit(1)
+    )
+    if existing:
+        return
+    db.add(MembershipRoleAssignment(
+        membership_id=canonical_membership.id, role_id=membership.role_id,
+        scope_type=scope_type, branch_id=membership.branch_id, status="active",
+    ))

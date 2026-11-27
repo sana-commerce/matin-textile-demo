@@ -31,6 +31,7 @@ def test_demo_blueprint_has_its_own_database_and_app():
     assert 'profile_code' in yaml and '"retail"' in yaml
     assert 'postgresMajorVersion: "16"' in yaml
     assert 'autoDeployTrigger: "off"' in yaml
+    assert "preDeployCommand:" not in yaml
 
 
 def test_manifest_is_instance_specific_and_profile_aware():
@@ -62,6 +63,9 @@ def test_production_requires_explicit_non_free_plans():
     ))
     assert 'plan: "0.5c-512mb"' in yaml
     assert 'plan: "0.5c-1g"' in yaml
+    assert "preDeployCommand: alembic upgrade head" in yaml
+    assert "startCommand: gunicorn" in yaml
+    assert "startCommand: alembic upgrade head && gunicorn" not in yaml
 
 
 @pytest.mark.parametrize("slug", ["", "---", "a" * 37, "!!!"])

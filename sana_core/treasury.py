@@ -818,3 +818,55 @@ def record_supplier_check_transfer_bounce(
                      "amount_minor": transfer.amount_minor},
         ))
         return transfer.id
+
+
+
+def record_supplier_check_transfer_clear(
+    *, transfer_id: str, actor_user_id: str | None = None,
+    evidence_reference: str | None = None, memo: str | None = None,
+) -> str:
+    """Record bank clearance after the supplier has acknowledged the endorsed check."""
+    from .models import TreasuryCheckTransfer, TreasuryCheckTransferEvent
+    now = datetime.now(timezone.utc)
+    with session_scope() as db:
+        transfer = db.scalar(select(TreasuryCheckTransfer).where(
+            TreasuryCheckTransfer.id == transfer_id
+        ).with_for_update())
+        if transfer is None:
+            raise ValueError("Supplier check transfer was not found.")
+        if transfer.status == "cleared":
+            return transfer.id
+        if transfer.status != "acknowledged":
+            raise ValueError("Only an acknowledged supplier transfer can be marked as bank-cleared.")
+        check = db.scalar(select(TreasuryCheck).where(
+            TreasuryCheck.id == transfer.check_id
+        ).with_for_update())
+        if check is None or check.status != "endorsed":
+            raise ValueError("Check status is inconsistent with the acknowledged transfer.")
+        check.status = "cleared"
+        check.current_custodian = "bank"
+        transfer.status = "cleared"
+        if evidence_reference:
+            transfer.evidence_reference = evidence_reference
+        db.add(TreasuryCheckEvent(
+            check_id=check.id, event_code="endorsement_cleared",
+            from_status="endorsed", to_status="cleared",
+            from_allocation_status=check.allocation_status,
+            to_allocation_status=check.allocation_status,
+            from_custodian=f"supplier:{transfer.supplier_account_id}",
+            to_custodian="bank", amount_minor=transfer.amount_minor,
+            occurred_at=now, actor_user_id=actor_user_id, memo=memo,
+        ))
+        db.add(TreasuryCheckTransferEvent(
+            transfer_id=transfer.id, event_code="cleared",
+            from_status="acknowledged", to_status="cleared",
+            occurred_at=now, actor_user_id=actor_user_id,
+            evidence_reference=evidence_reference, memo=memo,
+        ))
+        db.add(AuditEvent(
+            organization_id=transfer.organization_id, actor_user_id=actor_user_id,
+            event_code="treasury.check.supplier_transfer.cleared",
+            entity_type="treasury_check_transfer", entity_id=transfer.id,
+            details={"amount_minor": transfer.amount_minor, "currency": transfer.currency},
+        ))
+        return transfer.id

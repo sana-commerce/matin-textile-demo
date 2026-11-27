@@ -1,8 +1,10 @@
 """Introduce fiscal calendars and bind posted journal entries to periods."""
 from alembic import op
 import sqlalchemy as sa
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import uuid
+import jdatetime
 
 revision = "0063_fiscal_periods"
 down_revision = "0062_bank_recon_snapshot"
@@ -118,29 +120,49 @@ def upgrade():
     # Backfill a default Gregorian annual calendar for every existing organization,
     # covering every historical journal year (or the current year if there are none).
     connection = op.get_bind()
-    organizations = connection.execute(sa.text("SELECT id FROM organizations")).scalars().all()
+    organizations = connection.execute(sa.text(
+        "SELECT id, COALESCE(default_locale, '') FROM organizations"
+    )).all()
     now = datetime.now(timezone.utc)
-    for organization_id in organizations:
+    for organization_id, default_locale in organizations:
+        is_persian = str(default_locale).lower().startswith("fa")
+        timezone_name = "Asia/Tehran" if is_persian else "UTC"
+        calendar_type = "jalali" if is_persian else "gregorian"
+        local_today = now.astimezone(ZoneInfo(timezone_name)).date()
         min_date, max_date = connection.execute(sa.text("""
-            SELECT MIN((entry_date AT TIME ZONE 'UTC')::date),
-                   MAX((entry_date AT TIME ZONE 'UTC')::date)
+            SELECT MIN((entry_date AT TIME ZONE :timezone_name)::date),
+                   MAX((entry_date AT TIME ZONE :timezone_name)::date)
             FROM journal_entries
             WHERE organization_id = :organization_id
-        """), {"organization_id": organization_id}).one()
-        first_year = min_date.year if min_date else now.year
-        last_year = max_date.year if max_date else now.year
+        """), {"organization_id": organization_id, "timezone_name": timezone_name}).one()
+        min_date = min_date or local_today
+        max_date = max_date or local_today
+        if is_persian:
+            first_year = jdatetime.date.fromgregorian(date=min_date).year
+            last_year = jdatetime.date.fromgregorian(date=max_date).year
+        else:
+            first_year, last_year = min_date.year, max_date.year
         calendar_id = _id()
         connection.execute(sa.text("""
             INSERT INTO fiscal_calendars
             (id, organization_id, code, name, calendar_type, timezone_name,
              year_start_month, year_start_day, is_default, is_active, created_at, updated_at)
-            VALUES (:id, :organization_id, 'DEFAULT', 'Default Gregorian Fiscal Calendar',
-                    'gregorian', 'UTC', 1, 1, TRUE, TRUE, :now, :now)
-        """), {"id": calendar_id, "organization_id": organization_id, "now": now})
+            VALUES (:id, :organization_id, 'DEFAULT', :name, :calendar_type,
+                    :timezone_name, 1, 1, TRUE, TRUE, :now, :now)
+        """), {
+            "id": calendar_id, "organization_id": organization_id,
+            "name": "تقویم مالی پیش‌فرض" if is_persian else "Default Gregorian Fiscal Calendar",
+            "calendar_type": calendar_type, "timezone_name": timezone_name, "now": now,
+        })
         for year in range(first_year, last_year + 1):
             period_id = _id()
-            start_date = date(year, 1, 1)
-            end_date = date(year, 12, 31)
+            if is_persian:
+                start_date = jdatetime.date(year, 1, 1).togregorian()
+                end_date = jdatetime.date(year + 1, 1, 1).togregorian() - timedelta(days=1)
+                code, title = f"JY-{year}", f"سال مالی {year}"
+            else:
+                start_date, end_date = date(year, 1, 1), date(year, 12, 31)
+                code, title = f"FY-{year}", f"Fiscal year {year}"
             connection.execute(sa.text("""
                 INSERT INTO fiscal_periods
                 (id, organization_id, calendar_id, period_code, name, title, start_date, end_date,
@@ -149,16 +171,17 @@ def upgrade():
                         'annual', 'open', 1, 0, :now, :now)
             """), {
                 "id": period_id, "organization_id": organization_id, "calendar_id": calendar_id,
-                "code": f"FY-{year}", "name": f"Fiscal year {year}", "title": f"Fiscal year {year}",
+                "code": code, "name": title, "title": title,
                 "start_date": start_date, "end_date": end_date, "now": now,
             })
         connection.execute(sa.text("""
             UPDATE journal_entries AS entry
             SET fiscal_period_id = period.id
             FROM fiscal_periods AS period
+            JOIN fiscal_calendars AS calendar ON calendar.id = period.calendar_id
             WHERE entry.organization_id = :organization_id
               AND period.calendar_id = :calendar_id
-              AND (entry.entry_date AT TIME ZONE 'UTC')::date
+              AND (entry.entry_date AT TIME ZONE calendar.timezone_name)::date
                   BETWEEN period.start_date AND period.end_date
         """), {"organization_id": organization_id, "calendar_id": calendar_id})
 

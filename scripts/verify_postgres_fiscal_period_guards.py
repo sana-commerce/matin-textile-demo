@@ -8,8 +8,8 @@ from sqlalchemy import select, text
 
 from sana_core.db import session_scope
 from sana_core.fiscal_periods import (
-    close_fiscal_period, decide_period_reopen, request_period_reopen,
-    soft_close_fiscal_period,
+    FiscalPeriodError, close_fiscal_period, decide_period_reopen,
+    request_period_reopen, soft_close_fiscal_period,
 )
 from sana_core.models import (
     FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount,
@@ -278,6 +278,25 @@ def main():
         service_period_id, actor_user_id=requester_id,
         reason="Prepare independent close service test",
     )
+    blocking_draft_id = str(uuid.uuid4())
+    with session_scope() as db:
+        db.add(JournalEntry(
+            id=blocking_draft_id, organization_id=org_id,
+            entry_no=f"FISCAL-BLOCK-CLOSE-{suffix}", entry_date=now,
+            description="Draft must block period close", status="draft",
+        ))
+    try:
+        close_fiscal_period(
+            service_period_id, requested_by=requester_id, approved_by=approver_id,
+        )
+    except FiscalPeriodError as exc:
+        if "draft_journal_entries" not in str(exc):
+            raise AssertionError(f"Close was blocked for an unexpected reason: {exc}") from exc
+    else:
+        raise AssertionError("A draft journal entry did not block fiscal period close.")
+    with session_scope() as db:
+        blocking_draft = db.get(JournalEntry, blocking_draft_id)
+        db.delete(blocking_draft)
     service_close_run_id = close_fiscal_period(
         service_period_id, requested_by=requester_id, approved_by=approver_id,
     )

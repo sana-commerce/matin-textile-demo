@@ -72,7 +72,7 @@ Migration 0061 مجوزهای `bank_adjustment.view`, `request`, `approve`, `rej
 
 ## ۷. شواهد آزمون
 
-CI شماره `46038874786` روی PostgreSQL 16 موفق شد:
+CI شماره `46039046631` روی PostgreSQL 16 موفق شد:
 - تمام آزمون‌های واحد؛
 - زنجیره migration از ابتدا تا head و rollback کامل؛
 - کنترل‌های مالکیت سازمانی دفترکل و شعبه؛

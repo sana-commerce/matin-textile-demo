@@ -96,6 +96,22 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             self.assertEqual(sum(row.amount_minor for row in reversals), 3000)
         self.assertEqual(list_check_balances(organization_id)[0]["allocated_minor"], 4000)
 
+    def test_reallocation_uses_net_balance_after_partial_reversal(self):
+        organization_id, check_id, allocation_id = self._allocated_bounced_check()
+        reverse_received_check_allocation(
+            allocation_id, 3000, "Release part after bank return",
+        )
+        transition_received_check(check_id=check_id, action="redeposit")
+        allocate_received_check(
+            check_id, "supplier_payable", "PAYABLE-2", 3000,
+        )
+        with db_module.session_scope() as db:
+            check = db.get(TreasuryCheck, check_id)
+            self.assertEqual(check.allocation_status, "partially_allocated")
+        balance = list_check_balances(organization_id)[0]
+        self.assertEqual(balance["allocated_minor"], 7000)
+        self.assertEqual(balance["remaining_minor"], 3000)
+
     def test_clearing_event_posts_balanced_journal_once(self):
         with db_module.session_scope() as db:
             organization_id = db.scalar(

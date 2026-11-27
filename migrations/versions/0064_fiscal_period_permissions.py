@@ -61,11 +61,23 @@ def upgrade():
 
 
 def downgrade():
-    codes = [code for _, code, _ in PERMISSIONS]
     op.execute(sa.text("""
         DELETE FROM role_permissions
-        WHERE permission_id IN (SELECT id FROM permissions WHERE code = ANY(:codes))
-    """).bindparams(sa.bindparam("codes", type_=sa.ARRAY(sa.String()))))
-    op.execute(sa.text("DELETE FROM permissions WHERE code = ANY(:codes)").bindparams(
-        sa.bindparam("codes", type_=sa.ARRAY(sa.String()))
-    ))
+        WHERE permission_id IN (
+            SELECT id FROM permissions WHERE code IN (
+                'fiscal_period.view', 'fiscal_period.create', 'fiscal_period.soft_close',
+                'fiscal_period.close.request', 'fiscal_period.close.approve',
+                'fiscal_period.reopen.request', 'fiscal_period.reopen.approve',
+                'fiscal_period.snapshot.view'
+            )
+        )
+    """))
+    op.execute(sa.text("""
+        DELETE FROM permissions
+        WHERE code IN (
+            'fiscal_period.view', 'fiscal_period.create', 'fiscal_period.soft_close',
+            'fiscal_period.close.request', 'fiscal_period.close.approve',
+            'fiscal_period.reopen.request', 'fiscal_period.reopen.approve',
+            'fiscal_period.snapshot.view'
+        )
+    """))

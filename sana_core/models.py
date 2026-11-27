@@ -352,6 +352,35 @@ class BankStatementImport(Base, TimestampMixin):
         CheckConstraint("file_format IN ('csv', 'xlsx')", name="ck_bank_import_format"),
     )
 
+class BankReconciliationSnapshot(Base):
+    """Immutable, versioned result captured when a bank statement is finalized."""
+    __tablename__ = "bank_reconciliation_snapshots"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    statement_id: Mapped[str] = mapped_column(
+        ForeignKey("bank_statements.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    snapshot_version: Mapped[int] = mapped_column(nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    currency: Mapped[str] = mapped_column(String(12), nullable=False)
+    reconciliation_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    report_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    finalized_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    finalized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("statement_id", "snapshot_version", name="uq_bank_recon_snapshot_version"),
+        CheckConstraint("snapshot_version > 0", name="ck_bank_recon_snapshot_positive_version"),
+        CheckConstraint(
+            "reconciliation_status IN ('balanced', 'balanced_with_exceptions')",
+            name="ck_bank_recon_snapshot_status",
+        ),
+    )
+
+
 class BankReconciliationAdjustment(Base, TimestampMixin):
     """Two-person approved bank adjustment with immutable posted and reversal journals."""
     __tablename__ = "bank_reconciliation_adjustments"

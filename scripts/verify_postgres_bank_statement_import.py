@@ -84,8 +84,8 @@ def main():
 
     # Persian bank exports may use Windows-1256 and localized column names.
     persian_csv = (
-        "تاریخ,شرح,مبلغ,ارز\\n"
-        "2026-11-27,واریز مشتری,50,IRR\\n"
+        "تاريخ,شرح,مبلغ,ارز\\n"
+        "2026-11-27,واريز مشتري,50,IRR\\n"
     ).encode("cp1256")
     persian_import = import_bank_statement_file(
         organization_id=org_id, ledger_account_id=account_id,
@@ -94,7 +94,7 @@ def main():
         closing_balance_minor=50, source_filename="bank-fa.csv",
         raw_content=persian_csv,
         column_map={
-            "transaction_date": "تاریخ", "description": "شرح",
+            "transaction_date": "تاريخ", "description": "شرح",
             "amount_minor": "مبلغ", "currency": "ارز",
         },
     )

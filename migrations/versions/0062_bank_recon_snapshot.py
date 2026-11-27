@@ -21,7 +21,7 @@ def upgrade():
         sa.Column("reconciliation_status", sa.String(32), nullable=False),
         sa.Column("report_json", sa.JSON(), nullable=False),
         sa.Column("report_sha256", sa.String(64), nullable=False),
-        sa.Column("finalized_by", sa.String(36), sa.ForeignKey("users.id", ondelete="SET NULL")),
+        sa.Column("finalized_by", sa.String(36), sa.ForeignKey("users.id", ondelete="RESTRICT")),
         sa.Column("finalized_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("statement_id", "snapshot_version", name="uq_bank_recon_snapshot_version"),
         sa.CheckConstraint("snapshot_version > 0", name="ck_bank_recon_snapshot_positive_version"),

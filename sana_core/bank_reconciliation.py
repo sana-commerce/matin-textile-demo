@@ -61,6 +61,10 @@ def create_bank_statement(
     reference = statement_reference.strip()
     if not reference:
         raise BankReconciliationError("Statement reference is required.")
+    if statement_date.tzinfo is None or statement_date.utcoffset() is None:
+        raise BankReconciliationError("Statement date must include a timezone.")
+    if not currency or len(currency) > 12:
+        raise BankReconciliationError("Statement currency must contain 1 to 12 characters.")
     with session_scope() as db:
         account = db.scalar(select(LedgerAccount).where(
             LedgerAccount.id == ledger_account_id,
@@ -119,6 +123,12 @@ def add_bank_statement_line(
         raise BankReconciliationError("Statement line number must be positive.")
     if not description.strip():
         raise BankReconciliationError("Statement line description is required.")
+    if transaction_date.tzinfo is None or transaction_date.utcoffset() is None:
+        raise BankReconciliationError("Bank transaction date must include a timezone.")
+    if value_date is not None and (value_date.tzinfo is None or value_date.utcoffset() is None):
+        raise BankReconciliationError("Bank value date must include a timezone.")
+    if len(description.strip()) > 500 or (bank_reference is not None and len(bank_reference) > 160):
+        raise BankReconciliationError("Bank line description or reference exceeds its supported length.")
     with session_scope() as db:
         statement = db.scalar(
             select(BankStatement).where(BankStatement.id == statement_id).with_for_update()

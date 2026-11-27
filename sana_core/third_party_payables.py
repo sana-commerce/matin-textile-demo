@@ -9,6 +9,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, Person,
     ThirdPartyAccountingRule, ThirdPartyObligation, ThirdPartyPayeeAccount,
+    ThirdPartyPayment, ThirdPartyPaymentAllocation,
 )
 
 
@@ -22,6 +23,8 @@ def configure_third_party_accounting_rule(
     currency: str,
     accounts_payable_account_id: str,
     expense_account_id: str,
+    cash_account_id: str | None = None,
+    bank_account_id: str | None = None,
 ) -> str:
     """Configure liability and expense accounts for one organization/currency."""
     code = currency.strip().upper()
@@ -42,6 +45,19 @@ def configure_third_party_accounting_rule(
             raise ThirdPartyObligationError("The payable account must be a liability and the expense account an expense.")
         if payable.currency != code or expense.currency != code:
             raise ThirdPartyObligationError("Both ledger accounts must use the obligation currency.")
+        settlement_ids = {value for value in (cash_account_id, bank_account_id) if value}
+        settlement_accounts = list(db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(settlement_ids),
+            LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+            LedgerAccount.currency == code,
+        ).with_for_update())) if settlement_ids else []
+        if len(settlement_accounts) != len(settlement_ids) or settlement_ids.intersection({
+            accounts_payable_account_id, expense_account_id
+        }):
+            raise ThirdPartyObligationError("Cash/bank accounts must be active, distinct, and match organization/currency.")
+        if any(account.account_type != "asset" for account in settlement_accounts):
+            raise ThirdPartyObligationError("Cash and bank settlement accounts must be asset accounts.")
         rule = db.scalar(select(ThirdPartyAccountingRule).where(
             ThirdPartyAccountingRule.organization_id == organization_id,
             ThirdPartyAccountingRule.currency == code,
@@ -52,12 +68,16 @@ def configure_third_party_accounting_rule(
                 currency=code,
                 accounts_payable_account_id=accounts_payable_account_id,
                 expense_account_id=expense_account_id,
+                cash_account_id=cash_account_id,
+                bank_account_id=bank_account_id,
                 is_active=True,
             )
             db.add(rule)
         else:
             rule.accounts_payable_account_id = accounts_payable_account_id
             rule.expense_account_id = expense_account_id
+            rule.cash_account_id = cash_account_id
+            rule.bank_account_id = bank_account_id
             rule.is_active = True
         db.flush()
         return rule.id
@@ -265,3 +285,168 @@ def post_third_party_obligation(
             },
         ))
         return entry.id
+
+
+
+def _third_party_paid_amount(db, obligation_id: str) -> int:
+    from sqlalchemy import func
+    value = db.scalar(
+        select(func.coalesce(func.sum(ThirdPartyPaymentAllocation.amount_minor), 0))
+        .join(ThirdPartyPayment, ThirdPartyPayment.id == ThirdPartyPaymentAllocation.payment_id)
+        .where(
+            ThirdPartyPaymentAllocation.obligation_id == obligation_id,
+            ThirdPartyPayment.status == "posted",
+        )
+    )
+    return int(value or 0)
+
+
+def pay_third_party_obligations(
+    *,
+    organization_id: str,
+    payee_account_id: str,
+    payment_no: str,
+    payment_date: datetime,
+    method: str,
+    allocations: list[dict],
+    created_by: str | None = None,
+    memo: str | None = None,
+) -> str:
+    """Post a cash/bank settlement across one or more obligations for one payee."""
+    if method not in {"cash", "bank_transfer"} or not allocations:
+        raise ThirdPartyObligationError("Payment method must be cash or bank_transfer and at least one allocation is required.")
+    number = (payment_no or "").strip()
+    if not number:
+        raise ThirdPartyObligationError("Payment number is required.")
+    if not isinstance(payment_date, datetime) or payment_date.tzinfo is None:
+        raise ThirdPartyObligationError("Payment date must include an explicit timezone.")
+    obligation_ids = [item.get("obligation_id") for item in allocations]
+    if any(not value for value in obligation_ids) or len(set(obligation_ids)) != len(obligation_ids):
+        raise ThirdPartyObligationError("Each obligation may appear only once in a payment.")
+    amounts = []
+    for item in allocations:
+        amount = item.get("amount_minor")
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
+            raise ThirdPartyObligationError("Each payment allocation must be a positive integer minor-unit amount.")
+        amounts.append(amount)
+    with session_scope() as db:
+        payee = db.scalar(select(ThirdPartyPayeeAccount).where(
+            ThirdPartyPayeeAccount.id == payee_account_id,
+            ThirdPartyPayeeAccount.organization_id == organization_id,
+            ThirdPartyPayeeAccount.is_active.is_(True),
+        ).with_for_update())
+        if payee is None:
+            raise ThirdPartyObligationError("Active payee account was not found in this organization.")
+        obligations = list(db.scalars(select(ThirdPartyObligation).where(
+            ThirdPartyObligation.id.in_(obligation_ids),
+            ThirdPartyObligation.organization_id == organization_id,
+            ThirdPartyObligation.payee_account_id == payee_account_id,
+            ThirdPartyObligation.status.in_({"posted", "partially_paid"}),
+        ).order_by(ThirdPartyObligation.id).with_for_update()))
+        by_id = {item.id: item for item in obligations}
+        if len(by_id) != len(obligation_ids):
+            raise ThirdPartyObligationError("Every allocation must target an open posted obligation for this payee.")
+        currency = obligations[0].currency
+        if any(item.currency != currency for item in obligations):
+            raise ThirdPartyObligationError("A payment cannot mix obligation currencies.")
+        rule = db.scalar(select(ThirdPartyAccountingRule).where(
+            ThirdPartyAccountingRule.organization_id == organization_id,
+            ThirdPartyAccountingRule.currency == currency,
+            ThirdPartyAccountingRule.is_active.is_(True),
+        ).with_for_update())
+        if rule is None:
+            raise ThirdPartyObligationError("Third-party accounting rule is not configured.")
+        cash_id = rule.cash_account_id if method == "cash" else rule.bank_account_id
+        if not cash_id:
+            raise ThirdPartyObligationError("Configure the matching cash/bank account before settlement.")
+        account_ids = {rule.accounts_payable_account_id, cash_id}
+        accounts = {account.id: account for account in db.scalars(select(LedgerAccount).where(
+            LedgerAccount.id.in_(account_ids),
+            LedgerAccount.organization_id == organization_id,
+            LedgerAccount.is_active.is_(True),
+        ).with_for_update())}
+        if set(accounts) != account_ids:
+            raise ThirdPartyObligationError("Payables and settlement accounts must be active in this organization.")
+        payable, cash = accounts[rule.accounts_payable_account_id], accounts[cash_id]
+        if payable.account_type != "liability" or cash.account_type != "asset":
+            raise ThirdPartyObligationError("Payment requires a liability account and an asset settlement account.")
+        if payable.currency != currency or cash.currency != currency:
+            raise ThirdPartyObligationError("Settlement account currencies must match the obligations.")
+        total = sum(amounts)
+        for item, amount in zip(allocations, amounts):
+            obligation = by_id[item["obligation_id"]]
+            already_paid = _third_party_paid_amount(db, obligation.id)
+            if already_paid + amount > int(obligation.total_minor):
+                raise ThirdPartyObligationError("Payment exceeds an obligation's outstanding balance.")
+        payment = ThirdPartyPayment(
+            organization_id=organization_id,
+            payee_account_id=payee_account_id,
+            payment_no=number,
+            payment_date=payment_date,
+            amount_minor=total,
+            currency=currency,
+            method=method,
+            status="posted",
+            created_by=created_by,
+            memo=memo,
+        )
+        db.add(payment)
+        db.flush()
+        for item, amount in zip(allocations, amounts):
+            db.add(ThirdPartyPaymentAllocation(
+                payment_id=payment.id,
+                obligation_id=item["obligation_id"],
+                amount_minor=amount,
+            ))
+        entry = JournalEntry(
+            organization_id=organization_id,
+            entry_no=f"TPP-{number}",
+            entry_date=payment_date,
+            description=f"Third-party payment {number}",
+            status="draft",
+            source_type="third_party_payment",
+            source_id=payment.id,
+            created_by=created_by,
+        )
+        db.add(entry)
+        db.flush()
+        db.add_all([
+            JournalLine(
+                journal_entry_id=entry.id,
+                account_id=payable.id,
+                description="Reduce third-party payable",
+                debit_minor=total,
+                credit_minor=0,
+                currency=currency,
+            ),
+            JournalLine(
+                journal_entry_id=entry.id,
+                account_id=cash.id,
+                description="Cash/bank settlement",
+                debit_minor=0,
+                credit_minor=total,
+                currency=currency,
+            ),
+        ])
+        entry.status = "posted"
+        entry.posted_at = datetime.now(timezone.utc)
+        payment.accounting_journal_entry_id = entry.id
+        for obligation in obligations:
+            paid = _third_party_paid_amount(db, obligation.id)
+            obligation.status = "paid" if paid >= int(obligation.total_minor) else "partially_paid"
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=created_by,
+            event_code="finance.third_party_payment.posted",
+            entity_type="third_party_payment",
+            entity_id=payment.id,
+            details={
+                "payee_account_id": payee_account_id,
+                "amount_minor": total,
+                "currency": currency,
+                "method": method,
+                "allocations": allocations,
+                "journal_entry_id": entry.id,
+            },
+        ))
+        return payment.id

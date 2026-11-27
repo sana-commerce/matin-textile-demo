@@ -515,6 +515,7 @@ def reverse_bank_match_allocation(
 
 
 MAX_BANK_STATEMENT_FILE_BYTES = 10 * 1024 * 1024
+MAX_BANK_STATEMENT_ROWS = 100_000
 BANK_STATEMENT_PARSER_VERSION = "1"
 
 
@@ -577,6 +578,8 @@ def _read_statement_rows(
     else:
         raise BankReconciliationError("Only CSV and XLSX bank statement files are supported.")
 
+    if len(source_rows) > MAX_BANK_STATEMENT_ROWS:
+        raise BankReconciliationError("Bank statement imports are limited to 100,000 transaction rows.")
     normalized_headers = {str(header).strip(): str(header).strip() for header in headers if header}
     for canonical, source_header in column_map.items():
         if source_header not in normalized_headers:
@@ -594,12 +597,17 @@ def _read_statement_rows(
             description = str(source.get(column_map["description"]) or "").strip()
             if not description:
                 raise ValueError("missing description")
+            if len(description) > 500:
+                raise ValueError("description exceeds 500 characters")
             currency_key = column_map.get("currency")
             currency = str(source.get(currency_key) or default_currency).strip() if currency_key else default_currency
-            if not currency:
-                raise ValueError("missing currency")
+            if not currency or len(currency) > 12:
+                raise ValueError("currency must contain 1 to 12 characters")
             value_date_key = column_map.get("value_date")
             reference_key = column_map.get("bank_reference")
+            bank_reference = str(source.get(reference_key)).strip() if reference_key and source.get(reference_key) not in (None, "") else None
+            if bank_reference is not None and len(bank_reference) > 160:
+                raise ValueError("bank reference exceeds 160 characters")
             parsed_rows.append({
                 "line_number": len(parsed_rows) + 1,
                 "transaction_date": _parse_statement_date(source.get(column_map["transaction_date"])),
@@ -607,7 +615,7 @@ def _read_statement_rows(
                 "description": description,
                 "amount_minor": amount_value,
                 "currency": currency,
-                "bank_reference": str(source.get(reference_key)).strip() if reference_key and source.get(reference_key) not in (None, "") else None,
+                "bank_reference": bank_reference,
             })
         except (ValueError, TypeError, BankReconciliationError) as exc:
             raise BankReconciliationError(f"Invalid bank statement row {row_number}: {exc}") from exc

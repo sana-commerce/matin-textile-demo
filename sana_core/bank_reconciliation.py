@@ -642,9 +642,13 @@ def _read_statement_rows(
         raise BankReconciliationError("Bank statement imports are limited to 100,000 transaction rows.")
     normalized_headers = {header: header for header in headers if header}
     column_map = {canonical: _normalize_bank_header(source_header) for canonical, source_header in column_map.items()}
-    for canonical, source_header in column_map.items():
+    for canonical, source_header in list(column_map.items()):
         if source_header not in normalized_headers:
-            raise BankReconciliationError(f"Mapped column was not found in the file: {source_header}")
+            if canonical in required:
+                raise BankReconciliationError(f"Mapped required column was not found in the file: {source_header}")
+            # Currency, value date and bank reference are optional; use their
+            # documented defaults when an optional source column is absent.
+            column_map.pop(canonical)
     parsed_rows = []
     for row_number, source in enumerate(source_rows, start=2):
         try:

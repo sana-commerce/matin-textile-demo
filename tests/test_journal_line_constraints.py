@@ -1,4 +1,7 @@
 import unittest
+
+# Register the shared journal fiscal-period assignment guard.
+import sana_core.db  # noqa: F401
 from datetime import datetime, timezone
 
 from sqlalchemy import create_engine

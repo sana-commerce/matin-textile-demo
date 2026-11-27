@@ -144,10 +144,15 @@ def main():
             db, delegation_id=delegation.id, approver_identity_id=approver.id,
         )
         assert delegation.status == "active"
-        assert evaluate_access(
+        delegated_decision = evaluate_access(
             db, identity_id=delegate.id, organization_id=org.id,
             permission_code="orders.view", branch_id=branch_a.id, audit=False,
-        ).allowed
+        )
+        assert delegated_decision.allowed, (
+            f"expected branch delegation grant, got {delegated_decision.reason}; "
+            f"delegation_status={delegation.status}, approved_at={delegation.approved_at}, "
+            f"scope={delegation.scope_type}/{delegation.branch_id}"
+        )
         assert not evaluate_access(
             db, identity_id=delegate.id, organization_id=org.id,
             permission_code="orders.view", branch_id=branch_b.id, audit=False,

@@ -46,7 +46,9 @@ def create_access_wsgi_app():
             "access.delegations.create": has_permission(actor_user_id, organization_id, "access.delegations.create", branch_id),
             "access.delegations.approve": has_permission(actor_user_id, organization_id, "access.delegations.approve", branch_id),
             "access.delegations.manage": has_permission(actor_user_id, organization_id, "access.delegations.manage", branch_id),
-            "access.audit.view": has_permission(actor_user_id, organization_id, "access.audit.view", branch_id),
+            # Audit history is organization-wide in the current schema; require
+            # an organization-scoped grant rather than exposing it to branch roles.
+            "access.audit.view": has_permission(actor_user_id, organization_id, "access.audit.view", None),
         }
         if not any(permissions.values()):
             return _reply(start_response, 403, _page("دسترسی رد شد", "مجوز مدیریت نقش‌ها یا تفویض اختیار را ندارید."))
@@ -143,14 +145,17 @@ def create_access_wsgi_app():
                 return _reply(start_response, 403, _page("هویت غیرفعال", "هویت مرکزی مدیر فعال نیست."))
             actor_codes = _direct_permission_codes(db, actor_identity.id, organization_id, branch_id)
 
-            target_rows = db.execute(
-                select(User.id, User.username, Membership.id)
-                .join(Membership, Membership.user_id == User.id)
-                .where(
-                    Membership.organization_id == organization_id,
-                    Membership.is_active.is_(True), User.is_active.is_(True),
-                ).distinct().order_by(User.username)
-            ).all()
+            target_stmt = select(User.id, User.username, Membership.id).join(
+                Membership, Membership.user_id == User.id
+            ).where(
+                Membership.organization_id == organization_id,
+                Membership.is_active.is_(True), User.is_active.is_(True),
+            )
+            if branch_id:
+                target_stmt = target_stmt.where(
+                    (Membership.branch_id == branch_id) | Membership.branch_id.is_(None)
+                )
+            target_rows = db.execute(target_stmt.distinct().order_by(User.username)).all()
             branches = db.execute(select(Branch.id, Branch.name).where(
                 Branch.organization_id == organization_id, Branch.is_active.is_(True)
             ).order_by(Branch.name)).all()
@@ -181,20 +186,39 @@ def create_access_wsgi_app():
                 .join(Role, Role.id == MembershipRoleAssignment.role_id)
                 .outerjoin(Branch, Branch.id == MembershipRoleAssignment.branch_id)
                 .where(OrganizationMembership.organization_id == organization_id)
-                .order_by(User.username, Role.title)
-            ).all()
+            )
+            if branch_id:
+                assignment_stmt = assignment_stmt.where(
+                    (MembershipRoleAssignment.branch_id == branch_id)
+                    | (MembershipRoleAssignment.scope_type == "organization")
+                )
+            assignments = db.execute(assignment_stmt.order_by(User.username, Role.title)).all()
             assignment_html = "".join(
                 f'<tr><td>{_e(x[0])}</td><td>{_e(x[1])}</td><td>{ "سازمانی" if x[2] == "organization" else "شعبه: " + (x[4] or "") }</td><td>{_e(x[3])}</td></tr>'
                 for x in assignments
             ) or '<tr><td colspan="4">نقش مرکزی برای نمایش وجود ندارد.</td></tr>'
 
+            delegation_stmt = select(
+                IdentityDelegation.id, IdentityDelegation.status,
+                IdentityDelegation.scope_type, IdentityDelegation.valid_until,
+                IdentityDelegation.delegator_identity_id,
+                IdentityDelegation.delegate_identity_id, IdentityDelegation.reason,
+                IdentityDelegation.branch_id,
+            ).where(IdentityDelegation.organization_id == organization_id)
+            if branch_id:
+                delegation_stmt = delegation_stmt.where(
+                    (IdentityDelegation.branch_id == branch_id)
+                    | (IdentityDelegation.scope_type == "organization")
+                )
+            if not any(permissions[x] for x in (
+                "access.delegations.create", "access.delegations.approve",
+                "access.delegations.manage",
+            )):
+                delegation_stmt = delegation_stmt.where(
+                    IdentityDelegation.delegator_identity_id == actor_identity.id
+                )
             delegations = db.execute(
-                select(IdentityDelegation.id, IdentityDelegation.status,
-                       IdentityDelegation.scope_type, IdentityDelegation.valid_until,
-                       IdentityDelegation.delegator_identity_id,
-                       IdentityDelegation.delegate_identity_id, IdentityDelegation.reason)
-                .where(IdentityDelegation.organization_id == organization_id)
-                .order_by(IdentityDelegation.created_at.desc()).limit(100)
+                delegation_stmt.order_by(IdentityDelegation.created_at.desc()).limit(100)
             ).all()
             delegation_rows = []
             for d in delegations:

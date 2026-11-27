@@ -101,6 +101,8 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         )
         for target_type, target_id in [
             ("supplier_payable", self.bill_one_id),
+            ("third_party_obligation", "future-obligation-id"),
+            ("sales_invoice", "future-sales-invoice-id"),
             ("supplier_bill", "missing-bill-id"),
         ]:
             with self.assertRaises(FinanceRuleError):

@@ -298,7 +298,6 @@ def evaluate_access(db, *, identity_id: str, organization_id: str,
                     # Only server-derived facts may extend context; scope keys cannot be replaced.
                     if any(key not in _POLICY_ATTRIBUTE_KEYS for key in attributes):
                         reason = "policy_context_invalid"
-                        membership_id = None
                     else:
                         policy_context.update(attributes)
                 if membership_id:
@@ -309,7 +308,6 @@ def evaluate_access(db, *, identity_id: str, organization_id: str,
                 )
                 if policy_version is not None:
                     reason = "policy_explicit_deny"
-                    membership_id = None
 
     allowed = reason in {"rbac_grant", "delegated_grant"}
     if audit:

@@ -3,12 +3,17 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import hashlib
+import json
 
 import jdatetime
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import FiscalCalendar, FiscalPeriod, Organization, new_id
+from .models import (
+    AuditEvent, BankStatement, FiscalCalendar, FiscalPeriod, JournalEntry,
+    JournalLine, Organization, PeriodCloseRun, PeriodReopenEvent, new_id,
+)
 
 
 class FiscalPeriodError(ValueError):
@@ -201,3 +206,317 @@ def resolve_fiscal_period(
     if require_open and period.status not in {"open", "reopened"}:
         raise FiscalPeriodError(f"Fiscal period for the journal date is {period.status}; posting is blocked.")
     return period
+
+
+def _require_period_permission(actor_user_id: str | None, organization_id: str, permission_code: str) -> None:
+    from .security import has_permission
+
+    if not actor_user_id or not has_permission(actor_user_id, organization_id, permission_code):
+        raise FiscalPeriodError(f"Missing required permission: {permission_code}")
+
+
+def soft_close_fiscal_period(
+    fiscal_period_id: str,
+    *,
+    actor_user_id: str,
+    reason: str,
+) -> None:
+    """Stop ordinary postings while the finance team completes close checks."""
+    if not reason or not reason.strip():
+        raise FiscalPeriodError("A reason is required for soft-closing a fiscal period.")
+    with session_scope() as db:
+        period = db.get(FiscalPeriod, fiscal_period_id)
+        if period is None:
+            raise FiscalPeriodError("Fiscal period was not found.")
+        organization_id = period.organization_id
+    _require_period_permission(actor_user_id, organization_id, "fiscal_period.soft_close")
+    with session_scope() as db:
+        period = db.scalar(select(FiscalPeriod).where(
+            FiscalPeriod.id == fiscal_period_id
+        ).with_for_update())
+        if period is None or period.organization_id != organization_id:
+            raise FiscalPeriodError("Fiscal period was not found in this organization.")
+        if period.status != "open":
+            raise FiscalPeriodError("Only an open fiscal period can be soft-closed.")
+        period.status = "soft_close"
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            event_code="finance.fiscal_period.soft_closed",
+            entity_type="fiscal_period",
+            entity_id=period.id,
+            details={"reason": reason.strip(), "period_code": period.period_code},
+        ))
+
+
+def _period_close_snapshot(db: Session, period: FiscalPeriod) -> tuple[dict, list[dict]]:
+    """Build hard close checks and a deterministic account/currency trial balance."""
+    draft_count = int(db.scalar(select(func.count(JournalEntry.id)).where(
+        JournalEntry.fiscal_period_id == period.id,
+        JournalEntry.status == "draft",
+    )) or 0)
+
+    posted_ids = set(db.scalars(select(JournalEntry.id).where(
+        JournalEntry.fiscal_period_id == period.id,
+        JournalEntry.status == "posted",
+    )))
+    line_entry_ids = set(db.scalars(select(JournalLine.journal_entry_id).join(
+        JournalEntry, JournalEntry.id == JournalLine.journal_entry_id
+    ).where(
+        JournalEntry.fiscal_period_id == period.id,
+        JournalEntry.status == "posted",
+    ).distinct()))
+    missing_lines = sorted(posted_ids - line_entry_ids)
+
+    journal_totals = db.execute(
+        select(
+            JournalEntry.id,
+            JournalLine.currency,
+            func.coalesce(func.sum(JournalLine.debit_minor), 0),
+            func.coalesce(func.sum(JournalLine.credit_minor), 0),
+        ).join(JournalLine, JournalLine.journal_entry_id == JournalEntry.id).where(
+            JournalEntry.fiscal_period_id == period.id,
+            JournalEntry.status == "posted",
+        ).group_by(JournalEntry.id, JournalLine.currency)
+    ).all()
+    unbalanced = [
+        {"journal_entry_id": row[0], "currency": row[1],
+         "debit_minor": int(row[2]), "credit_minor": int(row[3])}
+        for row in journal_totals if int(row[2]) != int(row[3])
+    ]
+
+    trial_rows = db.execute(
+        select(
+            LedgerAccount.code,
+            LedgerAccount.title,
+            JournalLine.currency,
+            func.coalesce(func.sum(JournalLine.debit_minor), 0),
+            func.coalesce(func.sum(JournalLine.credit_minor), 0),
+        ).join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id).join(
+            LedgerAccount, LedgerAccount.id == JournalLine.account_id
+        ).where(
+            JournalEntry.fiscal_period_id == period.id,
+            JournalEntry.status == "posted",
+        ).group_by(
+            LedgerAccount.code, LedgerAccount.title, JournalLine.currency
+        ).order_by(LedgerAccount.code, JournalLine.currency)
+    ).all()
+    trial_balance = [
+        {"account_code": row[0], "account_title": row[1], "currency": row[2],
+         "debit_minor": int(row[3]), "credit_minor": int(row[4]),
+         "net_debit_minor": int(row[3]) - int(row[4])}
+        for row in trial_rows
+    ]
+    currency_totals: dict[str, dict[str, int]] = {}
+    for row in trial_balance:
+        total = currency_totals.setdefault(row["currency"], {"debit_minor": 0, "credit_minor": 0})
+        total["debit_minor"] += row["debit_minor"]
+        total["credit_minor"] += row["credit_minor"]
+    unbalanced_currency_totals = [
+        {"currency": currency, **values}
+        for currency, values in sorted(currency_totals.items())
+        if values["debit_minor"] != values["credit_minor"]
+    ]
+
+    calendar = db.get(FiscalCalendar, period.calendar_id)
+    timezone_name = calendar.timezone_name if calendar else "UTC"
+    open_bank_statements = []
+    for statement in db.scalars(select(BankStatement).where(
+        BankStatement.organization_id == period.organization_id,
+        BankStatement.status == "draft",
+    )):
+        if period.start_date <= _local_date(statement.statement_date, timezone_name) <= period.end_date:
+            open_bank_statements.append(statement.id)
+
+    checks = {
+        "draft_journal_entries": draft_count,
+        "posted_entries_without_lines": missing_lines,
+        "unbalanced_journal_entries": unbalanced,
+        "unbalanced_trial_balance": unbalanced_currency_totals,
+        "unreconciled_bank_statements": sorted(open_bank_statements),
+        "passed": (
+            draft_count == 0 and not missing_lines and not unbalanced
+            and not unbalanced_currency_totals and not open_bank_statements
+        ),
+    }
+    return checks, trial_balance
+
+
+def close_fiscal_period(
+    fiscal_period_id: str,
+    *,
+    requested_by: str,
+    approved_by: str,
+) -> str:
+    """Close a period with independent approval and an immutable hashed snapshot."""
+    if not requested_by or not approved_by or requested_by == approved_by:
+        raise FiscalPeriodError("Fiscal period close requires two different authorized users.")
+    with session_scope() as db:
+        period = db.get(FiscalPeriod, fiscal_period_id)
+        if period is None:
+            raise FiscalPeriodError("Fiscal period was not found.")
+        organization_id = period.organization_id
+    _require_period_permission(requested_by, organization_id, "fiscal_period.close.request")
+    _require_period_permission(approved_by, organization_id, "fiscal_period.close.approve")
+
+    with session_scope() as db:
+        period = db.scalar(select(FiscalPeriod).where(
+            FiscalPeriod.id == fiscal_period_id
+        ).with_for_update())
+        if period is None or period.organization_id != organization_id:
+            raise FiscalPeriodError("Fiscal period was not found in this organization.")
+        if period.status not in {"open", "soft_close"}:
+            raise FiscalPeriodError("Only an open or soft-closed period can be closed.")
+        checks, trial_balance = _period_close_snapshot(db, period)
+        if not checks["passed"]:
+            raise FiscalPeriodError(
+                "Fiscal period close checks failed: "
+                + json.dumps(checks, ensure_ascii=False, sort_keys=True)
+            )
+        now = datetime.now(timezone.utc)
+        close_version = int(period.close_version or 0) + 1
+        payload = {
+            "fiscal_period_id": period.id,
+            "period_code": period.period_code,
+            "start_date": period.start_date.isoformat(),
+            "end_date": period.end_date.isoformat(),
+            "close_version": close_version,
+            "checks": checks,
+            "trial_balance": trial_balance,
+        }
+        snapshot_bytes = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        run = PeriodCloseRun(
+            id=new_id(),
+            organization_id=organization_id,
+            fiscal_period_id=period.id,
+            close_version=close_version,
+            status="completed",
+            checks_json=checks,
+            trial_balance_json={"accounts": trial_balance},
+            snapshot_sha256=hashlib.sha256(snapshot_bytes).hexdigest(),
+            requested_by=requested_by,
+            approved_by=approved_by,
+            started_at=now,
+            completed_at=now,
+        )
+        db.add(run)
+        db.flush()
+        period.status = "closed"
+        period.close_version = close_version
+        period.closed_at = now
+        period.closed_by = approved_by
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=approved_by,
+            event_code="finance.fiscal_period.closed",
+            entity_type="fiscal_period",
+            entity_id=period.id,
+            details={
+                "period_code": period.period_code,
+                "close_run_id": run.id,
+                "close_version": close_version,
+                "snapshot_sha256": run.snapshot_sha256,
+                "requested_by": requested_by,
+                "approved_by": approved_by,
+            },
+        ))
+        return run.id
+
+
+def request_period_reopen(
+    fiscal_period_id: str,
+    *,
+    requested_by: str,
+    reason: str,
+) -> str:
+    """Create an append-only reopen request; the period remains closed."""
+    if not requested_by or not reason or not reason.strip():
+        raise FiscalPeriodError("A reopen request requires an actor and a reason.")
+    with session_scope() as db:
+        period = db.get(FiscalPeriod, fiscal_period_id)
+        if period is None:
+            raise FiscalPeriodError("Fiscal period was not found.")
+        organization_id = period.organization_id
+    _require_period_permission(requested_by, organization_id, "fiscal_period.reopen.request")
+    with session_scope() as db:
+        period = db.scalar(select(FiscalPeriod).where(
+            FiscalPeriod.id == fiscal_period_id
+        ).with_for_update())
+        if period is None or period.organization_id != organization_id or period.status != "closed":
+            raise FiscalPeriodError("Only a closed period can be reopened.")
+        close_run = db.scalar(select(PeriodCloseRun).where(
+            PeriodCloseRun.fiscal_period_id == period.id,
+            PeriodCloseRun.close_version == period.close_version,
+            PeriodCloseRun.status == "completed",
+        ))
+        if close_run is None:
+            raise FiscalPeriodError("The latest completed close snapshot was not found.")
+        event_row = PeriodReopenEvent(
+            id=new_id(),
+            organization_id=organization_id,
+            fiscal_period_id=period.id,
+            close_run_id=close_run.id,
+            request_reason=reason.strip(),
+            status="pending",
+            requested_by=requested_by,
+            requested_at=datetime.now(timezone.utc),
+        )
+        db.add(event_row)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=requested_by,
+            event_code="finance.fiscal_period.reopen_requested",
+            entity_type="fiscal_period",
+            entity_id=period.id,
+            details={"reopen_event_id": event_row.id, "close_run_id": close_run.id,
+                     "reason": reason.strip()},
+        ))
+        return event_row.id
+
+
+def decide_period_reopen(
+    reopen_event_id: str,
+    *,
+    decided_by: str,
+    approve: bool,
+    decision_reason: str | None = None,
+) -> None:
+    """Approve or reject a pending reopen request with independent authorization."""
+    if not decided_by:
+        raise FiscalPeriodError("A decision actor is required.")
+    with session_scope() as db:
+        event_row = db.get(PeriodReopenEvent, reopen_event_id)
+        if event_row is None:
+            raise FiscalPeriodError("Period reopen request was not found.")
+        organization_id = event_row.organization_id
+    _require_period_permission(decided_by, organization_id, "fiscal_period.reopen.approve")
+
+    with session_scope() as db:
+        event_row = db.scalar(select(PeriodReopenEvent).where(
+            PeriodReopenEvent.id == reopen_event_id
+        ).with_for_update())
+        if event_row is None or event_row.status != "pending":
+            raise FiscalPeriodError("Only a pending reopen request can be decided.")
+        if event_row.requested_by == decided_by:
+            raise FiscalPeriodError("The requester cannot approve or reject their own reopen request.")
+        period = db.scalar(select(FiscalPeriod).where(
+            FiscalPeriod.id == event_row.fiscal_period_id
+        ).with_for_update())
+        if period is None or period.status != "closed":
+            raise FiscalPeriodError("The fiscal period is no longer closed.")
+        event_row.status = "approved" if approve else "rejected"
+        event_row.decided_by = decided_by
+        event_row.decided_at = datetime.now(timezone.utc)
+        if approve:
+            period.status = "reopened"
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            actor_user_id=decided_by,
+            event_code="finance.fiscal_period.reopen_approved" if approve else "finance.fiscal_period.reopen_rejected",
+            entity_type="fiscal_period",
+            entity_id=period.id,
+            details={"reopen_event_id": event_row.id, "decision_reason": decision_reason or ""},
+        ))

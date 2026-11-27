@@ -173,6 +173,9 @@ def _delegated_grant(db, *, identity_id: str, organization_id: str,
             continue
         if not _scope_matches(delegation.scope_type, delegation.branch_id, branch_id):
             continue
+        delegator = db.get(Identity, delegation.delegator_identity_id)
+        if not delegator or delegator.status != "active":
+            continue
         delegator_membership = db.scalar(select(OrganizationMembership.id).where(
             OrganizationMembership.identity_id == delegation.delegator_identity_id,
             OrganizationMembership.organization_id == organization_id,

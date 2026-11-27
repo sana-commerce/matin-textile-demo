@@ -134,11 +134,7 @@ def main():
             raise AssertionError("Balanced reversal debit was not posted.")
         if sum(x.credit_minor for x in reversal_lines) != 10000:
             raise AssertionError("Balanced reversal credit was not posted.")
-        if db.query(TreasuryCheckAllocationReversal).filter(
-            TreasuryCheckAllocationReversal.allocation_id.in_(
-                select(TreasuryCheckAllocationReversal.allocation_id)
-            )
-        ).count() < 1:
+        if db.query(TreasuryCheckAllocationReversal).count() < 1:
             raise AssertionError("Bounce did not append allocation reversals.")
     print("PostgreSQL received-check delivery, acknowledgment, clearance and bounce reversal: passed")
 

@@ -82,3 +82,14 @@ def test_delegation_scope_does_not_leak_to_other_branches():
     assert not _scope_matches("branch", "branch-a", "branch-b")
     assert not _scope_matches("branch", "branch-a", None)
     assert _scope_matches("organization", None, "branch-b")
+
+
+def test_role_assignment_expires_at_exact_end_instant():
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    class Assignment:
+        status = "active"
+        valid_from = None
+        valid_until = now
+
+    assert not _is_active_at(Assignment(), now)

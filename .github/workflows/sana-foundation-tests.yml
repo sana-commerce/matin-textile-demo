@@ -55,6 +55,11 @@ jobs:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
           PYTHONPATH: .
         run: python scripts/verify_postgres_received_check_concurrency.py
+      - name: Verify PostgreSQL injected-failure rollback for received checks
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
+          PYTHONPATH: .
+        run: python scripts/verify_postgres_received_check_rollback.py
       - name: Verify PostgreSQL sales, purchasing, treasury and general-ledger integration
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci

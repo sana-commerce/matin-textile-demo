@@ -323,9 +323,7 @@ def finalize_bank_statement(
         )
         if calculated_closing != int(statement.closing_balance_minor):
             raise BankReconciliationError("Opening balance plus statement movements does not equal closing balance.")
-        report = calculate_bank_reconciliation_report(
-            statement_id=statement.id, period_start=_utc_comparable(statement.period_start),
-        )
+        report = calculate_bank_reconciliation_report(statement_id=statement.id)
         if report["status"] not in {"balanced", "balanced_with_exceptions"}:
             raise BankReconciliationError(
                 "Bank statement cannot be finalized until the bank and general-ledger reconciliation is balanced."

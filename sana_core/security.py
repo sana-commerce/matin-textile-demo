@@ -94,6 +94,21 @@ def verify_csrf(raw_token: str, csrf_token: str) -> bool:
     return bool(expected and hmac.compare_digest(expected, _digest(csrf_token)))
 
 def has_permission(user_id: str, organization_id: str, permission_code: str, branch_id: str | None = None) -> bool:
+    """Canonical Identity RBAC first; legacy Membership remains a migration fallback.
+
+    A user with an IdentityUserAccountLink is always evaluated by the new engine.
+    A canonical denial is final and can never be bypassed by a legacy role row.
+    """
+    from .access_control import evaluate_user_permission
+
+    canonical = evaluate_user_permission(
+        user_id=user_id, organization_id=organization_id,
+        permission_code=permission_code, branch_id=branch_id,
+    )
+    if canonical is not None:
+        return canonical.allowed
+
+    # Temporary compatibility path for accounts not yet linked to an Identity.
     with session_scope() as db:
         stmt = select(Permission.id).join(RolePermission, RolePermission.permission_id == Permission.id).join(
             Role, Role.id == RolePermission.role_id).join(Membership, Membership.role_id == Role.id).join(User, User.id == Membership.user_id).where(
@@ -102,8 +117,6 @@ def has_permission(user_id: str, organization_id: str, permission_code: str, bra
         if branch_id is not None:
             stmt = stmt.where((Membership.branch_id == branch_id) | (Membership.branch_id.is_(None)))
         else:
-            # "All branches" is granted only by an organization-wide membership.
-            # A permission held only in one branch must never leak into this scope.
             stmt = stmt.where(Membership.branch_id.is_(None))
         return db.scalar(stmt.limit(1)) is not None
 

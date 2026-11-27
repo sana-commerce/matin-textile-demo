@@ -66,7 +66,7 @@ def main():
         )
         db.add_all([account_a, account_b, branch_a, branch_b, entry])
         db.commit()
-        org_b_id = org_b.id
+        org_a_id, org_b_id = org_a.id, org_b.id
         account_a_id, account_b_id, entry_id = account_a.id, account_b.id, entry.id
         branch_a_id, branch_b_id = branch_a.id, branch_b.id
 
@@ -252,7 +252,7 @@ def main():
             db.execute(
                 update(LedgerAccount)
                 .where(LedgerAccount.id == parent_a_id)
-                .values(organization_id=org_a.id)
+                .values(organization_id=org_a_id)
             )
             db.commit()
         except IntegrityError:

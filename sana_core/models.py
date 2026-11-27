@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from sqlalchemy import BigInteger
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 def new_id() -> str:
@@ -186,6 +186,18 @@ class JournalLine(Base):
     debit_minor: Mapped[int] = mapped_column(default=0, nullable=False)
     credit_minor: Mapped[int] = mapped_column(default=0, nullable=False)
     currency: Mapped[str] = mapped_column(String(12), default="IRR", nullable=False)
+    __table_args__ = (
+        CheckConstraint("debit_minor >= 0", name="ck_journal_line_debit_nonnegative"),
+        CheckConstraint("credit_minor >= 0", name="ck_journal_line_credit_nonnegative"),
+        CheckConstraint(
+            "NOT (debit_minor > 0 AND credit_minor > 0)",
+            name="ck_journal_line_single_sided",
+        ),
+        CheckConstraint(
+            "debit_minor > 0 OR credit_minor > 0",
+            name="ck_journal_line_nonzero",
+        ),
+    )
 
 class TreasuryCheck(Base, TimestampMixin):
     __tablename__ = "treasury_checks"

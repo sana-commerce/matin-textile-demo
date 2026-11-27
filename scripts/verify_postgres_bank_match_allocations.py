@@ -116,6 +116,7 @@ def main():
     statement_id = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
         statement_reference=f"ST-{suffix}", statement_date=now,
+        period_start=now - timedelta(days=1),
         currency="IRR", opening_balance_minor=0, closing_balance_minor=1000,
     )
     line_a = add_bank_statement_line(
@@ -205,6 +206,7 @@ def main():
     direct_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
         statement_reference=f"DIRECT-{suffix}", statement_date=later,
+        period_start=later,
         currency="IRR", opening_balance_minor=1000, closing_balance_minor=1250,
     )
     direct_line = add_bank_statement_line(
@@ -251,6 +253,7 @@ def main():
     mixed_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
         statement_reference=f"MIXED-{suffix}", statement_date=later,
+        period_start=later,
         currency="IRR", opening_balance_minor=1000, closing_balance_minor=1250,
     )
     mixed_line = add_bank_statement_line(
@@ -291,6 +294,7 @@ def main():
     open_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=bank_id,
         statement_reference=f"OPEN-{suffix}", statement_date=later2,
+        period_start=later2,
         currency="IRR", opening_balance_minor=1250, closing_balance_minor=1300,
     )
     add_bank_statement_line(
@@ -316,6 +320,7 @@ def main():
     adjustment_statement = create_bank_statement(
         organization_id=org_id, ledger_account_id=adjustment_bank_id,
         statement_reference=f"ADJ-{suffix}", statement_date=later2,
+        period_start=later2,
         currency="IRR", opening_balance_minor=0, closing_balance_minor=-20,
     )
     fee_line = add_bank_statement_line(

@@ -84,8 +84,8 @@ def main():
 
     # Persian bank exports may use Windows-1256 and localized column names.
     persian_csv = (
-        "تاريخ,شرح,مبلغ,ارز\\n"
-        "2026-11-27,واريز مشتري,50,IRR\\n"
+        "تاريخ,شرح,مبلغ,ارز\n"
+        "2026-11-27,واريز مشتري,50,IRR\n"
     ).encode("cp1256")
     persian_import = import_bank_statement_file(
         organization_id=org_id, ledger_account_id=account_id,
@@ -103,8 +103,8 @@ def main():
     iran_tz = timezone(timedelta(hours=3, minutes=30))
     iran_statement_date = datetime(2026, 11, 27, 0, 30, tzinfo=iran_tz)
     local_date_csv = (
-        "date,description,amount_minor,currency\\n"
-        "2026-11-27,Local date deposit,10,IRR\\n"
+        "date,description,amount_minor,currency\n"
+        "2026-11-27,Local date deposit,10,IRR\n"
     ).encode("utf-8")
     local_date_import = import_bank_statement_file(
         organization_id=org_id, ledger_account_id=account_id,

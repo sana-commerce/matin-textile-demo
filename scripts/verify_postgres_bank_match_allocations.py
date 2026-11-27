@@ -7,7 +7,7 @@ from sana_core.db import session_scope
 from sana_core.models import (
     BankMatch, BankStatement, BankStatementLine, JournalEntry, JournalLine,
     BankReconciliationAdjustment, LedgerAccount, Organization, TreasuryCheck,
-    TreasuryCheckEvent, User,
+    TreasuryCheckEvent, User, Membership, Role,
 )
 from sana_core.bank_reconciliation import (
     BankReconciliationError, add_bank_statement_line, calculate_bank_reconciliation_report,
@@ -46,8 +46,13 @@ def main():
         )
         requester = User(username=f"bank-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"bank-approve-{suffix}", password_hash="test-hash")
-        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver])
+        role = Role(code=f"BANK-ROLE-{suffix}", title="Bank adjustment test")
+        db.add_all([bank, clearing, adjustment_bank, expense, requester, approver, role])
         db.flush()
+        db.add_all([
+            Membership(user_id=requester.id, organization_id=org.id, role_id=role.id, is_active=True),
+            Membership(user_id=approver.id, organization_id=org.id, role_id=role.id, is_active=True),
+        ])
         bank_id, clearing_id, adjustment_bank_id, expense_id, org_id = bank.id, clearing.id, adjustment_bank.id, expense.id, org.id
         requester_id, approver_id = requester.id, approver.id
         event_ids = []

@@ -52,55 +52,6 @@ class Branch(Base, TimestampMixin):
     organization: Mapped[Organization] = relationship(back_populates="branches")
     __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_branch_org_code"),)
 
-class FiscalCalendar(Base, TimestampMixin):
-    """Organization-scoped accounting calendar; date boundaries remain Gregorian dates."""
-    __tablename__ = "fiscal_calendars"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    organization_id: Mapped[str] = mapped_column(
-        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
-    )
-    code: Mapped[str] = mapped_column(String(40), nullable=False)
-    name: Mapped[str] = mapped_column(String(160), nullable=False)
-    calendar_type: Mapped[str] = mapped_column(String(20), nullable=False, default="jalali")
-    timezone_name: Mapped[str] = mapped_column(String(80), nullable=False, default="Asia/Tehran")
-    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    __table_args__ = (
-        UniqueConstraint("organization_id", "code", name="uq_fiscal_calendar_org_code"),
-        CheckConstraint("calendar_type IN ('jalali', 'gregorian')", name="ck_fiscal_calendar_type"),
-    )
-
-
-class FiscalPeriod(Base, TimestampMixin):
-    """A non-overlapping accounting date interval within one organization calendar."""
-    __tablename__ = "fiscal_periods"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    organization_id: Mapped[str] = mapped_column(
-        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
-    )
-    calendar_id: Mapped[str] = mapped_column(
-        ForeignKey("fiscal_calendars.id", ondelete="RESTRICT"), nullable=False, index=True
-    )
-    period_code: Mapped[str] = mapped_column(String(40), nullable=False)
-    name: Mapped[str] = mapped_column(String(160), nullable=False)
-    period_type: Mapped[str] = mapped_column(String(20), nullable=False, default="month")
-    start_date: Mapped[date] = mapped_column(Date, nullable=False)
-    end_date: Mapped[date] = mapped_column(Date, nullable=False)
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
-    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    closed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    close_reason: Mapped[str | None] = mapped_column(Text)
-    version: Mapped[int] = mapped_column(nullable=False, default=1)
-    __table_args__ = (
-        UniqueConstraint("calendar_id", "period_code", name="uq_fiscal_period_calendar_code"),
-        CheckConstraint("start_date <= end_date", name="ck_fiscal_period_date_order"),
-        CheckConstraint("period_type IN ('month', 'quarter', 'year', 'opening', 'adjustment')", name="ck_fiscal_period_type"),
-        CheckConstraint("status IN ('open', 'soft_closed', 'closing', 'closed')", name="ck_fiscal_period_status"),
-        CheckConstraint("version > 0", name="ck_fiscal_period_positive_version"),
-        Index("ix_fiscal_period_org_dates", "organization_id", "start_date", "end_date"),
-    )
-
-
 class User(Base, TimestampMixin):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

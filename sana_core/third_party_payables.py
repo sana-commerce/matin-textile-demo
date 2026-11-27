@@ -8,7 +8,7 @@ from sqlalchemy import select
 from .db import session_scope
 from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, Person,
-    ThirdPartyAccountingRule, ThirdPartyObligation,
+    ThirdPartyAccountingRule, ThirdPartyObligation, ThirdPartyPayeeAccount,
 )
 
 
@@ -63,10 +63,46 @@ def configure_third_party_accounting_rule(
         return rule.id
 
 
+def create_third_party_payee_account(
+    *,
+    organization_id: str,
+    person_id: str,
+    account_code: str,
+    memo: str | None = None,
+) -> str:
+    """Create an organization-owned payee relationship around a shared person identity."""
+    code = account_code.strip()
+    if not code:
+        raise ThirdPartyObligationError("Payee account code is required.")
+    with session_scope() as db:
+        person = db.scalar(select(Person).where(
+            Person.id == person_id, Person.is_active.is_(True)
+        ))
+        if person is None:
+            raise ThirdPartyObligationError("Payee person was not found or is inactive.")
+        account = ThirdPartyPayeeAccount(
+            organization_id=organization_id,
+            person_id=person_id,
+            account_code=code,
+            is_active=True,
+            memo=memo,
+        )
+        db.add(account)
+        db.flush()
+        db.add(AuditEvent(
+            organization_id=organization_id,
+            event_code="finance.third_party_payee.created",
+            entity_type="third_party_payee_account",
+            entity_id=account.id,
+            details={"person_id": person_id, "account_code": code},
+        ))
+        return account.id
+
+
 def create_third_party_obligation(
     *,
     organization_id: str,
-    payee_person_id: str,
+    payee_account_id: str,
     obligation_no: str,
     description: str,
     issue_date: datetime,
@@ -89,15 +125,16 @@ def create_third_party_obligation(
     if due_date < issue_date:
         raise ThirdPartyObligationError("Due date cannot be earlier than the issue date.")
     with session_scope() as db:
-        payee = db.scalar(select(Person).where(
-            Person.id == payee_person_id,
-            Person.is_active.is_(True),
+        payee = db.scalar(select(ThirdPartyPayeeAccount).where(
+            ThirdPartyPayeeAccount.id == payee_account_id,
+            ThirdPartyPayeeAccount.organization_id == organization_id,
+            ThirdPartyPayeeAccount.is_active.is_(True),
         ))
         if payee is None:
-            raise ThirdPartyObligationError("Payee was not found or is inactive.")
+            raise ThirdPartyObligationError("Payee account was not found in this organization or is inactive.")
         obligation = ThirdPartyObligation(
             organization_id=organization_id,
-            payee_person_id=payee_person_id,
+            payee_account_id=payee_account_id,
             obligation_no=number,
             description=details,
             source_type=source_type.strip() if source_type else None,
@@ -120,7 +157,7 @@ def create_third_party_obligation(
             entity_id=obligation.id,
             details={
                 "obligation_no": number,
-                "payee_person_id": payee_person_id,
+                "payee_account_id": payee_account_id,
                 "currency": code,
                 "total_minor": total_minor,
                 "source_type": source_type,
@@ -145,12 +182,16 @@ def post_third_party_obligation(
             return obligation.accounting_journal_entry_id
         if obligation.status != "draft":
             raise ThirdPartyObligationError("Only draft third-party obligations can be posted.")
-        payee = db.scalar(select(Person).where(
-            Person.id == obligation.payee_person_id,
-            Person.is_active.is_(True),
-        ))
-        if payee is None:
-            raise ThirdPartyObligationError("The obligation payee is inactive or unavailable.")
+        payee_account = db.scalar(select(ThirdPartyPayeeAccount).where(
+            ThirdPartyPayeeAccount.id == obligation.payee_account_id,
+            ThirdPartyPayeeAccount.organization_id == obligation.organization_id,
+            ThirdPartyPayeeAccount.is_active.is_(True),
+        ).with_for_update())
+        if payee_account is None:
+            raise ThirdPartyObligationError("The obligation payee account is inactive or unavailable.")
+        payee = db.get(Person, payee_account.person_id)
+        if payee is None or not payee.is_active:
+            raise ThirdPartyObligationError("The obligation payee identity is inactive or unavailable.")
         rule = db.scalar(select(ThirdPartyAccountingRule).where(
             ThirdPartyAccountingRule.organization_id == obligation.organization_id,
             ThirdPartyAccountingRule.currency == obligation.currency,

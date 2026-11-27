@@ -117,7 +117,6 @@ def upgrade():
         ondelete="RESTRICT",
     )
     op.create_index("ix_journal_entries_fiscal_period_id", "journal_entries", ["fiscal_period_id"])
-    op.add_column("journal_entries", sa.Column("posting_txid", sa.BigInteger(), nullable=True))
 
     # Backfill a default Gregorian annual calendar for every existing organization,
     # covering every historical journal year (or the current year if there are none).
@@ -548,7 +547,6 @@ def downgrade():
     op.execute("DROP FUNCTION IF EXISTS sana_guard_journal_entry_fiscal_period()")
     op.execute("DROP TRIGGER IF EXISTS trg_fiscal_periods_no_overlap ON fiscal_periods")
     op.execute("DROP FUNCTION IF EXISTS sana_guard_fiscal_period_overlap()")
-    op.drop_column("journal_entries", "posting_txid")
     op.drop_index("ix_journal_entries_fiscal_period_id", table_name="journal_entries")
     op.drop_constraint("fk_journal_entries_fiscal_period_id_fiscal_periods", "journal_entries", type_="foreignkey")
     op.drop_column("journal_entries", "posting_txid")

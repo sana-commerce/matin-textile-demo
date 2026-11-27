@@ -8,7 +8,8 @@ from sqlalchemy.pool import StaticPool
 import sana_core.db as db_module
 from sana_core.finance import (FinanceRuleError, allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
 from sana_core.models import (
-    Base, BankStatement, BankStatementLine, JournalEntry, JournalLine, LedgerAccount, Organization, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
+    Base, BankStatement, BankStatementLine, JournalEntry, JournalLine, LedgerAccount, Organization,
+    Person, SupplierAccount, SupplierBill, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 from sana_core.treasury import (create_issued_check, receive_check, transition_issued_check, transition_received_check)
 from sana_core.treasury_reports import list_check_balances, get_check_history
@@ -33,11 +34,36 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         )
         Base.metadata.create_all(self.engine)
         with db_module.session_scope() as db:
-            db.add(Organization(
+            organization = Organization(
                 code="TEST-SANA",
                 legal_name="SANA Test Organization",
                 display_name="SANA Test",
-            ))
+            )
+            person = Person(person_type="company", display_name="Test supplier")
+            db.add_all([organization, person])
+            db.flush()
+            supplier = SupplierAccount(
+                organization_id=organization.id, person_id=person.id,
+                account_code="SUP-TEST", currency="IRR", is_active=True,
+            )
+            db.add(supplier)
+            db.flush()
+            now = datetime.now(timezone.utc)
+            bill_one = SupplierBill(
+                organization_id=organization.id, supplier_account_id=supplier.id,
+                supplier_invoice_no="SUP-INV-001", invoice_date=now,
+                due_date=now + timedelta(days=30), currency="IRR",
+                subtotal_minor=7000, tax_minor=0, total_minor=7000, status="posted",
+            )
+            bill_two = SupplierBill(
+                organization_id=organization.id, supplier_account_id=supplier.id,
+                supplier_invoice_no="SUP-INV-002", invoice_date=now,
+                due_date=now + timedelta(days=30), currency="IRR",
+                subtotal_minor=7000, tax_minor=0, total_minor=7000, status="posted",
+            )
+            db.add_all([bill_one, bill_two])
+            db.flush()
+            self.bill_one_id, self.bill_two_id = bill_one.id, bill_two.id
 
     def tearDown(self):
         Base.metadata.drop_all(self.engine)
@@ -57,7 +83,7 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             due_date=datetime.now(timezone.utc) + timedelta(days=10),
         )
         allocation_id = allocate_received_check(
-            check_id, "supplier_payable", "PAYABLE-1", 7000,
+            check_id, "supplier_bill", self.bill_one_id, 7000,
         )
         transition_received_check(check_id=check_id, action="deposit")
         transition_received_check(check_id=check_id, action="bounce")
@@ -103,7 +129,7 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         )
         transition_received_check(check_id=check_id, action="redeposit")
         allocate_received_check(
-            check_id, "supplier_payable", "PAYABLE-2", 3000,
+            check_id, "supplier_bill", self.bill_two_id, 3000,
         )
         with db_module.session_scope() as db:
             check = db.get(TreasuryCheck, check_id)

@@ -239,6 +239,20 @@ def allocate_received_check(
             to_allocation_status=check.allocation_status,
             amount_minor=amount, actor_user_id=allocated_by, memo=memo,
         ))
+        db.add(AuditEvent(
+            organization_id=check.organization_id,
+            actor_user_id=allocated_by,
+            event_code="treasury.check.allocated",
+            entity_type="treasury_check",
+            entity_id=check.id,
+            details={
+                "allocation_id": allocation.id,
+                "target_type": normalized_target_type,
+                "target_id": normalized_target_id,
+                "amount_minor": amount,
+                "net_allocated_minor": new_allocated_total,
+            },
+        ))
         return allocation.id
 
 

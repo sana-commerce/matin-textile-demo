@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
-from .access_control import _audit, _base_grant, _direct_permission_codes if False else _scope_matches
+from .access_control import _scope_matches
 from .access_control_models import (
     AccessAuditLog, DelegationPermission, IdentityDelegation,
     MembershipRoleAssignment, OrganizationMembership,

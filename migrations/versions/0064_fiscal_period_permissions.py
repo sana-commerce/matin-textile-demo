@@ -20,6 +20,13 @@ PERMISSIONS = [
 
 
 def upgrade():
+    op.execute(sa.text("""
+        INSERT INTO roles (id, code, title, is_system)
+        VALUES
+          ('sana-role-org-manager', 'organization_manager', 'مدیر کسب‌وکار', TRUE),
+          ('sana-role-branch-manager', 'branch_manager', 'مدیر شعبه', TRUE)
+        ON CONFLICT (code) DO NOTHING
+    """))
     permissions = sa.table(
         "permissions",
         sa.column("id", sa.String(36)),
@@ -48,6 +55,18 @@ def upgrade():
         FROM roles r CROSS JOIN permissions p
         WHERE r.code = 'organization_owner'
           AND p.code = 'fiscal_period.reopen.approve'
+        ON CONFLICT DO NOTHING
+    """))
+    op.execute(sa.text("""
+        INSERT INTO role_permissions (role_id, permission_id)
+        SELECT r.id, p.id
+        FROM roles r CROSS JOIN permissions p
+        WHERE r.code = 'organization_manager'
+          AND p.code IN (
+            'bank_adjustment.view', 'bank_adjustment.request',
+            'bank_adjustment.approve', 'bank_adjustment.reject',
+            'bank_adjustment.reverse'
+          )
         ON CONFLICT DO NOTHING
     """))
     op.execute(sa.text("""

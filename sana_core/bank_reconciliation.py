@@ -378,6 +378,8 @@ def confirm_bank_match_allocation(
         )
         if journal is None:
             raise BankReconciliationError("Only a posted journal entry in this organization can be reconciled.")
+        if journal.entry_date > statement.statement_date:
+            raise BankReconciliationError("A future ledger entry cannot be matched to this bank statement.")
         account = db.scalar(
             select(LedgerAccount).where(
                 LedgerAccount.id == statement.ledger_account_id,
@@ -773,6 +775,8 @@ def confirm_bank_ledger_line_allocation(
         ).with_for_update())
         if entry is None or entry.organization_id != statement.organization_id or entry.status != "posted":
             raise BankReconciliationError("Only a posted journal entry in this organization can be reconciled.")
+        if entry.entry_date > statement.statement_date:
+            raise BankReconciliationError("A future ledger entry cannot be matched to this bank statement.")
         if account is None or account.id != statement.ledger_account_id:
             raise BankReconciliationError("Ledger line must belong to this statement's bank account.")
         if account.organization_id != statement.organization_id or account.account_type != "asset" or not account.is_active:

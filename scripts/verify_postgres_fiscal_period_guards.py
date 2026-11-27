@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import uuid
 from calendar import monthrange
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select, text
 
 from sana_core.db import session_scope
+from sana_core.fiscal_periods import (
+    close_fiscal_period, decide_period_reopen, request_period_reopen,
+    soft_close_fiscal_period,
+)
 from sana_core.models import (
     FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount,
-    Organization, PeriodCloseRun, PeriodReopenEvent, User,
+    Membership, Organization, PeriodCloseRun, PeriodReopenEvent, Role, User,
 )
 
 
@@ -39,6 +43,17 @@ def main():
         requester = User(username=f"period-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"period-approve-{suffix}", password_hash="test-hash")
         db.add_all([organization, requester, approver])
+        db.flush()
+        manager_role = db.scalar(select(Role).where(Role.code == "organization_manager"))
+        owner_role = db.scalar(select(Role).where(Role.code == "organization_owner"))
+        if manager_role is None or owner_role is None:
+            raise AssertionError("System owner and manager roles must exist.")
+        db.add_all([
+            Membership(user_id=requester.id, organization_id=organization.id,
+                       role_id=manager_role.id, is_active=True),
+            Membership(user_id=approver.id, organization_id=organization.id,
+                       role_id=owner_role.id, is_active=True),
+        ])
         db.flush()
         bank_account = LedgerAccount(
             organization_id=organization.id, code="FISCAL-BANK",
@@ -241,6 +256,49 @@ def main():
             db.execute(text("UPDATE period_reopen_events SET request_reason='tampered' WHERE id=:id"),
                        {"id": reopen_id})
     expect_database_rejection("Period reopen-event mutation", mutate_reopen_event, "append-only")
+
+
+    # Exercise the application services and role permissions on a separate empty period.
+    service_start = period_end + timedelta(days=1)
+    service_start = service_start.replace(day=1)
+    service_end = date(
+        service_start.year, service_start.month,
+        monthrange(service_start.year, service_start.month)[1],
+    )
+    service_period_id = str(uuid.uuid4())
+    with session_scope() as db:
+        db.add(FiscalPeriod(
+            id=service_period_id, organization_id=org_id, calendar_id=calendar_id,
+            period_code=f"SVC-{service_start.year}-{service_start.month:02d}",
+            name="Service close test", title="Service close test",
+            start_date=service_start, end_date=service_end,
+            period_type="monthly", status="open", version=1, close_version=0,
+        ))
+    soft_close_fiscal_period(
+        service_period_id, actor_user_id=requester_id,
+        reason="Prepare independent close service test",
+    )
+    service_close_run_id = close_fiscal_period(
+        service_period_id, requested_by=requester_id, approved_by=approver_id,
+    )
+    service_reopen_id = request_period_reopen(
+        service_period_id, requested_by=requester_id,
+        reason="Verify controlled application reopen workflow",
+    )
+    decide_period_reopen(
+        service_reopen_id, decided_by=approver_id, approve=True,
+        decision_reason="Integration test approval",
+    )
+    with session_scope() as db:
+        service_period = db.get(FiscalPeriod, service_period_id)
+        service_run = db.get(PeriodCloseRun, service_close_run_id)
+        service_reopen = db.get(PeriodReopenEvent, service_reopen_id)
+        if service_period.status != "reopened" or service_run.status != "completed":
+            raise AssertionError("Fiscal period close service did not produce a completed close and reopen.")
+        if service_run.requested_by == service_run.approved_by or service_run.snapshot_sha256 is None:
+            raise AssertionError("Fiscal close service did not preserve independent approval and snapshot hash.")
+        if service_reopen.status != "approved" or service_reopen.decided_by != approver_id:
+            raise AssertionError("Fiscal period reopen service did not record its independent approval.")
 
     print("PostgreSQL fiscal-period assignment, close, reopen and posting guards: passed")
 

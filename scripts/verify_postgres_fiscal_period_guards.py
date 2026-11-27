@@ -282,7 +282,8 @@ def main():
     with session_scope() as db:
         db.add(JournalEntry(
             id=blocking_draft_id, organization_id=org_id,
-            entry_no=f"FISCAL-BLOCK-CLOSE-{suffix}", entry_date=now,
+            entry_no=f"FISCAL-BLOCK-CLOSE-{suffix}",
+            entry_date=datetime(service_start.year, service_start.month, 2, 12, tzinfo=timezone.utc),
             description="Draft must block period close", status="draft",
         ))
     try:

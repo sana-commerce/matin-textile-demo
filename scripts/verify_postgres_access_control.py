@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from sana_core.db import session_factory
 from sana_core.models import Branch, Organization, Permission, Role, RolePermission
 from sana_core.identity_core_models import Identity

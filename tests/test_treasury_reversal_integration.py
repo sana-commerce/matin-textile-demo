@@ -9,7 +9,8 @@ import sana_core.db as db_module
 from sana_core.finance import (FinanceRuleError, allocate_received_check, configure_treasury_accounting_rule, post_treasury_event_journal, reverse_received_check_allocation)
 from sana_core.models import (
     Base, BankStatement, BankStatementLine, JournalEntry, JournalLine, LedgerAccount, Organization,
-    Person, SupplierAccount, SupplierBill, TreasuryCheck, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
+    Person, SupplierAccount, SupplierBill, TreasuryCheck, TreasuryCheckAllocation,
+    TreasuryCheckAllocationReversal, TreasuryCheckEvent,
 )
 from sana_core.treasury import (create_issued_check, receive_check, transition_issued_check, transition_received_check)
 from sana_core.treasury_reports import list_check_balances, get_check_history
@@ -88,6 +89,44 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
         transition_received_check(check_id=check_id, action="deposit")
         transition_received_check(check_id=check_id, action="bounce")
         return organization_id, check_id, allocation_id
+
+    def test_unknown_and_legacy_target_types_are_rejected_without_writing(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+        check_id = receive_check(
+            organization_id=organization_id, check_number="TEST-UNKNOWN",
+            amount_minor=5000, due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        for target_type, target_id in [
+            ("supplier_payable", self.bill_one_id),
+            ("supplier_bill", "missing-bill-id"),
+        ]:
+            with self.assertRaises(FinanceRuleError):
+                allocate_received_check(check_id, target_type, target_id, 1000)
+        with db_module.session_scope() as db:
+            self.assertEqual(
+                db.query(TreasuryCheckAllocation).filter_by(check_id=check_id).count(), 0
+            )
+
+    def test_supplier_bill_reservation_cannot_exceed_open_balance(self):
+        with db_module.session_scope() as db:
+            organization_id = db.scalar(
+                select(Organization.id).where(Organization.code == "TEST-SANA")
+            )
+        first = receive_check(
+            organization_id=organization_id, check_number="TEST-RESERVE-1",
+            amount_minor=9000, due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        second = receive_check(
+            organization_id=organization_id, check_number="TEST-RESERVE-2",
+            amount_minor=9000, due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        allocate_received_check(first, "supplier_bill", self.bill_one_id, 7000)
+        with self.assertRaises(FinanceRuleError):
+            allocate_received_check(second, "supplier_bill", self.bill_one_id, 1)
+        allocate_received_check(second, "supplier_bill", self.bill_two_id, 7000)
 
     def test_full_reversal_is_audited_and_restores_unallocated_balance(self):
         organization_id, check_id, allocation_id = self._allocated_bounced_check()

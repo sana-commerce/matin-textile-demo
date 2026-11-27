@@ -2,7 +2,7 @@ name: SANA foundation tests
 
 on:
   push:
-    branches: [sana-foundation-v1]
+    branches: [sana-foundation-v1, sana-platform-build]
   pull_request:
     branches: [sana-foundation-v1]
 

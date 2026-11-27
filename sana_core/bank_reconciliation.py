@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from .db import session_scope
+from .security import has_permission
 from .models import (
     AuditEvent,
     BankStatement,
@@ -20,7 +21,6 @@ from .models import (
     JournalEntry,
     JournalLine,
     LedgerAccount,
-    Membership,
     TreasuryCheck,
     TreasuryCheckEvent,
 )
@@ -1087,13 +1087,16 @@ def calculate_bank_reconciliation_report(
 _BANK_ADJUSTMENT_REASONS = {"bank_fee", "interest", "tax", "correction", "other"}
 
 
-def _require_bank_adjustment_actor(db, organization_id: str, actor_user_id: str | None) -> None:
-    if actor_user_id is None or db.scalar(select(Membership.id).where(
-        Membership.organization_id == organization_id,
-        Membership.user_id == actor_user_id,
-        Membership.is_active.is_(True),
-    )) is None:
-        raise BankReconciliationError("An active member of this organization is required for bank adjustment actions.")
+def _require_bank_adjustment_permission(
+    organization_id: str,
+    branch_id: str | None,
+    actor_user_id: str | None,
+    permission_code: str,
+) -> None:
+    if actor_user_id is None or not has_permission(
+        actor_user_id, organization_id, permission_code, branch_id
+    ):
+        raise BankReconciliationError(f"Missing required permission: {permission_code}.")
 
 
 
@@ -1123,7 +1126,10 @@ def request_bank_reconciliation_adjustment(
         ).with_for_update())
         if statement is None or statement.status != "draft":
             raise BankReconciliationError("Only an open draft statement can receive adjustment requests.")
-        _require_bank_adjustment_actor(db, statement.organization_id, requested_by)
+        _require_bank_adjustment_permission(
+            statement.organization_id, statement.branch_id,
+            requested_by, "bank_adjustment.request",
+        )
         line = db.scalar(select(BankStatementLine).where(
             BankStatementLine.id == statement_line_id,
             BankStatementLine.statement_id == statement.id,
@@ -1190,10 +1196,15 @@ def approve_bank_reconciliation_adjustment(
             raise BankReconciliationError("Only a pending bank adjustment can be approved.")
         if approved_by is None or approved_by == adjustment.requested_by:
             raise BankReconciliationError("A different authenticated approver is required.")
-        _require_bank_adjustment_actor(db, adjustment.organization_id, approved_by)
         statement = db.scalar(select(BankStatement).where(
             BankStatement.id == adjustment.statement_id
         ).with_for_update())
+        if statement is None:
+            raise BankReconciliationError("Adjustment statement was not found.")
+        _require_bank_adjustment_permission(
+            statement.organization_id, statement.branch_id,
+            approved_by, "bank_adjustment.approve",
+        )
         line = db.scalar(select(BankStatementLine).where(
             BankStatementLine.id == adjustment.statement_line_id
         ).with_for_update())
@@ -1296,7 +1307,13 @@ def reject_bank_reconciliation_adjustment(
         ).with_for_update())
         if row is None or row.status != "pending":
             raise BankReconciliationError("Only a pending adjustment can be rejected.")
-        _require_bank_adjustment_actor(db, row.organization_id, rejected_by)
+        statement = db.get(BankStatement, row.statement_id)
+        if statement is None:
+            raise BankReconciliationError("Adjustment statement was not found.")
+        _require_bank_adjustment_permission(
+            statement.organization_id, statement.branch_id,
+            rejected_by, "bank_adjustment.reject",
+        )
         if rejected_by == row.requested_by:
             raise BankReconciliationError("A different reviewer is required to reject this adjustment.")
         row.status = "rejected"
@@ -1324,10 +1341,15 @@ def reverse_bank_reconciliation_adjustment(
             raise BankReconciliationError("Only a posted adjustment can be reversed.")
         if reversed_by is None or reversed_by == adjustment.approved_by:
             raise BankReconciliationError("A different authorized reviewer must reverse the original approver's adjustment.")
-        _require_bank_adjustment_actor(db, adjustment.organization_id, reversed_by)
         statement = db.scalar(select(BankStatement).where(
             BankStatement.id == adjustment.statement_id
         ).with_for_update())
+        if statement is None:
+            raise BankReconciliationError("Adjustment statement was not found.")
+        _require_bank_adjustment_permission(
+            statement.organization_id, statement.branch_id,
+            reversed_by, "bank_adjustment.reverse",
+        )
         line = db.scalar(select(BankStatementLine).where(
             BankStatementLine.id == adjustment.statement_line_id
         ).with_for_update())

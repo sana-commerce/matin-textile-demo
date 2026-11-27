@@ -53,8 +53,8 @@ class InstanceBlueprintConfig:
 
     def validated(self) -> "InstanceBlueprintConfig":
         slug = normalize_slug(self.slug)
-        if not self.display_name.strip():
-            raise ValueError("display_name is required")
+        if not self.display_name.strip() or len(self.display_name.strip()) > 180:
+            raise ValueError("display_name must contain between 1 and 180 characters")
         get_business_profile(self.profile_code)
         if self.environment not in {"demo", "production"}:
             raise ValueError("environment must be demo or production")
@@ -121,7 +121,7 @@ def render_blueprint(config: InstanceBlueprintConfig) -> str:
         "    buildCommand: python -m pip install -r requirements-server.txt",
         "    startCommand: alembic upgrade head && gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120",
         "    healthCheckPath: /healthz",
-        "    autoDeployTrigger: off",
+        "    autoDeployTrigger: "off"",
         "    envVars:",
         "      - key: SANA_DATABASE_URL",
         "        fromDatabase:",

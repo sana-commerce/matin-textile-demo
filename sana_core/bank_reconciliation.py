@@ -609,8 +609,8 @@ def _read_statement_rows(
                 # Common Persian Windows exports use Windows-1256.
                 text_content = raw_content.decode("cp1256")
             try:
-                dialect = csv.Sniffer().sniff(text_content[:4096], delimiters=",;\\t")
-                if dialect.delimiter not in {",", ";", "\\t"}:
+                dialect = csv.Sniffer().sniff(text_content[:4096], delimiters=",;\t")
+                if dialect.delimiter not in {",", ";", "\t"}:
                     dialect = csv.excel
             except csv.Error:
                 dialect = csv.excel

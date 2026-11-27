@@ -337,18 +337,25 @@ def update_membership(
                 UserSession.active_organization_id == organization_id,
                 UserSession.revoked_at.is_(None),
             ).values(revoked_at=datetime.now(timezone.utc)))
-        revoke_legacy_membership_grant_in_session(
-            db, identity_id=identity_id, organization_id=organization_id,
-            old_role_id=old_role_id, old_branch_id=old_branch_id,
-            new_role_id=membership.role_id, new_branch_id=membership.branch_id,
-            new_is_active=membership.is_active,
+        membership_access_changed = (
+            old_role_id != membership.role_id
+            or old_branch_id != membership.branch_id
+            or old_is_active != membership.is_active
         )
-        # A role/scope change creates the new canonical assignment; a
-        # deactivation remains suspended and a reactivation is not auto-granted.
-        ensure_identity_for_user_in_session(db, membership.user_id)
-        grant_explicit_legacy_membership_in_session(
-            db, identity_id=identity_id, membership=membership,
-        )
+        if membership_access_changed:
+            revoke_legacy_membership_grant_in_session(
+                db, identity_id=identity_id, organization_id=organization_id,
+                old_role_id=old_role_id, old_branch_id=old_branch_id,
+                new_role_id=membership.role_id, new_branch_id=membership.branch_id,
+                new_is_active=membership.is_active,
+            )
+            # New roles/scopes are explicit grants; reactivation never revives
+            # an existing suspended/revoked canonical assignment.
+            ensure_identity_for_user_in_session(db, membership.user_id)
+            if membership.is_active:
+                grant_explicit_legacy_membership_in_session(
+                    db, identity_id=identity_id, membership=membership,
+                )
         target_user_id = membership.user_id
         final_role_code = new_role.code
         final_active = membership.is_active

@@ -1,8 +1,7 @@
 """Seed canonical access-control permissions for the organization owner role."""
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid5
 
 from alembic import op
-import sqlalchemy as sa
 
 revision = "0069_access_admin_permissions"
 down_revision = "0068_delegation_scope"
@@ -20,70 +19,36 @@ ACCESS_PERMISSIONS = (
 
 
 def upgrade():
-    bind = op.get_bind()
-    owner_id = bind.execute(
-        sa.text("SELECT id FROM roles WHERE code = :code"),
-        {"code": "organization_owner"},
-    ).scalar_one_or_none()
-
+    # Deterministic IDs and idempotent INSERT..SELECT statements support both
+    # online PostgreSQL execution and Alembic's offline SQL generation.
     for code, title in ACCESS_PERMISSIONS:
-        permission_id = bind.execute(
-            sa.text("SELECT id FROM permissions WHERE code = :code"),
-            {"code": code},
-        ).scalar_one_or_none()
-        if permission_id is None:
-            permission_id = str(uuid4())
-            bind.execute(
-                sa.text(
-                    "INSERT INTO permissions (id, code, title) "
-                    "VALUES (:id, :code, :title)"
-                ),
-                {"id": permission_id, "code": code, "title": title},
-            )
-        if owner_id:
-            exists = bind.execute(
-                sa.text(
-                    "SELECT 1 FROM role_permissions "
-                    "WHERE role_id = :role_id AND permission_id = :permission_id"
-                ),
-                {"role_id": owner_id, "permission_id": permission_id},
-            ).first()
-            if not exists:
-                bind.execute(
-                    sa.text(
-                        "INSERT INTO role_permissions (role_id, permission_id) "
-                        "VALUES (:role_id, :permission_id)"
-                    ),
-                    {"role_id": owner_id, "permission_id": permission_id},
-                )
+        permission_id = str(uuid5(NAMESPACE_URL, "sana.permission." + code))
+        op.execute(
+            "INSERT INTO permissions (id, code, title) "
+            f"SELECT '{permission_id}', '{code}', '{title}' "
+            f"WHERE NOT EXISTS (SELECT 1 FROM permissions WHERE code = '{code}')"
+        )
+        op.execute(
+            "INSERT INTO role_permissions (role_id, permission_id) "
+            "SELECT r.id, p.id FROM roles r CROSS JOIN permissions p "
+            "WHERE r.code = 'organization_owner' "
+            f"AND p.code = '{code}' "
+            "AND NOT EXISTS (SELECT 1 FROM role_permissions rp "
+            "WHERE rp.role_id = r.id AND rp.permission_id = p.id)"
+        )
 
 
 def downgrade():
-    bind = op.get_bind()
-    codes = [code for code, _ in ACCESS_PERMISSIONS]
-    permission_ids = bind.execute(
-        sa.text("SELECT id FROM permissions WHERE code = ANY(:codes)"),
-        {"codes": codes},
-    ).scalars().all()
-    if permission_ids:
-        bind.execute(
-            sa.text(
-                "DELETE FROM role_permissions rp USING roles r "
-                "WHERE rp.role_id = r.id AND r.code = 'organization_owner' "
-                "AND rp.permission_id = ANY(:ids)"
-            ),
-            {"ids": permission_ids},
+    for code, _title in ACCESS_PERMISSIONS:
+        op.execute(
+            "DELETE FROM role_permissions rp USING roles r, permissions p "
+            "WHERE rp.role_id = r.id AND rp.permission_id = p.id "
+            f"AND r.code = 'organization_owner' AND p.code = '{code}'"
         )
-        # Keep permission definitions if policy/delegation history references them.
-        bind.execute(
-            sa.text(
-                "DELETE FROM permissions p WHERE p.code = ANY(:codes) "
-                "AND NOT EXISTS (SELECT 1 FROM role_permissions rp "
-                "WHERE rp.permission_id = p.id) "
-                "AND NOT EXISTS (SELECT 1 FROM delegation_permissions d "
-                "WHERE d.permission_id = p.id) "
-                "AND NOT EXISTS (SELECT 1 FROM access_policy_rules r "
-                "WHERE r.permission_id = p.id)"
-            ),
-            {"codes": codes},
+        op.execute(
+            "DELETE FROM permissions p "
+            f"WHERE p.code = '{code}' "
+            "AND NOT EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.permission_id = p.id) "
+            "AND NOT EXISTS (SELECT 1 FROM delegation_permissions d WHERE d.permission_id = p.id) "
+            "AND NOT EXISTS (SELECT 1 FROM access_policy_rules a WHERE a.permission_id = p.id)"
         )

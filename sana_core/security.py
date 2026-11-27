@@ -6,6 +6,8 @@ from sqlalchemy import select, update, delete
 from .config import settings
 from .db import session_scope
 from .models import User, UserSession, Membership, Role, RolePermission, Permission, Branch, Organization
+from .identity_core_models import IdentityUserAccountLink  # register canonical identity metadata
+from .access_control_models import AccessAuditLog  # register access-control metadata
 from .events import record_event
 
 def _digest(value: str) -> str:
@@ -101,8 +103,6 @@ def has_permission(user_id: str, organization_id: str, permission_code: str, bra
     to a legacy role row.
     """
     from .access_control import evaluate_access, _audit, _now_utc
-    from .access_control_models import AccessAuditLog
-    from .identity_core_models import IdentityUserAccountLink
 
     with session_scope() as db:
         link = db.scalar(select(IdentityUserAccountLink).join(

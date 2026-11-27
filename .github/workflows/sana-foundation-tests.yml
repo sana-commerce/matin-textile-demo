@@ -50,6 +50,11 @@ jobs:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
           PYTHONPATH: .
         run: python scripts/verify_postgres_access_control.py
+      - name: Verify PostgreSQL dedicated SANA instance provisioning
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
+          PYTHONPATH: .
+        run: python scripts/verify_postgres_instance_provisioning.py
       - name: Verify PostgreSQL legacy-to-canonical identity provisioning
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci

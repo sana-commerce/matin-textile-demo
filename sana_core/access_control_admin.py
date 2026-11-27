@@ -241,6 +241,7 @@ def approve_delegation(db, *, delegation_id: str,
         decision="allow", decision_reason="delegation_approved",
         occurred_at=now,
     ))
+    db.flush()
     return delegation
 
 
@@ -267,4 +268,5 @@ def revoke_delegation(db, *, delegation_id: str,
         decision="allow", decision_reason="delegation_revoked",
         occurred_at=now,
     ))
+    db.flush()
     return delegation

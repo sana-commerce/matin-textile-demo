@@ -108,7 +108,7 @@ def _csrf_token():
 
 def _csrf_cookie(value):
     cfg = settings()
-    return f"{cfg.session_cookie_name}_csrf={value}; Path=/; SameSite=Strict" + ("; Secure" if cfg.session_cookie_secure else "")
+    return f"{cfg.session_cookie_name}_csrf={value}; Path=/; SameSite=Lax" + ("; Secure" if cfg.session_cookie_secure else "")
 
 
 def _session_cookies(raw, csrf):
@@ -116,7 +116,7 @@ def _session_cookies(raw, csrf):
     secure = "; Secure" if cfg.session_cookie_secure else ""
     return [
         ("Set-Cookie", f"{cfg.session_cookie_name}={raw}; Path=/; HttpOnly; SameSite=Lax{secure}"),
-        ("Set-Cookie", f"{cfg.session_cookie_name}_csrf={csrf}; Path=/; SameSite=Strict{secure}"),
+        ("Set-Cookie", f"{cfg.session_cookie_name}_csrf={csrf}; Path=/; SameSite=Lax{secure}"),
     ]
 
 
@@ -125,7 +125,7 @@ def _clear_cookies():
     secure = "; Secure" if cfg.session_cookie_secure else ""
     return [
         ("Set-Cookie", f"{cfg.session_cookie_name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"),
-        ("Set-Cookie", f"{cfg.session_cookie_name}_csrf=; Path=/; SameSite=Strict; Max-Age=0{secure}"),
+        ("Set-Cookie", f"{cfg.session_cookie_name}_csrf=; Path=/; SameSite=Lax; Max-Age=0{secure}"),
     ]
 
 

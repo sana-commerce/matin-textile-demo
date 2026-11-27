@@ -391,6 +391,34 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             ))
             event_id = event.id
         post_treasury_event_journal(event_id)
+        opening_date = datetime.now(timezone.utc) - timedelta(days=1)
+        with db_module.session_scope() as db:
+            opening_equity = LedgerAccount(
+                organization_id=organization_id, code="3901",
+                title="Opening balance equity", account_type="liability", currency="IRR",
+            )
+            db.add(opening_equity)
+            db.flush()
+            opening_entry = JournalEntry(
+                organization_id=organization_id, entry_no="BANK-OPENING-001",
+                entry_date=opening_date, description="Bank opening balance",
+                status="posted", source_type="test", source_id="BANK-OPENING-001",
+                posted_at=opening_date,
+            )
+            db.add(opening_entry)
+            db.flush()
+            db.add_all([
+                JournalLine(
+                    journal_entry_id=opening_entry.id, account_id=bank_id,
+                    description="Opening bank balance", debit_minor=50000,
+                    credit_minor=0, currency="IRR",
+                ),
+                JournalLine(
+                    journal_entry_id=opening_entry.id, account_id=opening_equity.id,
+                    description="Opening balance equity", debit_minor=0,
+                    credit_minor=50000, currency="IRR",
+                ),
+            ])
         statement_id = create_bank_statement(
             organization_id=organization_id,
             ledger_account_id=bank_id,
@@ -458,6 +486,28 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             ))
             event_id = event.id
         post_treasury_event_journal(event_id)
+        opening_date = datetime.now(timezone.utc) - timedelta(days=1)
+        with db_module.session_scope() as db:
+            opening_entry = JournalEntry(
+                organization_id=organization_id, entry_no="BANK-OUT-OPENING",
+                entry_date=opening_date, description="Bank opening balance",
+                status="posted", source_type="test", source_id="BANK-OUT-OPENING",
+                posted_at=opening_date,
+            )
+            db.add(opening_entry)
+            db.flush()
+            db.add_all([
+                JournalLine(
+                    journal_entry_id=opening_entry.id, account_id=bank_id,
+                    description="Opening bank balance", debit_minor=100000,
+                    credit_minor=0, currency="IRR",
+                ),
+                JournalLine(
+                    journal_entry_id=opening_entry.id, account_id=payable_id,
+                    description="Opening liability offset", debit_minor=0,
+                    credit_minor=100000, currency="IRR",
+                ),
+            ])
         statement_id = create_bank_statement(
             organization_id=organization_id,
             ledger_account_id=bank_id,

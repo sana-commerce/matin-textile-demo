@@ -192,3 +192,13 @@
 سند `docs/BANK_RECONCILIATION_AUDIT_FA.md` ایجاد شد. جداول `BankStatement` و `BankStatementLine` در مدل داده وجود دارند، اما سرویس کامل import، جلوگیری از فایل تکراری، تطبیق چندبه‌چند، پیشنهاد و تأیید تطبیق، adjustment کارمزد/سود، بستن دوره و گزارش اختلاف هنوز تکمیل نشده است. تا زمان پیاده‌سازی و آزمون PostgreSQL این حوزه نیز نباید قابلیت کامل تطبیق بانکی معرفی شود.
 
 ترتیب پیشنهادی: تثبیت دفترکل و چرخه چک؛ سپس مدل import/hash و BankMatch چندبه‌چند؛ سرویس‌های match/unmatch/adjustment؛ محاسبه مانده بانک در برابر دفترکل؛ بستن دوره و آزمون رقابت، idempotency و rollback.
+
+
+### شواهد نهایی اتمی بودن چرخه چک
+در CI شماره `46031544966`، اسکریپت‌های PostgreSQL:
+- `verify_postgres_received_check_atomicity.py`: خطای تزریقی در مرحله پایانی تأیید دریافت، rollback کامل پرداخت/سند/وضعیت و retry موفق.
+- `verify_postgres_received_check_rollback.py`: خطای تزریقی در درج سند تسویه و سند معکوس، عدم باقی‌ماندن تغییر نیمه‌کاره و retry موفق.
+- `verify_postgres_received_check_concurrency.py`: رقابت هم‌زمان برای ایجاد انتقال، تأیید و برگشت؛ فقط یک اثر مالی ثبت می‌شود.
+- `verify_postgres_sales_purchasing_treasury_gl.py`: مسیر یکپارچه خرید، فروش، دریافت وجه، خزانه و دفترکل.
+
+تمام این مراحل، ۲۰۲ آزمون pytest، migration تا 0054 و rollback کامل در PostgreSQL 16 با موفقیت اجرا شدند.

@@ -107,8 +107,9 @@ def main():
         _install_failure_trigger(engine, ack_suffix, "treasury_check_transfer", transfer_id)
         try:
             acknowledge_supplier_check_transfer(transfer_id=transfer_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            if "Injected SANA integration failure for rollback test" not in str(exc):
+                raise AssertionError("Acknowledgment failed for a reason other than the injected database fault.") from exc
         else:
             raise AssertionError("Injected acknowledgment journal failure was not raised.")
     finally:
@@ -131,8 +132,9 @@ def main():
         _install_failure_trigger(engine, bounce_suffix, "treasury_check_transfer_bounce", transfer_id)
         try:
             record_supplier_check_transfer_bounce(transfer_id=transfer_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            if "Injected SANA integration failure for rollback test" not in str(exc):
+                raise AssertionError("Bounce failed for a reason other than the injected database fault.") from exc
         else:
             raise AssertionError("Injected bounce reversal failure was not raised.")
     finally:

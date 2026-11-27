@@ -9,7 +9,7 @@ import sana_core.db as db_module
 from sana_core.models import (
     Base, Organization, Person, SupplierAccount, CustomerAccount,
     StockItem, StockLocation, PurchaseOrderLine, PurchaseReceiptLine,
-    InventoryLot, LedgerAccount, SupplierAccountingRule, SupplierBill,
+    InventoryLot, LedgerAccount, SupplierAccountingRule, SupplierBill, SalesInvoice,
     JournalEntry, JournalLine, CustomerReceiptAllocation, TreasuryCheck,
     TreasuryCheckTransfer,
 )
@@ -193,9 +193,7 @@ class SalesPurchasingTreasuryLedgerIntegrationTests(unittest.TestCase):
 
         with db_module.session_scope() as db:
             bill = db.get(SupplierBill, supplier_bill_id)
-            invoice = db.scalar(select(__import__("sana_core.models", fromlist=["SalesInvoice"]).SalesInvoice).where(
-                __import__("sana_core.models", fromlist=["SalesInvoice"]).SalesInvoice.id == invoice_id
-            ))
+            invoice = db.get(SalesInvoice, invoice_id)
             check = db.get(TreasuryCheck, check_id)
             transfer = db.get(TreasuryCheckTransfer, transfer_id)
             purchase_entry = db.get(JournalEntry, purchase_journal_id)

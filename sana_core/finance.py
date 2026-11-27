@@ -13,6 +13,7 @@ from .db import session_scope
 from .models import (
     AuditEvent, JournalEntry, JournalLine, LedgerAccount, TreasuryAccountingRule,
     TreasuryCheck, TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckEvent,
+    SupplierBill, SupplierAccount, SupplierCreditNote, SupplierPayment, SupplierPaymentAllocation,
 )
 
 
@@ -100,8 +101,14 @@ def allocate_received_check(
     amount = int(amount_minor)
     if amount <= 0:
         raise FinanceRuleError("Allocation amount must be positive.")
-    if not target_type.strip() or not target_id.strip():
+    normalized_target_type = target_type.strip()
+    normalized_target_id = target_id.strip()
+    if not normalized_target_type or not normalized_target_id:
         raise FinanceRuleError("Allocation target type and identifier are required.")
+    if normalized_target_type != "supplier_bill":
+        raise FinanceRuleError(
+            "Only posted supplier_bill documents are currently enabled as received-check allocation targets."
+        )
 
     with session_scope() as db:
         check = db.scalar(
@@ -115,6 +122,90 @@ def allocate_received_check(
             raise FinanceRuleError("Only checks still held by the business can be allocated.")
         if check.allocation_status == "allocated":
             raise FinanceRuleError("This check has already been fully allocated.")
+
+        # Resolve and lock the actual payable document before accepting a reservation.
+        bill = db.scalar(
+            select(SupplierBill)
+            .where(
+                SupplierBill.id == normalized_target_id,
+                SupplierBill.organization_id == check.organization_id,
+            )
+            .with_for_update()
+        )
+        if bill is None:
+            raise FinanceRuleError("Supplier bill was not found in this organization.")
+        if bill.status not in {"posted", "partially_paid"}:
+            raise FinanceRuleError("Only posted, open supplier bills can receive check allocations.")
+        supplier = db.scalar(
+            select(SupplierAccount)
+            .where(
+                SupplierAccount.id == bill.supplier_account_id,
+                SupplierAccount.organization_id == check.organization_id,
+                SupplierAccount.is_active.is_(True),
+            )
+            .with_for_update()
+        )
+        if supplier is None:
+            raise FinanceRuleError("Supplier account is inactive or belongs to another organization.")
+        if bill.currency != check.currency or supplier.currency != bill.currency:
+            raise FinanceRuleError("Check, supplier account and supplier bill currencies must match.")
+
+        posted_credits = int(db.scalar(
+            select(func.coalesce(func.sum(SupplierCreditNote.total_minor), 0)).where(
+                SupplierCreditNote.supplier_bill_id == bill.id,
+                SupplierCreditNote.organization_id == check.organization_id,
+                SupplierCreditNote.status == "posted",
+            )
+        ) or 0)
+        posted_payments = int(db.scalar(
+            select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+            .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+            .where(
+                SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                SupplierPayment.organization_id == check.organization_id,
+                SupplierPayment.status == "posted",
+            )
+        ) or 0)
+        pending_payments = int(db.scalar(
+            select(func.coalesce(func.sum(SupplierPaymentAllocation.amount_minor), 0))
+            .join(SupplierPayment, SupplierPayment.id == SupplierPaymentAllocation.payment_id)
+            .where(
+                SupplierPaymentAllocation.supplier_bill_id == bill.id,
+                SupplierPayment.organization_id == check.organization_id,
+                SupplierPayment.status == "pending_clear",
+            )
+        ) or 0)
+        active_check_reservations_gross = int(db.scalar(
+            select(func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0))
+            .join(TreasuryCheck, TreasuryCheck.id == TreasuryCheckAllocation.check_id)
+            .where(
+                TreasuryCheckAllocation.target_type == "supplier_bill",
+                TreasuryCheckAllocation.target_id == bill.id,
+                TreasuryCheck.organization_id == check.organization_id,
+            )
+        ) or 0)
+        active_check_reservations_reversed = int(db.scalar(
+            select(func.coalesce(func.sum(TreasuryCheckAllocationReversal.amount_minor), 0))
+            .join(
+                TreasuryCheckAllocation,
+                TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id,
+            )
+            .join(TreasuryCheck, TreasuryCheck.id == TreasuryCheckAllocation.check_id)
+            .where(
+                TreasuryCheckAllocation.target_type == "supplier_bill",
+                TreasuryCheckAllocation.target_id == bill.id,
+                TreasuryCheck.organization_id == check.organization_id,
+            )
+        ) or 0)
+        active_check_reservations = _net_allocated_total(
+            active_check_reservations_gross, active_check_reservations_reversed
+        )
+        bill_available = (
+            int(bill.total_minor) - posted_credits - posted_payments
+            - pending_payments - active_check_reservations
+        )
+        if bill_available <= 0 or amount > bill_available:
+            raise FinanceRuleError("Allocation exceeds the supplier bill's available payable balance.")
         gross_allocated = int(db.scalar(select(
             func.coalesce(func.sum(TreasuryCheckAllocation.amount_minor), 0)
         ).where(TreasuryCheckAllocation.check_id == check_id)) or 0)
@@ -130,8 +221,8 @@ def allocate_received_check(
 
         allocation = TreasuryCheckAllocation(
             check_id=check_id,
-            target_type=target_type.strip(),
-            target_id=target_id.strip(),
+            target_type=normalized_target_type,
+            target_id=normalized_target_id,
             amount_minor=amount,
             allocated_by=allocated_by,
             memo=memo,

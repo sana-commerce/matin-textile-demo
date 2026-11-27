@@ -112,7 +112,7 @@ class ReceivedCheckSupplierTransferTests(unittest.TestCase):
             lines = list(db.scalars(select(JournalLine).where(JournalLine.journal_entry_id == entry.id)))
             self.assertEqual(transfer.status, "acknowledged")
             self.assertEqual(payment.status, "posted")
-            self.assertEqual(payment.method, "received_check_endorsement")
+            self.assertEqual(payment.method, "received_check")
             self.assertEqual(entry.status, "posted")
             self.assertEqual(sum(x.debit_minor for x in lines), 10000)
             self.assertEqual(sum(x.credit_minor for x in lines), 10000)

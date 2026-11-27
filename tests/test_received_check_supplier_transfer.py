@@ -195,6 +195,44 @@ class ReceivedCheckSupplierTransferTests(unittest.TestCase):
                 check_id=check_id, supplier_account_id=self.supplier_id,
             )
 
+    def test_one_check_cannot_be_endorsed_to_multiple_suppliers(self):
+        now = datetime.now(timezone.utc)
+        with db_module.session_scope() as db:
+            org = db.get(Organization, self.org_id)
+            person = Person(person_type="company", display_name="Supplier Two")
+            db.add(person)
+            db.flush()
+            supplier_two = SupplierAccount(
+                organization_id=org.id, person_id=person.id,
+                account_code="SUP-2", currency="IRR", is_active=True,
+            )
+            db.add(supplier_two)
+            db.flush()
+            bill_two = SupplierBill(
+                organization_id=org.id, supplier_account_id=supplier_two.id,
+                supplier_invoice_no="BILL-2", invoice_date=now,
+                due_date=now + timedelta(days=30), currency="IRR",
+                subtotal_minor=5000, tax_minor=0, total_minor=5000, status="posted",
+            )
+            db.add(bill_two)
+            db.flush()
+            supplier_two_id, bill_two_id = supplier_two.id, bill_two.id
+        check_id = receive_check(
+            organization_id=self.org_id, check_number="RC-MULTI-SUP",
+            amount_minor=10000,
+            due_date=datetime.now(timezone.utc) + timedelta(days=10),
+        )
+        allocate_received_check(check_id, "supplier_bill", self.bill_id, 5000)
+        allocate_received_check(check_id, "supplier_bill", bill_two_id, 5000)
+        with self.assertRaises(ValueError):
+            create_supplier_check_transfer(
+                check_id=check_id, supplier_account_id=self.supplier_id,
+            )
+        with self.assertRaises(ValueError):
+            create_supplier_check_transfer(
+                check_id=check_id, supplier_account_id=supplier_two_id,
+            )
+
     def test_transfer_can_only_be_created_once_and_ack_requires_delivery(self):
         check_id, transfer_id = self._prepared_transfer()
         with self.assertRaises(ValueError):

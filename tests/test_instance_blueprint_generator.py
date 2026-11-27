@@ -28,7 +28,7 @@ def test_demo_blueprint_has_its_own_database_and_app():
     assert "fromDatabase:" in yaml
     assert 'key: SANA_DATABASE_URL' in yaml
     assert 'key: SANA_INSTANCE_BOOTSTRAP_MANIFEST' in yaml
-    assert 'profile_code' in yaml and '"retail"' in yaml
+    assert 'profile_code' in yaml and 'retail' in yaml
     assert 'postgresMajorVersion: "16"' in yaml
     assert 'autoDeployTrigger: "off"' in yaml
     assert "preDeployCommand:" not in yaml

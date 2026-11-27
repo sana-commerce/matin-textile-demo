@@ -77,6 +77,19 @@ def main():
             IdentityPartyLink.identity_id == identity_id,
             IdentityPartyLink.party_id == party.id)) == 1
 
+        # Existing canonical decisions are authoritative; legacy rows cannot restore them.
+        organization_assignment = db.scalar(select(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical[0].id,
+            MembershipRoleAssignment.scope_type == "organization"))
+        organization_assignment.status = "revoked"
+        db.commit()
+        ensure_identity_for_user_in_session(db, user.id)
+        db.commit()
+        assert organization_assignment.status == "revoked"
+        assert db.scalar(select(func.count()).select_from(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical[0].id,
+            MembershipRoleAssignment.scope_type == "organization")) == 1
+
         # Explicit role changes revoke the old canonical grant and add the new one.
         replacement_role = Role(code="identity-replacement-" + uid()[:8],
                                 title="Replacement Role")

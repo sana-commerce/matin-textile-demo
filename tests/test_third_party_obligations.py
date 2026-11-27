@@ -8,12 +8,12 @@ from sqlalchemy.pool import StaticPool
 import sana_core.db as db_module
 from sana_core.models import (
     AuditEvent, Base, JournalEntry, JournalLine, LedgerAccount, Organization,
-    Person, ThirdPartyObligation, ThirdPartyPayeeAccount,
+    Person, ThirdPartyObligation, ThirdPartyPayeeAccount, ThirdPartyPayment,
 )
 from sana_core.third_party_payables import (
     ThirdPartyObligationError, configure_third_party_accounting_rule,
     create_third_party_obligation, create_third_party_payee_account,
-    post_third_party_obligation,
+    pay_third_party_obligations, post_third_party_obligation,
 )
 
 
@@ -43,10 +43,14 @@ class ThirdPartyObligationTests(unittest.TestCase):
                 organization_id=org.id, code="6200", title="Transport expense",
                 account_type="expense", currency="IRR", is_active=True,
             )
-            db.add_all([person, payable, expense])
+            cash = LedgerAccount(
+                organization_id=org.id, code="1000", title="Cash",
+                account_type="asset", currency="IRR", is_active=True,
+            )
+            db.add_all([person, payable, expense, cash])
             db.flush()
             self.org_id, self.person_id = org.id, person.id
-            self.payable_id, self.expense_id = payable.id, expense.id
+            self.payable_id, self.expense_id, self.cash_id = payable.id, expense.id, cash.id
 
     def tearDown(self):
         Base.metadata.drop_all(self.engine)
@@ -102,6 +106,56 @@ class ThirdPartyObligationTests(unittest.TestCase):
                     event_code="finance.third_party_obligation.posted",
                 ).count(),
                 1,
+            )
+
+    def test_partial_and_full_cash_settlement_updates_obligation_and_journal(self):
+        payee_id, obligation_id = self._create_payee_and_obligation()
+        configure_third_party_accounting_rule(
+            organization_id=self.org_id, currency="IRR",
+            accounts_payable_account_id=self.payable_id,
+            expense_account_id=self.expense_id,
+            cash_account_id=self.cash_id,
+        )
+        post_third_party_obligation(obligation_id)
+        now = datetime.now(timezone.utc)
+        first_payment = pay_third_party_obligations(
+            organization_id=self.org_id,
+            payee_account_id=payee_id,
+            payment_no="TP-PAY-001",
+            payment_date=now,
+            method="cash",
+            allocations=[{"obligation_id": obligation_id, "amount_minor": 50000}],
+        )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(ThirdPartyObligation, obligation_id).status, "partially_paid")
+            payment = db.get(ThirdPartyPayment, first_payment)
+            entry = db.get(JournalEntry, payment.accounting_journal_entry_id)
+            lines = list(db.scalars(select(JournalLine).where(
+                JournalLine.journal_entry_id == entry.id
+            )))
+            self.assertEqual(payment.amount_minor, 50000)
+            self.assertEqual(entry.status, "posted")
+            self.assertEqual(sum(line.debit_minor for line in lines), 50000)
+            self.assertEqual(sum(line.credit_minor for line in lines), 50000)
+
+        pay_third_party_obligations(
+            organization_id=self.org_id,
+            payee_account_id=payee_id,
+            payment_no="TP-PAY-002",
+            payment_date=now + timedelta(minutes=1),
+            method="cash",
+            allocations=[{"obligation_id": obligation_id, "amount_minor": 75000}],
+        )
+        with db_module.session_scope() as db:
+            self.assertEqual(db.get(ThirdPartyObligation, obligation_id).status, "paid")
+        with self.assertRaises(ThirdPartyObligationError):
+            pay_third_party_obligations(
+                organization_id=self.org_id,
+                payee_account_id=payee_id,
+                payment_no="TP-PAY-003",
+                payment_date=now + timedelta(minutes=2),
+                method="cash",
+                allocations=[{"obligation_id": obligation_id, "amount_minor": 1}],
             )
 
     def test_payee_relationship_is_organization_scoped(self):

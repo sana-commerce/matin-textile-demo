@@ -251,12 +251,11 @@ class JournalEntry(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
     branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
-    fiscal_period_id: Mapped[str | None] = mapped_column(
-        ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), index=True
+    fiscal_period_id: Mapped[str] = mapped_column(
+        ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     entry_no: Mapped[str] = mapped_column(String(60), nullable=False)
     entry_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    fiscal_period_id: Mapped[str | None] = mapped_column(ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
     source_type: Mapped[str | None] = mapped_column(String(80))

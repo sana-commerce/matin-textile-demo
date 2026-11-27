@@ -176,6 +176,7 @@ def create_access_wsgi_app():
             assignment_stmt = (
                 select(User.username, Role.title, MembershipRoleAssignment.scope_type,
                        MembershipRoleAssignment.status, Branch.name)
+                .select_from(OrganizationMembership)
                 .join(IdentityUserAccountLink, IdentityUserAccountLink.identity_id ==
                       OrganizationMembership.identity_id)
                 .join(User, User.id == IdentityUserAccountLink.user_id)

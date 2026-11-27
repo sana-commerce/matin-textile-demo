@@ -330,6 +330,8 @@ def confirm_bank_match_allocation(
         )
         if line is None:
             raise BankReconciliationError("Bank statement line was not found.")
+        if line.match_status == "ignored":
+            raise BankReconciliationError("An ignored bank line cannot receive a match allocation.")
         if line.matched_treasury_event_id is not None:
             raise BankReconciliationError("Legacy one-to-one matching already occupies this bank line.")
         statement = db.scalar(

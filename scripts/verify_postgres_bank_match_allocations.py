@@ -178,6 +178,44 @@ def main():
     else:
         raise AssertionError("Direct GL line over-allocation was not rejected.")
     finalize_bank_statement(direct_statement)
+    # The same ledger line cannot be matched again through the treasury-event path.
+    with session_scope() as db:
+        entry = db.get(JournalEntry, db.scalar(select(JournalLine.journal_entry_id).where(
+            JournalLine.id == bank_gl_line_id
+        )))
+        check = TreasuryCheck(
+            organization_id=org_id, direction="received",
+            check_number=f"MIXED-{suffix}", amount_minor=250, currency="IRR",
+            received_at=now, due_date=now + timedelta(days=5),
+            status="cleared", allocation_status="unallocated", current_custodian="bank",
+        )
+        db.add(check)
+        db.flush()
+        event = TreasuryCheckEvent(
+            check_id=check.id, event_code="clear", amount_minor=250,
+            occurred_at=now, accounting_journal_entry_id=entry.id,
+        )
+        db.add(event)
+        db.flush()
+        mixed_event_id = event.id
+    mixed_statement = create_bank_statement(
+        organization_id=org_id, ledger_account_id=bank_id,
+        statement_reference=f"MIXED-{suffix}", statement_date=now,
+        currency="IRR", opening_balance_minor=0, closing_balance_minor=250,
+    )
+    mixed_line = add_bank_statement_line(
+        statement_id=mixed_statement, line_number=1, transaction_date=now,
+        description="Already matched GL movement", amount_minor=250, currency="IRR",
+    )
+    try:
+        confirm_bank_match_allocation(
+            line_id=mixed_line, treasury_event_id=mixed_event_id, amount_minor=250,
+        )
+    except BankReconciliationError:
+        pass
+    else:
+        raise AssertionError("A generic GL match was reused through the treasury-event path.")
+
     with session_scope() as db:
         match = db.get(BankMatch, direct_match)
         if match is None or match.treasury_event_id is not None or match.journal_line_id != bank_gl_line_id:

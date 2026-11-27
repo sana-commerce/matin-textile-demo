@@ -47,7 +47,7 @@ def _is_active_at(row: Any, now: datetime) -> bool:
     end = getattr(row, "valid_until", None)
     if start is not None and _as_utc(start) > now:
         return False
-    if end is not None and _as_utc(end) < now:
+    if end is not None and _as_utc(end) <= now:
         return False
     return True
 

@@ -71,7 +71,7 @@ def _build_month_periods(
             calendar_id=calendar.id,
             period_code=f"{year:04d}-{month:02d}",
             name=f"{year:04d}-{month:02d}",
-            period_type="month",
+            period_type="monthly",
             start_date=start,
             end_date=end,
             status="open",

@@ -351,6 +351,41 @@ class BankStatementImport(Base, TimestampMixin):
         CheckConstraint("file_format IN ('csv', 'xlsx')", name="ck_bank_import_format"),
     )
 
+class BankReconciliationAdjustment(Base, TimestampMixin):
+    """Two-person approved bank adjustment with immutable posted and reversal journals."""
+    __tablename__ = "bank_reconciliation_adjustments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    statement_id: Mapped[str] = mapped_column(
+        ForeignKey("bank_statements.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    offset_account_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    bank_effect: Mapped[str] = mapped_column(String(12), nullable=False)
+    reason_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    journal_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    reversal_journal_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("journal_entries.id", ondelete="RESTRICT"), unique=True
+    )
+    reversed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="ck_bank_adjustment_positive_amount"),
+        CheckConstraint("bank_effect IN ('increase', 'decrease')", name="ck_bank_adjustment_effect"),
+        CheckConstraint("status IN ('pending', 'posted', 'reversed', 'rejected')", name="ck_bank_adjustment_status"),
+    )
+
+
 class BankMatch(Base):
     """Positive-value allocation between a bank line and a posted treasury event."""
     __tablename__ = "bank_matches"

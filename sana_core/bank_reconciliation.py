@@ -308,8 +308,19 @@ def finalize_bank_statement(
         )))
         if not lines:
             raise BankReconciliationError("An empty bank statement cannot be finalized.")
-        if any(line.match_status not in {"matched", "ignored"} for line in lines):
-            raise BankReconciliationError("Every bank statement line must be matched or explicitly ignored.")
+        for line in lines:
+            if line.match_status == "ignored":
+                continue
+            allocated = int(db.scalar(select(
+                func.coalesce(func.sum(BankMatch.amount_minor), 0)
+            ).where(
+                BankMatch.bank_statement_line_id == line.id,
+                BankMatch.status == "active",
+            )) or 0)
+            if line.match_status != "matched" or allocated + (
+                abs(int(line.amount_minor)) if line.matched_treasury_event_id is not None else 0
+            ) != abs(int(line.amount_minor)):
+                raise BankReconciliationError("Every bank statement line must be fully matched or explicitly ignored.")
         calculated_closing = int(statement.opening_balance_minor) + sum(
             int(line.amount_minor) for line in lines
         )
@@ -358,6 +369,8 @@ def confirm_bank_match_allocation(
         )
         if line is None:
             raise BankReconciliationError("Bank statement line was not found.")
+        if line.matched_treasury_event_id is not None:
+            raise BankReconciliationError("Legacy one-to-one matching already occupies this bank line.")
         statement = db.scalar(
             select(BankStatement).where(
                 BankStatement.id == line.statement_id
@@ -372,6 +385,11 @@ def confirm_bank_match_allocation(
         )
         if event is None:
             raise BankReconciliationError("Treasury event was not found.")
+        legacy_event_match = db.scalar(select(BankStatementLine.id).where(
+            BankStatementLine.matched_treasury_event_id == event.id
+        ))
+        if legacy_event_match is not None:
+            raise BankReconciliationError("Treasury event is already used by legacy one-to-one matching.")
         check = db.scalar(
             select(TreasuryCheck).where(
                 TreasuryCheck.id == event.check_id
@@ -457,6 +475,10 @@ def confirm_bank_match_allocation(
             )
             db.add(match)
         db.flush()
+        if line_used + amount == abs(int(line.amount_minor)):
+            line.match_status = "matched"
+        else:
+            line.match_status = "unmatched"
         db.add(AuditEvent(
             organization_id=statement.organization_id,
             actor_user_id=matched_by,
@@ -505,6 +527,14 @@ def reverse_bank_match_allocation(
         match.reversed_at = now
         match.reversed_by = actor_user_id
         match.reversal_reason = explanation
+        line_used = int(db.scalar(select(
+            func.coalesce(func.sum(BankMatch.amount_minor), 0)
+        ).where(
+            BankMatch.bank_statement_line_id == line.id,
+            BankMatch.status == "active",
+        )) or 0)
+        if line_used < abs(int(line.amount_minor)):
+            line.match_status = "unmatched"
         db.add(AuditEvent(
             organization_id=statement.organization_id,
             actor_user_id=actor_user_id,

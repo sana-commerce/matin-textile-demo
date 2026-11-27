@@ -49,3 +49,36 @@ def test_role_assignment_validity_is_time_bounded():
     Assignment.valid_from = None
     Assignment.valid_until = now - timedelta(seconds=1)
     assert not _is_active_at(Assignment(), now)
+
+
+def test_delegation_has_an_explicit_persisted_scope():
+    from sana_core.access_control_models import IdentityDelegation
+
+    table = IdentityDelegation.__table__
+    assert "scope_type" in table.columns
+    assert "branch_id" in table.columns
+    names = {constraint.name for constraint in table.constraints}
+    assert "ck_delegation_scope" in names
+    assert "ck_delegation_branch_scope" in names
+
+
+def test_access_admin_service_is_importable_and_rejects_invalid_scope():
+    from sana_core.access_control_admin import AccessControlError, _validate_scope
+
+    class EmptySession:
+        def get(self, model, key):
+            return None
+
+    try:
+        _validate_scope(EmptySession(), "org-1", "branch", None)
+    except AccessControlError as exc:
+        assert "شعبه" in str(exc)
+    else:
+        raise AssertionError("branch-scoped delegation without a branch must be rejected")
+
+
+def test_delegation_scope_does_not_leak_to_other_branches():
+    assert _scope_matches("branch", "branch-a", "branch-a")
+    assert not _scope_matches("branch", "branch-a", "branch-b")
+    assert not _scope_matches("branch", "branch-a", None)
+    assert _scope_matches("organization", None, "branch-b")

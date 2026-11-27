@@ -10,9 +10,10 @@ import jdatetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .db import session_scope
 from .models import (
     AuditEvent, BankStatement, FiscalCalendar, FiscalPeriod, JournalEntry,
-    JournalLine, Organization, PeriodCloseRun, PeriodReopenEvent, new_id,
+    JournalLine, LedgerAccount, Organization, PeriodCloseRun, PeriodReopenEvent, new_id,
 )
 
 

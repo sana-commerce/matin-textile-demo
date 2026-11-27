@@ -158,3 +158,35 @@ def ensure_identity_for_user(user_id: str) -> str:
     """Transactional convenience wrapper for login and user administration."""
     with session_scope() as db:
         return ensure_identity_for_user_in_session(db, user_id)
+
+def revoke_legacy_membership_grant_in_session(
+    db, *, identity_id: str, organization_id: str,
+    old_role_id: str, old_branch_id: str | None,
+    new_role_id: str, new_branch_id: str | None,
+    new_is_active: bool,
+) -> None:
+    """Reconcile one explicit legacy-admin change without reviving old grants."""
+    changed = old_role_id != new_role_id or old_branch_id != new_branch_id
+    deactivated = not new_is_active
+    if not changed and not deactivated:
+        return
+    canonical_membership = db.scalar(
+        select(OrganizationMembership).where(
+            OrganizationMembership.identity_id == identity_id,
+            OrganizationMembership.organization_id == organization_id,
+        )
+    )
+    if not canonical_membership:
+        return
+    old_scope = "branch" if old_branch_id else "organization"
+    old_assignment = db.scalar(
+        select(MembershipRoleAssignment).where(
+            MembershipRoleAssignment.membership_id == canonical_membership.id,
+            MembershipRoleAssignment.role_id == old_role_id,
+            MembershipRoleAssignment.scope_type == old_scope,
+            MembershipRoleAssignment.branch_id == old_branch_id,
+            MembershipRoleAssignment.status == "active",
+        ).with_for_update()
+    )
+    if old_assignment:
+        old_assignment.status = "revoked" if changed else "suspended"

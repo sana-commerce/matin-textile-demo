@@ -1,7 +1,7 @@
 """Per-database SANA instance identity and bootstrap state."""
 from __future__ import annotations
 
-from sqlalchemy import CheckConstraint, JSON, String
+from sqlalchemy import CheckConstraint, ForeignKey, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, TimestampMixin
@@ -16,9 +16,9 @@ class SanaInstance(Base, TimestampMixin):
     display_name: Mapped[str] = mapped_column(String(180), nullable=False)
     profile_code: Mapped[str] = mapped_column(String(60), nullable=False)
     deployment_mode: Mapped[str] = mapped_column(String(24), nullable=False)
-    organization_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    business_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    primary_branch_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False)
+    business_id: Mapped[str] = mapped_column(ForeignKey("businesses.id", ondelete="RESTRICT"), nullable=False)
+    primary_branch_id: Mapped[str] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"), nullable=False)
     config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="provisioned")
 

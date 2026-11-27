@@ -10,7 +10,7 @@ from sana_core.finance import allocate_received_check
 from sana_core.models import (
     JournalEntry, LedgerAccount, Organization, Person, SupplierAccount,
     SupplierAccountingRule, SupplierBill, SupplierPayment,
-    TreasuryCheckAllocationReversal, TreasuryCheckTransfer,
+    TreasuryCheckAllocation, TreasuryCheckAllocationReversal, TreasuryCheckTransfer,
 )
 from sana_core.treasury import (
     acknowledge_supplier_check_transfer, create_supplier_check_transfer,
@@ -22,7 +22,10 @@ def _race_two(call):
     barrier = Barrier(2)
     def invoke():
         barrier.wait(timeout=10)
-        return call()
+        try:
+            return call()
+        except Exception as exc:
+            return exc
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(invoke) for _ in range(2)]
         return [future.result(timeout=30) for future in futures]
@@ -114,9 +117,12 @@ def main():
             JournalEntry.source_type == "treasury_check_transfer_bounce",
             JournalEntry.source_id == transfer_id,
         ))
-        allocation_reversal_count = db.scalar(select(func.count()).select_from(
-            TreasuryCheckAllocationReversal
-        ))
+        allocation_reversal_count = db.scalar(
+            select(func.count()).select_from(TreasuryCheckAllocationReversal)
+            .join(TreasuryCheckAllocation,
+                  TreasuryCheckAllocation.id == TreasuryCheckAllocationReversal.allocation_id)
+            .where(TreasuryCheckAllocation.check_id == check_id)
+        )
         if transfer.status != "bounced" or reversal_count != 1 or allocation_reversal_count != 1:
             raise AssertionError("Concurrent bounce created duplicate or incomplete reversal state.")
     print("PostgreSQL concurrent transfer creation, acknowledgment and bounce idempotency: passed")

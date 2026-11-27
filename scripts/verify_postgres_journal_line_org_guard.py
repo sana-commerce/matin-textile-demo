@@ -1,6 +1,7 @@
 """Integration check for PostgreSQL journal-line tenant isolation triggers."""
 import os
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import create_engine, update
 from sqlalchemy.exc import IntegrityError
@@ -49,13 +50,13 @@ def main():
         entry = JournalEntry(
             organization_id=org_a.id,
             entry_no=f"JG-{suffix}",
-            entry_date=__import__("datetime").datetime.now(__import__("datetime").timezone.utc),
+            entry_date=datetime.now(timezone.utc),
             description="PostgreSQL tenant guard integration test",
             status="draft",
         )
         db.add_all([account_a, account_b, entry])
         db.commit()
-        org_a_id, org_b_id = org_a.id, org_b.id
+        org_b_id = org_b.id
         account_a_id, account_b_id, entry_id = account_a.id, account_b.id, entry.id
 
     with Session(engine) as db:

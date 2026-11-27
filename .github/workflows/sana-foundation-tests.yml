@@ -65,6 +65,11 @@ jobs:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
           PYTHONPATH: .
         run: python scripts/verify_postgres_bank_match_allocations.py
+      - name: Verify PostgreSQL idempotent CSV and XLSX bank statement import
+        env:
+          SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci
+          PYTHONPATH: .
+        run: python scripts/verify_postgres_bank_statement_import.py
       - name: Verify PostgreSQL sales, purchasing, treasury and general-ledger integration
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost:5432/sana_ci

@@ -254,6 +254,7 @@ class JournalEntry(Base):
     fiscal_period_id: Mapped[str] = mapped_column(
         ForeignKey("fiscal_periods.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+    posting_txid: Mapped[int | None] = mapped_column(BigInteger)
     entry_no: Mapped[str] = mapped_column(String(60), nullable=False)
     entry_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)

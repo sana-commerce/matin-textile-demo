@@ -151,7 +151,7 @@ def main():
             raise AssertionError("Original CSV bytes or hash were not preserved.")
         if xlsx_record.raw_content != xlsx_bytes or xlsx_record.file_format != "xlsx":
             raise AssertionError("Original XLSX bytes were not preserved.")
-        if persian_record.raw_content != persian_csv or len(persian_lines) != 1 or persian_lines[0].description != "واریز مشتری":
+        if persian_record.raw_content != persian_csv or len(persian_lines) != 1 or persian_lines[0].description != "واريز مشتري":
             raise AssertionError("Persian Windows-1256 CSV was not decoded and imported correctly.")
         if len(local_date_lines) != 1 or local_date_lines[0].transaction_date.astimezone(iran_tz).date().isoformat() != "2026-11-27":
             raise AssertionError("Date-only bank rows did not inherit the statement's local timezone.")

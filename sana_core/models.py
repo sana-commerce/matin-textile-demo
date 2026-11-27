@@ -234,13 +234,16 @@ class FiscalCalendar(Base, TimestampMixin):
 class FiscalPeriod(Base, TimestampMixin):
     __tablename__ = "fiscal_periods"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True)
     calendar_id: Mapped[str] = mapped_column(ForeignKey("fiscal_calendars.id", ondelete="RESTRICT"), nullable=False, index=True)
     period_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     period_type: Mapped[str] = mapped_column(String(20), default="annual", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)
+    version: Mapped[int] = mapped_column(default=1, nullable=False)
     close_version: Mapped[int] = mapped_column(default=0, nullable=False)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
@@ -249,6 +252,7 @@ class FiscalPeriod(Base, TimestampMixin):
         CheckConstraint("start_date <= end_date", name="ck_fiscal_period_date_range"),
         CheckConstraint("period_type IN ('monthly', 'quarterly', 'annual', 'opening', 'adjustment')", name="ck_fiscal_period_type"),
         CheckConstraint("status IN ('open', 'soft_close', 'closing', 'closed', 'reopened')", name="ck_fiscal_period_status"),
+        CheckConstraint("version > 0", name="ck_fiscal_period_positive_version"),
         CheckConstraint("close_version >= 0", name="ck_fiscal_period_close_version"),
     )
 

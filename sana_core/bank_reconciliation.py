@@ -55,6 +55,7 @@ def create_bank_statement(
     currency: str,
     opening_balance_minor: int,
     closing_balance_minor: int,
+    period_start: datetime | None = None,
     branch_id: str | None = None,
     imported_by: str | None = None,
     memo: str | None = None,
@@ -64,6 +65,9 @@ def create_bank_statement(
         raise BankReconciliationError("Statement reference is required.")
     if statement_date.tzinfo is None or statement_date.utcoffset() is None:
         raise BankReconciliationError("Statement date must include a timezone.")
+    period_start = period_start or statement_date
+    if period_start.tzinfo is None or period_start.utcoffset() is None or period_start > statement_date:
+        raise BankReconciliationError("Statement period start must be timezone-aware and no later than its end.")
     if not currency or len(currency) > 12:
         raise BankReconciliationError("Statement currency must contain 1 to 12 characters.")
     with session_scope() as db:
@@ -86,6 +90,7 @@ def create_bank_statement(
             ledger_account_id=ledger_account_id,
             statement_reference=reference,
             statement_date=statement_date,
+            period_start=period_start,
             currency=currency,
             opening_balance_minor=int(opening_balance_minor),
             closing_balance_minor=int(closing_balance_minor),
@@ -136,6 +141,8 @@ def add_bank_statement_line(
         )
         if statement is None or statement.status != "draft":
             raise BankReconciliationError("Only an existing draft statement accepts new lines.")
+        if not (statement.period_start <= transaction_date <= statement.statement_date):
+            raise BankReconciliationError("Bank transaction date must fall within the stored statement period.")
         if currency != statement.currency:
             raise BankReconciliationError("Statement line currency does not match the statement.")
         line = BankStatementLine(

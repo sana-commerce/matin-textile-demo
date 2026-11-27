@@ -571,7 +571,7 @@ class TreasuryAllocationReversalIntegrationTests(unittest.TestCase):
             due_date=datetime.now(timezone.utc) + timedelta(days=10),
         )
         allocation_id = allocate_received_check(
-            check_id, "supplier_payable", "PAYABLE-2", 4000,
+            check_id, "supplier_bill", self.bill_two_id, 4000,
         )
         with self.assertRaises(ValueError):
             reverse_received_check_allocation(

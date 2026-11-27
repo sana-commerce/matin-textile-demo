@@ -84,7 +84,7 @@
 6. انتقال تدریجی accounting rules و document sequences به scope شخصیت حقوقی.
 7. افزودن دوره مالی و قفل دوره، سپس reversal/correction عمومی.
 8. ساخت intercompany documents و تطبیق، بعد از تثبیت تراکنش‌های داخلی.
-9. ساخت consolidation در مرحله بعد؛ نه לפני تثبیت داده شرکت‌ها.
+9. ساخت consolidation در مرحله بعد؛ نه پیش از تثبیت داده شرکت‌ها.
 
 هیچ migration قبلی بازنویسی نمی‌شود. هر گام migration افزایشی، آزمون upgrade، rollback کنترل‌شده و آزمون داده قدیمی/جدید دارد.
 

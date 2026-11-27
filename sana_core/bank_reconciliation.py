@@ -543,8 +543,11 @@ def _read_statement_rows(
         try:
             text_content = raw_content.decode("utf-8-sig")
             reader = csv.DictReader(StringIO(text_content))
-            headers = reader.fieldnames or []
-            source_rows = list(reader)
+            headers = [str(header).strip() for header in (reader.fieldnames or [])]
+            source_rows = [
+                {str(key).strip(): value for key, value in row.items() if key is not None}
+                for row in reader
+            ]
         except (UnicodeDecodeError, csv.Error) as exc:
             raise BankReconciliationError("CSV must be valid UTF-8 text with a header row.") from exc
     elif file_format == "xlsx":
@@ -627,6 +630,10 @@ def import_bank_statement_file(
     SHA-256 per organization and bank account, making duplicate uploads idempotent.
     """
     filename = source_filename.strip()
+    if not statement_reference.strip():
+        raise BankReconciliationError("Statement reference is required.")
+    if statement_date.tzinfo is None or statement_date.utcoffset() is None:
+        raise BankReconciliationError("Statement date must include a timezone.")
     if not filename or len(filename) > 255:
         raise BankReconciliationError("A valid source filename is required.")
     if not isinstance(raw_content, (bytes, bytearray)) or not raw_content:

@@ -927,6 +927,8 @@ def calculate_bank_reconciliation_report(
             bank_matched[bank_line_id] += amount
             ledger_matched[journal_line_id] += amount
 
+        event_allocated = {}
+        event_expected = {}
         for match in active_matches:
             journal_line_id = match.journal_line_id
             if journal_line_id is None and match.treasury_event_id is not None:
@@ -946,9 +948,17 @@ def calculate_bank_reconciliation_report(
                 event = db.get(TreasuryCheckEvent, match.treasury_event_id)
                 if event is None:
                     raise BankReconciliationError("A bank match references a missing treasury event.")
+                check = db.get(TreasuryCheck, event.check_id)
+                if check is None or check.organization_id != statement.organization_id or check.currency != statement.currency:
+                    raise BankReconciliationError("Treasury event ownership or currency does not match the statement.")
+                expected_event_amount = _signed_event_amount(event, check)
                 ledger_item = ledger_by_id.get(journal_line_id)
                 if ledger_item is None or ledger_item["entry"].id != event.accounting_journal_entry_id:
                     raise BankReconciliationError("Treasury event and matched ledger line do not share a journal.")
+                if int(ledger_item["signed"]) != expected_event_amount:
+                    raise BankReconciliationError("Treasury event amount does not agree with its posted bank ledger line.")
+                event_allocated[event.id] = event_allocated.get(event.id, 0) + int(match.amount_minor)
+                event_expected[event.id] = abs(expected_event_amount)
             assign_match(match.bank_statement_line_id, journal_line_id, int(match.amount_minor))
 
         # Backward compatibility for one-to-one matches created before BankMatch existed.
@@ -961,13 +971,22 @@ def calculate_bank_reconciliation_report(
             event = db.get(TreasuryCheckEvent, bank_line.matched_treasury_event_id)
             if event is None or event.accounting_journal_entry_id is None:
                 raise BankReconciliationError("A legacy bank-line match has no accounting journal.")
+            check = db.get(TreasuryCheck, event.check_id)
+            if check is None or check.organization_id != statement.organization_id or check.currency != statement.currency:
+                raise BankReconciliationError("Legacy treasury match ownership or currency does not match the statement.")
+            expected_event_amount = _signed_event_amount(event, check)
             candidates = list(db.scalars(select(JournalLine).where(
                 JournalLine.journal_entry_id == event.accounting_journal_entry_id,
                 JournalLine.account_id == account.id,
             )))
-            if len(candidates) != 1:
-                raise BankReconciliationError("A legacy bank-line match cannot be mapped to one bank ledger line.")
+            if len(candidates) != 1 or int(candidates[0].debit_minor) - int(candidates[0].credit_minor) != expected_event_amount:
+                raise BankReconciliationError("A legacy bank-line match cannot be mapped to one consistent bank ledger line.")
+            event_allocated[event.id] = event_allocated.get(event.id, 0) + abs(int(bank_line.amount_minor))
+            event_expected[event.id] = abs(expected_event_amount)
             assign_match(bank_line.id, candidates[0].id, abs(int(bank_line.amount_minor)))
+        for event_id, allocated in event_allocated.items():
+            if allocated > event_expected[event_id]:
+                raise BankReconciliationError("Bank allocations exceed the underlying treasury event amount.")
 
         unmatched_bank_items = []
         bank_movement = 0

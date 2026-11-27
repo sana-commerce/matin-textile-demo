@@ -369,7 +369,7 @@ class BankReconciliationSnapshot(Base):
     reconciliation_status: Mapped[str] = mapped_column(String(32), nullable=False)
     report_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    finalized_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    finalized_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     finalized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     __table_args__ = (
         UniqueConstraint("statement_id", "snapshot_version", name="uq_bank_recon_snapshot_version"),

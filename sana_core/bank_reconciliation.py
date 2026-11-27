@@ -449,31 +449,22 @@ def confirm_bank_match_allocation(
             raise BankReconciliationError("Bank line would be over-allocated.")
         if event_used + amount > abs(expected_signed):
             raise BankReconciliationError("Treasury event would be over-allocated.")
-        existing = db.scalar(select(BankMatch).where(
+        active_pair = db.scalar(select(BankMatch.id).where(
             BankMatch.bank_statement_line_id == line.id,
             BankMatch.treasury_event_id == event.id,
-        ).with_for_update())
-        if existing is not None:
-            if existing.status == "active":
-                raise BankReconciliationError("This bank line and treasury event already have an active match.")
-            existing.amount_minor = amount
-            existing.status = "active"
-            existing.matched_at = now
-            existing.matched_by = matched_by
-            existing.reversed_at = None
-            existing.reversed_by = None
-            existing.reversal_reason = None
-            match = existing
-        else:
-            match = BankMatch(
-                bank_statement_line_id=line.id,
-                treasury_event_id=event.id,
-                amount_minor=amount,
-                status="active",
-                matched_at=now,
-                matched_by=matched_by,
-            )
-            db.add(match)
+            BankMatch.status == "active",
+        ))
+        if active_pair is not None:
+            raise BankReconciliationError("This bank line and treasury event already have an active match.")
+        match = BankMatch(
+            bank_statement_line_id=line.id,
+            treasury_event_id=event.id,
+            amount_minor=amount,
+            status="active",
+            matched_at=now,
+            matched_by=matched_by,
+        )
+        db.add(match)
         db.flush()
         if line_used + amount == abs(int(line.amount_minor)):
             line.match_status = "matched"

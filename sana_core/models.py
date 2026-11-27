@@ -337,7 +337,6 @@ class BankMatch(Base):
     __table_args__ = (
         CheckConstraint("amount_minor > 0", name="ck_bank_match_positive_amount"),
         CheckConstraint("status IN ('active', 'reversed')", name="ck_bank_match_status"),
-        UniqueConstraint("bank_statement_line_id", "treasury_event_id", name="uq_bank_match_line_event"),
     )
 
 

@@ -403,7 +403,7 @@ def confirm_bank_match_allocation(
         other_line_match = db.scalar(select(BankMatch.id).where(
             BankMatch.journal_line_id == bank_journal_line.id,
             BankMatch.status == "active",
-            BankMatch.treasury_event_id != event.id,
+            BankMatch.treasury_event_id.is_distinct_from(event.id),
         ))
         if other_line_match is not None:
             raise BankReconciliationError("This ledger line is already used by another bank match workflow.")

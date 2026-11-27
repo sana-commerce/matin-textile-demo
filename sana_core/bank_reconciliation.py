@@ -326,7 +326,12 @@ def finalize_bank_statement(
         report = calculate_bank_reconciliation_report(statement_id=statement.id)
         if report["status"] not in {"balanced", "balanced_with_exceptions"}:
             raise BankReconciliationError(
-                "Bank statement cannot be finalized until the bank and general-ledger reconciliation is balanced."
+                "Bank statement cannot be finalized: "
+                f"status={report['status']}; opening difference={report['opening_balance_difference_minor']}; "
+                f"adjusted difference={report['adjusted_difference_minor']}; "
+                f"unmatched bank items={len(report['unmatched_bank_items'])}; "
+                f"unmatched ledger items={len(report['unmatched_ledger_items'])}; "
+                f"ignored bank items={len(report['ignored_bank_items'])}."
             )
         statement.status = "reconciled"
         statement.reconciled_at = datetime.now(timezone.utc)

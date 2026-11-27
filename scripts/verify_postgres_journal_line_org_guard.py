@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from sana_core.models import JournalEntry, JournalLine, LedgerAccount, Organization
+from sana_core.models import Branch, JournalEntry, JournalLine, LedgerAccount, Organization
 
 
 def main():
@@ -47,6 +47,16 @@ def main():
             currency="IRR",
             is_active=True,
         )
+        branch_a = Branch(
+            organization_id=org_a.id,
+            code=f"BR-A-{suffix}",
+            name="Branch A",
+        )
+        branch_b = Branch(
+            organization_id=org_b.id,
+            code=f"BR-B-{suffix}",
+            name="Branch B",
+        )
         entry = JournalEntry(
             organization_id=org_a.id,
             entry_no=f"JG-{suffix}",
@@ -54,10 +64,11 @@ def main():
             description="PostgreSQL tenant guard integration test",
             status="draft",
         )
-        db.add_all([account_a, account_b, entry])
+        db.add_all([account_a, account_b, branch_a, branch_b, entry])
         db.commit()
         org_b_id = org_b.id
         account_a_id, account_b_id, entry_id = account_a.id, account_b.id, entry.id
+        branch_a_id, branch_b_id = branch_a.id, branch_b.id
 
     with Session(engine) as db:
         db.add(JournalLine(
@@ -99,8 +110,45 @@ def main():
             db.rollback()
             raise AssertionError("Re-parenting a ledger account used by journal lines was unexpectedly accepted")
 
+ 
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(JournalEntry)
+                .where(JournalEntry.id == entry_id)
+                .values(branch_id=branch_b_id)
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("A journal entry accepted a branch from another organization")
+
+    with Session(engine) as db:
+        db.execute(
+            update(JournalEntry)
+            .where(JournalEntry.id == entry_id)
+            .values(branch_id=branch_a_id)
+        )
+        db.commit()
+
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(Branch)
+                .where(Branch.id == branch_a_id)
+                .values(organization_id=org_b_id)
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("Re-parenting a branch used by a journal entry was unexpectedly accepted")
+
     engine.dispose()
-    print("PostgreSQL journal-line organization guard: passed")
+    print("PostgreSQL journal and branch organization guards: passed")
 
 
 if __name__ == "__main__":

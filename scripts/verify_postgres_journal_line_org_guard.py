@@ -117,6 +117,20 @@ def main():
             db.execute(
                 update(LedgerAccount)
                 .where(LedgerAccount.id == account_a_id)
+                .values(currency="USD")
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        else:
+            db.rollback()
+            raise AssertionError("Changing the currency of a ledger account with journal history was unexpectedly accepted")
+
+    with Session(engine) as db:
+        try:
+            db.execute(
+                update(LedgerAccount)
+                .where(LedgerAccount.id == account_a_id)
                 .values(organization_id=org_b_id)
             )
             db.commit()
@@ -164,7 +178,7 @@ def main():
             raise AssertionError("Re-parenting a branch used by a journal entry was unexpectedly accepted")
 
     engine.dispose()
-    print("PostgreSQL journal, branch and currency guards: passed")
+    print("PostgreSQL journal, branch and immutable-account guards: passed")
 
 
 if __name__ == "__main__":

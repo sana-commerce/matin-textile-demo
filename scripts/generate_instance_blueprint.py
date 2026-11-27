@@ -119,7 +119,12 @@ def render_blueprint(config: InstanceBlueprintConfig) -> str:
         f"    region: {yaml_string(c.region)}",
         f"    branch: {yaml_string(c.branch)}",
         "    buildCommand: python -m pip install -r requirements-server.txt",
-        "    startCommand: alembic upgrade head && gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120",
+        *(
+            ["    preDeployCommand: alembic upgrade head",
+             "    startCommand: gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120"]
+            if c.environment == "production"
+            else ["    startCommand: alembic upgrade head && gunicorn sana_admin_wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120"]
+        ),
         "    healthCheckPath: /healthz",
         "    autoDeployTrigger: "off"",
         "    envVars:",

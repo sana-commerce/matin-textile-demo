@@ -10,6 +10,7 @@ from .models import (
 )
 from .security import has_permission, hash_password
 from .user_security import mark_initial_password_change_required
+from .identity_core_models import Identity, IdentityUserAccountLink
 
 class UserAdminError(ValueError):
     pass
@@ -19,6 +20,17 @@ _UNSET = object()
 
 
 def _actor_permissions(db, actor_id: str, organization_id: str, branch_id: str | None) -> set[str]:
+    link = db.scalar(select(IdentityUserAccountLink).where(
+        IdentityUserAccountLink.user_id == actor_id
+    ))
+    if link:
+        identity = db.get(Identity, link.identity_id)
+        if link.link_status != "active" or not identity or identity.status != "active":
+            return set()
+        from .access_control_admin import _direct_permission_codes
+        return _direct_permission_codes(db, identity.id, organization_id, branch_id)
+
+    # Legacy fallback is limited to accounts not yet linked to canonical Identity.
     stmt = select(Permission.code).join(
         RolePermission, RolePermission.permission_id == Permission.id
     ).join(Membership, Membership.role_id == RolePermission.role_id).where(
@@ -157,6 +169,24 @@ def create_or_assign_user(
                 user_id=user.id, organization_id=organization_id,
                 branch_id=target_branch_id, role_id=role_id, is_active=True,
             ))
+        # Flush the pending legacy membership first because sessions disable autoflush.
+        db.flush()
+        # Provision canonical Identity in the same transaction as the legacy
+        # membership write; a failed bridge rolls back both changes.
+        from .identity_bootstrap import (
+            ensure_identity_for_user_in_session,
+            grant_explicit_legacy_membership_in_session,
+        )
+        identity_id = ensure_identity_for_user_in_session(db, user.id)
+        assigned_membership = db.scalar(select(Membership).where(
+            Membership.user_id == user.id,
+            Membership.organization_id == organization_id,
+            Membership.branch_id == target_branch_id,
+            Membership.role_id == role_id,
+        ))
+        grant_explicit_legacy_membership_in_session(
+            db, identity_id=identity_id, membership=assigned_membership,
+        )
         user_id = user.id
         role_code = role.code
     record_event(
@@ -209,6 +239,15 @@ def update_membership(
         ).with_for_update())
         if not membership:
             raise UserAdminError("عضویت موردنظر در این کسب‌وکار پیدا نشد.")
+        from .identity_bootstrap import (
+            ensure_identity_for_user_in_session,
+            grant_explicit_legacy_membership_in_session,
+            revoke_legacy_membership_grant_in_session,
+        )
+        identity_id = ensure_identity_for_user_in_session(db, membership.user_id)
+        old_role_id = membership.role_id
+        old_branch_id = membership.branch_id
+        old_is_active = membership.is_active
         if branch_id is not None:
             if membership.branch_id != branch_id:
                 raise UserAdminError("مدیر شعبه فقط می‌تواند عضویت‌های همان شعبه را تغییر دهد.")
@@ -298,6 +337,25 @@ def update_membership(
                 UserSession.active_organization_id == organization_id,
                 UserSession.revoked_at.is_(None),
             ).values(revoked_at=datetime.now(timezone.utc)))
+        membership_access_changed = (
+            old_role_id != membership.role_id
+            or old_branch_id != membership.branch_id
+            or old_is_active != membership.is_active
+        )
+        if membership_access_changed:
+            revoke_legacy_membership_grant_in_session(
+                db, identity_id=identity_id, organization_id=organization_id,
+                old_role_id=old_role_id, old_branch_id=old_branch_id,
+                new_role_id=membership.role_id, new_branch_id=membership.branch_id,
+                new_is_active=membership.is_active,
+            )
+            # New roles/scopes are explicit grants; reactivation never revives
+            # an existing suspended/revoked canonical assignment.
+            ensure_identity_for_user_in_session(db, membership.user_id)
+            if membership.is_active:
+                grant_explicit_legacy_membership_in_session(
+                    db, identity_id=identity_id, membership=membership,
+                )
         target_user_id = membership.user_id
         final_role_code = new_role.code
         final_active = membership.is_active

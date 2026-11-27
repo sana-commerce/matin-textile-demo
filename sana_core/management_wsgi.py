@@ -24,6 +24,7 @@ from .security import (
 )
 from .reporting_wsgi import create_reports_wsgi_app
 from .user_security import requires_password_change
+from .identity_bootstrap import IdentityBootstrapError, ensure_identity_for_user
 
 _reports_app = create_reports_wsgi_app()
 
@@ -319,6 +320,17 @@ def create_management_wsgi_app():
                     record_failed_login(username, ip_address, environ.get("HTTP_USER_AGENT"))
                     fresh = _csrf_token()
                     return _reply(start_response, 401, _login_page(fresh, "نام کاربری یا گذرواژه صحیح نیست."), [("Set-Cookie", _csrf_cookie(fresh))])
+                try:
+                    # Canonical identity and all legacy memberships must be
+                    # provisioned before a persistent session can be issued.
+                    ensure_identity_for_user(uid)
+                except IdentityBootstrapError:
+                    fresh = _csrf_token()
+                    return _reply(
+                        start_response, 403,
+                        _login_page(fresh, "اتصال هویت این حساب نیازمند بررسی مدیر سامانه است."),
+                        [("Set-Cookie", _csrf_cookie(fresh))],
+                    )
                 clear_login_failures(username, ip_address)
                 raw_token, csrf_token = create_session(
                     uid, ip_address=environ.get("REMOTE_ADDR"),

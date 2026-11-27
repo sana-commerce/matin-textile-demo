@@ -97,6 +97,11 @@ def main():
             db, identity_id=manager.id, organization_id=org.id,
             permission_code="orders.view", branch_id=None, audit=False,
         ).allowed
+        empty_branch = evaluate_access(
+            db, identity_id=manager.id, organization_id=org.id,
+            permission_code="orders.view", branch_id="", audit=False,
+        )
+        assert not empty_branch.allowed and empty_branch.reason == "branch_scope_invalid"
 
         assign_role(
             db, actor_identity_id=manager.id, membership_id=target_member.id,

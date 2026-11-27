@@ -34,7 +34,7 @@ class MembershipRoleAssignment(Base, TimestampMixin):
     membership_id: Mapped[str] = mapped_column(ForeignKey("organization_memberships.id", ondelete="CASCADE"), nullable=False)
     role_id: Mapped[str] = mapped_column(ForeignKey("roles.id", ondelete="RESTRICT"), nullable=False)
     scope_type: Mapped[str] = mapped_column(String(20), nullable=False, default="organization")
-    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"))
+    branch_id: Mapped[str | None] = mapped_column(ForeignKey("branches.id", ondelete="RESTRICT"), index=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

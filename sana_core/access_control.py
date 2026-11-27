@@ -262,7 +262,7 @@ def evaluate_access(db, *, identity_id: str, organization_id: str,
         reason = "identity_inactive"
     elif not organization or not organization.is_active:
         reason = "organization_inactive"
-    elif branch_id and not db.scalar(select(Branch.id).where(
+    elif branch_id is not None and not db.scalar(select(Branch.id).where(
         Branch.id == branch_id, Branch.organization_id == organization_id,
         Branch.is_active.is_(True),
     )):

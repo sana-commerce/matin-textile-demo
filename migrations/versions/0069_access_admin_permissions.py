@@ -68,7 +68,9 @@ def downgrade():
     if permission_ids:
         bind.execute(
             sa.text(
-                "DELETE FROM role_permissions WHERE permission_id = ANY(:ids)"
+                "DELETE FROM role_permissions rp USING roles r "
+                "WHERE rp.role_id = r.id AND r.code = 'organization_owner' "
+                "AND rp.permission_id = ANY(:ids)"
             ),
             {"ids": permission_ids},
         )
@@ -76,6 +78,8 @@ def downgrade():
         bind.execute(
             sa.text(
                 "DELETE FROM permissions p WHERE p.code = ANY(:codes) "
+                "AND NOT EXISTS (SELECT 1 FROM role_permissions rp "
+                "WHERE rp.permission_id = p.id) "
                 "AND NOT EXISTS (SELECT 1 FROM delegation_permissions d "
                 "WHERE d.permission_id = p.id) "
                 "AND NOT EXISTS (SELECT 1 FROM access_policy_rules r "

@@ -152,7 +152,10 @@ def _form(environ):
     try:
         length = min(int(environ.get("CONTENT_LENGTH") or 0), 16384)
         raw = environ["wsgi.input"].read(length).decode("utf-8")
-        return {key: values[0] for key, values in parse_qs(raw, keep_blank_values=True).items() if values}
+        return {
+            key: (",".join(values) if key == "permission_codes" else values[0])
+            for key, values in parse_qs(raw, keep_blank_values=True).items() if values
+        }
     except (ValueError, UnicodeDecodeError, KeyError):
         return {}
 

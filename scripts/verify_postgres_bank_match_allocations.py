@@ -362,6 +362,15 @@ def main():
         for row in generic_matches:
             db.delete(row)
 
+    # The migration downgrade intentionally refuses to erase generic ledger-line references.
+    # This disposable integration fixture removes those rows only after all assertions completed.
+    with session_scope() as db:
+        generic_matches = list(db.scalars(select(BankMatch).where(
+            BankMatch.treasury_event_id.is_(None)
+        )))
+        for row in generic_matches:
+            db.delete(row)
+
     print("PostgreSQL many-to-many bank reconciliation allocation: passed")
 
 

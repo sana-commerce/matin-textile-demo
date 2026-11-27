@@ -511,6 +511,9 @@ def decide_period_reopen(
         event_row.status = "approved" if approve else "rejected"
         event_row.decided_by = decided_by
         event_row.decided_at = datetime.now(timezone.utc)
+        # Persist the approved append-only event before the period-state trigger
+        # validates that event as the authorization for reopening.
+        db.flush()
         if approve:
             period.status = "reopened"
         db.add(AuditEvent(

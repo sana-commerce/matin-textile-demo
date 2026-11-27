@@ -20,6 +20,7 @@ from .models import (
     JournalEntry,
     JournalLine,
     LedgerAccount,
+    Membership,
     TreasuryCheck,
     TreasuryCheckEvent,
 )
@@ -1086,6 +1087,16 @@ def calculate_bank_reconciliation_report(
 _BANK_ADJUSTMENT_REASONS = {"bank_fee", "interest", "tax", "correction", "other"}
 
 
+def _require_bank_adjustment_actor(db, organization_id: str, actor_user_id: str | None) -> None:
+    if actor_user_id is None or db.scalar(select(Membership.id).where(
+        Membership.organization_id == organization_id,
+        Membership.user_id == actor_user_id,
+        Membership.is_active.is_(True),
+    )) is None:
+        raise BankReconciliationError("An active member of this organization is required for bank adjustment actions.")
+
+
+
 def request_bank_reconciliation_adjustment(
     *,
     statement_id: str,
@@ -1112,6 +1123,7 @@ def request_bank_reconciliation_adjustment(
         ).with_for_update())
         if statement is None or statement.status != "draft":
             raise BankReconciliationError("Only an open draft statement can receive adjustment requests.")
+        _require_bank_adjustment_actor(db, statement.organization_id, requested_by)
         line = db.scalar(select(BankStatementLine).where(
             BankStatementLine.id == statement_line_id,
             BankStatementLine.statement_id == statement.id,
@@ -1178,6 +1190,7 @@ def approve_bank_reconciliation_adjustment(
             raise BankReconciliationError("Only a pending bank adjustment can be approved.")
         if approved_by is None or approved_by == adjustment.requested_by:
             raise BankReconciliationError("A different authenticated approver is required.")
+        _require_bank_adjustment_actor(db, adjustment.organization_id, approved_by)
         statement = db.scalar(select(BankStatement).where(
             BankStatement.id == adjustment.statement_id
         ).with_for_update())
@@ -1283,6 +1296,7 @@ def reject_bank_reconciliation_adjustment(
         ).with_for_update())
         if row is None or row.status != "pending":
             raise BankReconciliationError("Only a pending adjustment can be rejected.")
+        _require_bank_adjustment_actor(db, row.organization_id, rejected_by)
         if rejected_by == row.requested_by:
             raise BankReconciliationError("A different reviewer is required to reject this adjustment.")
         row.status = "rejected"
@@ -1308,6 +1322,7 @@ def reverse_bank_reconciliation_adjustment(
         ).with_for_update())
         if adjustment is None or adjustment.status != "posted":
             raise BankReconciliationError("Only a posted adjustment can be reversed.")
+        _require_bank_adjustment_actor(db, adjustment.organization_id, reversed_by)
         statement = db.scalar(select(BankStatement).where(
             BankStatement.id == adjustment.statement_id
         ).with_for_update())

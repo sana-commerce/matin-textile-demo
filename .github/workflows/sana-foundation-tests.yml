@@ -32,6 +32,8 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         run: python -m pytest -q
+      - name: Verify isolated per-instance Render Blueprint factory
+        run: python -m pytest -q tests/test_instance_blueprint_generator.py
       - name: Validate complete Alembic migration chain offline
         env:
           SANA_DATABASE_URL: postgresql+psycopg://sana:sana@localhost/sana_ci

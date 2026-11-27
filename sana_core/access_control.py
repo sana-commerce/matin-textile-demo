@@ -63,8 +63,14 @@ def _scope_matches(scope_type: str, assigned_branch_id: str | None,
     )
 
 
-def _condition_matches(conditions: Any, context: dict[str, Any]) -> bool:
-    """Evaluate a deliberately small, safe JSON predicate language."""
+_POLICY_OPERATORS = {"$eq", "$ne", "$in", "$not_in", "$exists", "$gte", "$lte"}
+_POLICY_ATTRIBUTE_KEYS = {
+    "resource_owner_identity_id", "party_id", "amount_minor", "currency",
+    "document_status", "is_owner", "customer_group", "risk_level",
+}
+
+
+def _condition_is_valid(conditions: Any, context: dict[str, Any]) -> bool:
     if conditions in (None, {}):
         return True
     if not isinstance(conditions, dict):
@@ -72,12 +78,27 @@ def _condition_matches(conditions: Any, context: dict[str, Any]) -> bool:
     for key, expected in conditions.items():
         if key not in context:
             return False
+        if isinstance(expected, dict) and (
+            not expected or any(op not in _POLICY_OPERATORS for op in expected)
+        ):
+            return False
+        if isinstance(expected, dict) and any(
+            op in {"$in", "$not_in"} and not isinstance(value, (list, tuple, set))
+            for op, value in expected.items()
+        ):
+            return False
+    return True
+
+
+def _condition_matches(conditions: Any, context: dict[str, Any]) -> bool:
+    """Evaluate a deliberately small, safe JSON predicate language."""
+    if not _condition_is_valid(conditions, context):
+        return False
+    if conditions in (None, {}):
+        return True
+    for key, expected in conditions.items():
         actual = context[key]
         if isinstance(expected, dict):
-            if not expected or any(op not in {
-                "$eq", "$ne", "$in", "$not_in", "$exists", "$gte", "$lte"
-            } for op in expected):
-                return False
             for op, value in expected.items():
                 try:
                     if op == "$eq" and actual != value:
@@ -185,8 +206,12 @@ def _policy_denial(db, *, organization_id: str, permission_id: str,
             continue
         if not fnmatchcase(action, rule.action_pattern):
             continue
-        if _condition_matches(rule.condition_json, context) and rule.effect == "deny":
-            return policy.version
+        if rule.effect == "deny":
+            # Malformed deny conditions fail closed instead of silently allowing.
+            if not _condition_is_valid(rule.condition_json, context):
+                return policy.version
+            if _condition_matches(rule.condition_json, context):
+                return policy.version
     return None
 
 
@@ -270,8 +295,14 @@ def evaluate_access(db, *, identity_id: str, organization_id: str,
                     "resource_id": resource_id,
                 }
                 if attributes:
-                    policy_context.update(attributes)
-                policy_version = _policy_denial(
+                    # Only server-derived facts may extend context; scope keys cannot be replaced.
+                    if any(key not in _POLICY_ATTRIBUTE_KEYS for key in attributes):
+                        reason = "policy_context_invalid"
+                        membership_id = None
+                    else:
+                        policy_context.update(attributes)
+                if membership_id:
+                    policy_version = _policy_denial(
                     db, organization_id=organization_id,
                     permission_id=permission.id, resource_type=resource_type,
                     action=action, context=policy_context,
@@ -304,6 +335,7 @@ def evaluate_user_permission(user_id: str, organization_id: str,
             Identity, Identity.id == IdentityUserAccountLink.identity_id
         ).join(User, User.id == IdentityUserAccountLink.user_id).where(
             IdentityUserAccountLink.user_id == user_id,
+            User.is_active.is_(True),
         ))
         if not link:
             return None

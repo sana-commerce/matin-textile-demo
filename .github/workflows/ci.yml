@@ -87,6 +87,14 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_fx_settlement_integration.sql
+      - name: Run Python FX accounting services integration tests
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: sana
+          PGPASSWORD: sana_test_password
+          PGDATABASE: sana_test
+        run: python tests/postgresql_fx_services_integration.py
       - name: Verify accounting schema objects
         env:
           PGPASSWORD: sana_test_password

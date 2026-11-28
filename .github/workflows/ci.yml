@@ -5,9 +5,11 @@ on:
     branches:
       - sana-architecture-foundation
       - sana-v2-development
+      - sana-accounting-core-v1
   pull_request:
     branches:
       - sana-v2-development
+      - main
 
 jobs:
   python-checks:

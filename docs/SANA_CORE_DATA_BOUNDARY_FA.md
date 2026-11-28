@@ -62,3 +62,40 @@ with CoreDatabase().transaction(context) as conn:
 ```
 
 Permission باید در جدول `sana_permission` تعریف و به نقش مربوطه متصل شده باشد؛ نبودن permission به معنی رد دسترسی است. ساخت کاربر، نقش پیش‌فرض یا دسترسی مدیر به‌صورت ضمنی انجام نمی‌شود.
+
+## قرارداد تراکنش مشترک برای عملیات مالی
+
+برای جلوگیری از commitهای جزیره‌ای، سرویس‌های زیر اکنون connection اختیاری می‌پذیرند:
+- `ObligationService.create(item, connection=conn)`
+- `InvoiceObligationAdapter.create_from_invoice(source, connection=conn)`
+- `JournalPostingService.post(..., connection=conn)`
+- `CashTransactionService.record(item, connection=conn)` (از قبل پشتیبانی می‌شد)
+
+اگر connection به سرویس داده نشود، سرویس مالک اتصال است و commit/rollback/close را خودش انجام می‌دهد. اگر connection از طرف use-case داده شود، سرویس فقط query و mutation را اجرا می‌کند و تحت هیچ شرایطی commit، rollback یا close انجام نمی‌دهد. مالکیت تراکنش با فراخواننده باقی می‌ماند.
+
+### گردش ثبت فاکتور قطعی
+
+`sana_accounting.workflows.InvoiceAccountingWorkflow` یک هماهنگ‌کنندهٔ اولیه برای ثبت اثر حسابداری فاکتور است. موتور فروش یا خرید باید ابتدا snapshot معتبر فاکتور قطعی را در همان connection ذخیره/قفل کند؛ سپس workflow با همان connection:
+1. تعهد دریافتنی (فروش) یا پرداختنی (خرید) را به‌صورت idempotent ایجاد می‌کند.
+2. سند دوبل حسابداری را با کنترل دفتر، دورهٔ مالی، حساب‌های فعال و تراز ثبت می‌کند.
+3. connection را commit نمی‌کند؛ commit نهایی فقط در `CoreDatabase.transaction` یا use-case مالک انجام می‌شود.
+
+نمونهٔ استفاده:
+
+```python
+with CoreDatabase().transaction(context) as conn:
+    # فروش/خرید باید فاکتور قطعی را با همین conn ثبت و اعتبارسنجی کند.
+    obligation_id, journal_id = invoice_workflow.post_invoice(
+        source=trusted_invoice_snapshot,
+        fiscal_period_id=period_id,
+        journal_no=next_journal_no,
+        journal_date=invoice_date,
+        description="ثبت فاکتور",
+        lines=balanced_journal_lines,
+        idempotency_key=f"invoice:{invoice_id}:posting:v1",
+        connection=conn,
+        created_by=context.actor_user_id,
+    )
+```
+
+این workflow هنوز به جدول‌ها و مسیرهای قدیمی فروش/خرید متصل نشده است؛ عمداً snapshot ورودی را از موتور مالک سند دریافت می‌کند. تا زمان انتقال فروش/خرید به PostgreSQL و استفاده از همین transaction مشترک، نباید آن را به‌عنوان اتصال عملیاتی کامل فاکتور تلقی کرد.

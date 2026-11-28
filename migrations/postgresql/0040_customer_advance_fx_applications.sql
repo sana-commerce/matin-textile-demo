@@ -78,17 +78,17 @@ RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_ledger_status VARCHAR(16); v_base CHAR(3);
   v_advance_party UUID; v_advance_currency CHAR(3); v_advance_amount NUMERIC(20,0);
-  v_advance_base NUMERIC(20,0); v_advance_base_currency CHAR(3);
+  v_advance_base NUMERIC(20,0); v_advance_base_currency CHAR(3); v_advance_date DATE;
   v_advance_rate_id UUID; v_advance_rate NUMERIC(30,12); v_advance_rounding VARCHAR(24);
   v_obligation_party UUID; v_direction VARCHAR(12); v_currency CHAR(3);
   v_obligation_amount NUMERIC(20,0); v_settled NUMERIC(20,0); v_status VARCHAR(20);
-  v_obligation_base CHAR(3); v_open_base NUMERIC(20,0);
+  v_obligation_base CHAR(3); v_open_base NUMERIC(20,0); v_obligation_date DATE;
   v_obligation_rate_id UUID; v_obligation_rate NUMERIC(30,12); v_obligation_rounding VARCHAR(24);
   v_applied_native NUMERIC(20,0); v_released_base NUMERIC(20,0);
   v_expected_advance_base NUMERIC(20,0); v_expected_receivable_base NUMERIC(20,0);
   v_open_native NUMERIC(20,0); v_difference NUMERIC(20,0);
   v_advance_account UUID; v_ar_account UUID; v_gain_account UUID; v_loss_account UUID;
-  v_journal_status VARCHAR(16); v_journal_ledger UUID; v_source_type VARCHAR(60);
+  v_journal_status VARCHAR(16); v_journal_ledger UUID; v_source_module VARCHAR(40); v_source_type VARCHAR(60);
   v_source_id UUID; v_period UUID; v_journal_date DATE; v_period_status VARCHAR(16);
   v_period_start DATE; v_period_end DATE; v_line_count INTEGER; v_expected_lines INTEGER;
 BEGIN
@@ -99,10 +99,10 @@ BEGIN
     RAISE EXCEPTION 'FX advance application requires an open ledger and foreign-currency receipt';
   END IF;
 
-  SELECT party_id,currency,amount_minor,amount_base_minor,base_currency,
+  SELECT party_id,currency,amount_minor,amount_base_minor,base_currency,effective_date,
          exchange_rate_id,exchange_rate,rounding_mode
     INTO v_advance_party,v_advance_currency,v_advance_amount,v_advance_base,
-         v_advance_base_currency,v_advance_rate_id,v_advance_rate,v_advance_rounding
+         v_advance_base_currency,v_advance_date,v_advance_rate_id,v_advance_rate,v_advance_rounding
     FROM sana_customer_advance
    WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id FOR UPDATE;
   IF NOT FOUND OR v_advance_party<>NEW.party_id OR v_advance_currency<>NEW.currency
@@ -116,9 +116,9 @@ BEGIN
     RAISE EXCEPTION 'FX application must preserve the original advance receipt rate snapshot';
   END IF;
 
-  SELECT party_id,direction,currency,amount_minor,settled_minor,status,
+  SELECT party_id,direction,currency,amount_minor,settled_minor,status,issue_date,
          base_currency,open_base_carrying_minor,exchange_rate_id,exchange_rate,fx_rounding_mode
-    INTO v_obligation_party,v_direction,v_currency,v_obligation_amount,v_settled,v_status,
+    INTO v_obligation_party,v_direction,v_currency,v_obligation_amount,v_settled,v_status,v_obligation_date,
          v_obligation_base,v_open_base,v_obligation_rate_id,v_obligation_rate,v_obligation_rounding
     FROM sana_obligation WHERE id=NEW.obligation_id AND ledger_id=NEW.ledger_id FOR UPDATE;
   IF NOT FOUND OR v_obligation_party<>NEW.party_id OR v_direction<>'receivable'
@@ -127,6 +127,9 @@ BEGIN
      OR v_obligation_rate_id IS NULL OR v_obligation_rate IS NULL
      OR v_obligation_rounding IS NULL OR v_obligation_rounding NOT IN ('ROUND_HALF_UP','ROUND_HALF_EVEN','ROUND_DOWN') THEN
     RAISE EXCEPTION 'FX application requires an open same-customer foreign-currency receivable with a complete carrying snapshot';
+  END IF;
+  IF NEW.effective_date<v_advance_date OR NEW.effective_date<v_obligation_date THEN
+    RAISE EXCEPTION 'FX advance application date cannot precede the advance receipt or receivable issue date';
   END IF;
   IF NEW.receivable_exchange_rate_id<>v_obligation_rate_id
      OR NEW.receivable_exchange_rate<>v_obligation_rate
@@ -184,14 +187,15 @@ BEGIN
     RAISE EXCEPTION 'Required customer advance, AR, and realized FX mappings are missing';
   END IF;
 
-  SELECT status,ledger_id,source_type,source_id,fiscal_period_id,journal_date
-    INTO v_journal_status,v_journal_ledger,v_source_type,v_source_id,v_period,v_journal_date
+  SELECT status,ledger_id,source_module,source_type,source_id,fiscal_period_id,journal_date
+    INTO v_journal_status,v_journal_ledger,v_source_module,v_source_type,v_source_id,v_period,v_journal_date
     FROM sana_journal WHERE id=NEW.journal_id FOR KEY SHARE;
   SELECT status,starts_on,ends_on INTO v_period_status,v_period_start,v_period_end
     FROM sana_fiscal_period WHERE id=v_period AND ledger_id=NEW.ledger_id FOR KEY SHARE;
   SELECT COUNT(*) INTO v_line_count FROM sana_journal_line WHERE journal_id=NEW.journal_id;
   v_expected_lines:=2+CASE WHEN v_difference=0 THEN 0 ELSE 1 END;
   IF v_journal_status IS DISTINCT FROM 'posted' OR v_journal_ledger IS DISTINCT FROM NEW.ledger_id
+     OR v_source_module IS DISTINCT FROM 'accounting'
      OR v_source_type IS DISTINCT FROM 'customer_advance_fx_application'
      OR v_source_id IS DISTINCT FROM NEW.id OR v_journal_date IS DISTINCT FROM NEW.effective_date
      OR v_period_status IS DISTINCT FROM 'open'
@@ -244,7 +248,7 @@ CREATE OR REPLACE FUNCTION sana_apply_customer_advance_fx_application_reversal()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_app_ledger UUID; v_app_advance UUID; v_app_obligation UUID; v_app_party UUID;
-  v_app_currency CHAR(3); v_app_amount NUMERIC(20,0);
+  v_app_currency CHAR(3); v_app_amount NUMERIC(20,0); v_app_effective_date DATE;
   v_app_advance_base NUMERIC(20,0); v_app_ar_base NUMERIC(20,0);
   v_app_gain NUMERIC(20,0); v_app_loss NUMERIC(20,0);
   v_advance_rounding VARCHAR(24); v_receivable_rounding VARCHAR(24); v_native_reversed NUMERIC(20,0);
@@ -254,7 +258,7 @@ DECLARE
   v_settled NUMERIC(20,0); v_settled_base NUMERIC(20,0);
   v_open_base NUMERIC(20,0); v_obligation_status VARCHAR(20);
   v_advance_account UUID; v_ar_account UUID; v_gain_account UUID; v_loss_account UUID;
-  v_journal_status VARCHAR(16); v_journal_ledger UUID; v_source_type VARCHAR(60);
+  v_journal_status VARCHAR(16); v_journal_ledger UUID; v_source_module VARCHAR(40); v_source_type VARCHAR(60);
   v_source_id UUID; v_period UUID; v_journal_date DATE; v_period_status VARCHAR(16);
   v_period_start DATE; v_period_end DATE; v_line_count INTEGER; v_expected_lines INTEGER;
 BEGIN
@@ -268,9 +272,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'FX advance reversal receipt is missing'; END IF;
   SELECT ledger_id,advance_id,obligation_id,party_id,currency,amount_minor,
          advance_base_released_minor,receivable_base_settled_minor,
-         realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode
+         realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode,effective_date
     INTO v_app_ledger,v_app_advance,v_app_obligation,v_app_party,v_app_currency,v_app_amount,
-         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding,v_receivable_rounding
+         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding,v_receivable_rounding,v_app_effective_date
     FROM sana_customer_advance_fx_application WHERE id=NEW.application_id FOR UPDATE;
   IF NOT FOUND OR v_app_ledger<>NEW.ledger_id OR v_app_advance<>NEW.advance_id
      OR v_app_obligation<>NEW.obligation_id OR v_app_party<>NEW.party_id
@@ -287,6 +291,9 @@ BEGIN
          v_gain_reversed,v_loss_reversed
     FROM sana_customer_advance_fx_application_reversal
    WHERE application_id=NEW.application_id;
+  IF NEW.effective_date<v_app_effective_date THEN
+    RAISE EXCEPTION 'FX advance reversal date cannot precede its original application';
+  END IF;
   IF v_native_reversed+NEW.amount_minor>v_app_amount THEN
     RAISE EXCEPTION 'Cumulative FX advance reversals exceed the original application';
   END IF;
@@ -326,14 +333,15 @@ BEGIN
     RAISE EXCEPTION 'Required FX advance reversal account mappings are missing';
   END IF;
 
-  SELECT status,ledger_id,source_type,source_id,fiscal_period_id,journal_date
-    INTO v_journal_status,v_journal_ledger,v_source_type,v_source_id,v_period,v_journal_date
+  SELECT status,ledger_id,source_module,source_type,source_id,fiscal_period_id,journal_date
+    INTO v_journal_status,v_journal_ledger,v_source_module,v_source_type,v_source_id,v_period,v_journal_date
     FROM sana_journal WHERE id=NEW.journal_id FOR KEY SHARE;
   SELECT status,starts_on,ends_on INTO v_period_status,v_period_start,v_period_end
     FROM sana_fiscal_period WHERE id=v_period AND ledger_id=NEW.ledger_id FOR KEY SHARE;
   SELECT COUNT(*) INTO v_line_count FROM sana_journal_line WHERE journal_id=NEW.journal_id;
   v_expected_lines:=2+CASE WHEN NEW.realized_gain_minor+NEW.realized_loss_minor=0 THEN 0 ELSE 1 END;
   IF v_journal_status IS DISTINCT FROM 'posted' OR v_journal_ledger IS DISTINCT FROM NEW.ledger_id
+     OR v_source_module IS DISTINCT FROM 'accounting'
      OR v_source_type IS DISTINCT FROM 'customer_advance_fx_application_reversal'
      OR v_source_id IS DISTINCT FROM NEW.id OR v_journal_date IS DISTINCT FROM NEW.effective_date
      OR v_period_status IS DISTINCT FROM 'open'

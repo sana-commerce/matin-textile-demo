@@ -123,6 +123,35 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
         self.assertTrue(all(x["cash_transaction_id"] == self.cash.ids[0] for x in self.settlements.calls))
         self.assertEqual(self.treasury.kwargs["event_type"], "cleared")
 
+    def test_split_clearing_records_residual_as_advance_without_second_cash_receipt(self):
+        invoice_a, advance_id = uuid4(), uuid4()
+        conn = FakeConnection([
+            (self.ledger,), ("open", "IRR"),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (self.counter_account,), (uuid4(),),
+            (self.ledger, self.received_from, "receivable", "IRR", 7000, 0, "open", "IRR", 7000),
+            None, (advance_id,),
+        ])
+        result = self.workflow.clear_deposited_cheque_split(
+            cheque_id=self.cheque, bank_financial_account_id=self.bank_account,
+            receivables_control_account_id=self.counter_account, fiscal_period_id=self.period,
+            allocations=((invoice_a, 7000, "split:advance"),),
+            base_amount_minor=10000, effective_date=date(2026, 11, 29),
+            cash_idempotency_key="split-cash:advance", advance_idempotency_key="split-advance:1",
+            connection=conn, created_by=self.actor,
+        )
+        self.assertEqual(result[3], advance_id)
+        self.assertEqual(self.cash.item.amount_minor, 10000)
+        self.assertEqual(len(self.settlements.calls), 1)
+        self.assertEqual(self.settlements.calls[0]["allocated_minor"], 7000)
+        self.assertEqual(self.cash.item.counter_account_splits[0],
+                         (self.counter_account, 7000, 7000, self.received_from))
+        self.assertEqual(self.cash.item.counter_account_splits[1][1:],
+                         (3000, 3000, self.received_from))
+        self.assertEqual(self.treasury.kwargs["event_type"], "cleared")
+        insert_sql = [sql for sql, _ in conn.fake_cursor.statements if "INSERT INTO sana_customer_advance" in sql]
+        self.assertEqual(len(insert_sql), 1)
+
     def test_split_clearing_rejects_unallocated_residual_before_cash_posting(self):
         invoice_a = uuid4()
         conn = FakeConnection([

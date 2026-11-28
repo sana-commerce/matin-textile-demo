@@ -19,6 +19,9 @@ BEGIN
   VALUES (v_business,'ci-trade-'||replace(gen_random_uuid()::text,'-',''),
           'CI Trade Domain','IRR','Asia/Tehran','fa');
 
+  INSERT INTO sana_business_currency(business_instance_id,currency_code,is_enabled,is_base)
+  VALUES (v_business,'IRR',true,true);
+
   INSERT INTO sana_party
     (business_instance_id,party_kind,display_name)
   VALUES (v_business,'organization','CI customer')
@@ -112,9 +115,11 @@ BEGIN
 
   INSERT INTO sana_sales_invoice
     (business_instance_id,ledger_id,customer_party_id,invoice_number,status,issue_date,
-     currency,subtotal_minor,discount_minor,tax_minor,total_minor)
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor,base_currency,
+     currency_minor_unit_digits,base_currency_minor_unit_digits,exchange_rate,
+     base_subtotal_minor,base_discount_minor,base_tax_minor,base_total_minor)
   VALUES (v_business,v_ledger,v_party,'CI-SALES-001','draft',CURRENT_DATE,
-          'IRR',100000,0,0,100000)
+          'IRR',100000,0,0,100000,'IRR',0,0,1,100000,0,0,100000)
   RETURNING id INTO v_invoice;
 
   INSERT INTO sana_sales_invoice_line
@@ -137,9 +142,11 @@ BEGIN
 
   INSERT INTO sana_purchase_invoice
     (business_instance_id,ledger_id,supplier_party_id,invoice_number,status,issue_date,
-     currency,subtotal_minor,discount_minor,tax_minor,total_minor)
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor,base_currency,
+     currency_minor_unit_digits,base_currency_minor_unit_digits,exchange_rate,
+     base_subtotal_minor,base_discount_minor,base_tax_minor,base_total_minor)
   VALUES (v_business,v_ledger,v_supplier,'CI-PURCHASE-001','draft',CURRENT_DATE,
-          'IRR',50000,0,0,50000)
+          'IRR',50000,0,0,50000,'IRR',0,0,1,50000,0,0,50000)
   RETURNING id INTO v_purchase_invoice;
 
   INSERT INTO sana_purchase_invoice_line

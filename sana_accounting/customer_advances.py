@@ -52,7 +52,7 @@ class CustomerAdvanceService:
             raise CustomerAdvanceError("Base-currency amount must be a positive integer.")
         if len(item.currency) != 3 or not item.description.strip():
             raise CustomerAdvanceError("Currency and receipt description are required.")
-        if not item.idempotency_key or len(item.idempotency_key) > 120:
+        if not item.idempotency_key or len(item.idempotency_key) > 112:
             raise CustomerAdvanceError("A stable idempotency key is required.")
 
         owns = connection is None

@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS sana_customer_advance (
     receipt_journal_id UUID NOT NULL REFERENCES sana_journal(id) ON DELETE RESTRICT,
     currency CHAR(3) NOT NULL REFERENCES sana_currency(code) ON DELETE RESTRICT,
     amount_minor NUMERIC(20,0) NOT NULL CHECK (amount_minor > 0),
-    remaining_minor NUMERIC(20,0) NOT NULL CHECK (remaining_minor >= 0 AND remaining_minor <= amount_minor),
     base_currency CHAR(3) NOT NULL REFERENCES sana_currency(code) ON DELETE RESTRICT,
     amount_base_minor NUMERIC(20,0) NOT NULL CHECK (amount_base_minor > 0),
     effective_date DATE NOT NULL,
@@ -19,8 +18,7 @@ CREATE TABLE IF NOT EXISTS sana_customer_advance (
     UNIQUE (ledger_id,id,party_id,currency)
 );
 CREATE INDEX IF NOT EXISTS ix_sana_customer_advance_party_balance
- ON sana_customer_advance(ledger_id,party_id,currency,effective_date)
- WHERE remaining_minor > 0;
+ ON sana_customer_advance(ledger_id,party_id,currency,effective_date);
 
 CREATE OR REPLACE FUNCTION sana_validate_customer_advance_receipt()
 RETURNS trigger LANGUAGE plpgsql AS $$

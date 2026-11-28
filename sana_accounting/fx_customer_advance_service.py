@@ -347,7 +347,7 @@ class FXCustomerAdvanceService:
                 cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                                FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
                 digits=cur.fetchone()
-                ar_rate_text=_effective_rate(amount_minor,int(prior[5]),int(digits[0]),int(digits[1]))
+                ar_rate_text=_effective_rate(int(original_native),int(original_ar_base),int(digits[0]),int(digits[1]))
                 lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),
                     base,amount_minor,int(prior[4]),int(prior[5]),format(Decimal(str(advance_rate)),".12f"),
                     ar_rate_text,int(prior[6]),int(prior[7]))
@@ -410,7 +410,7 @@ class FXCustomerAdvanceService:
             cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                            FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
             digits=cur.fetchone()
-            ar_rate_text=_effective_rate(amount_minor,ar_component,int(digits[0]),int(digits[1]))
+            ar_rate_text=_effective_rate(int(original_native),int(original_ar_base),int(digits[0]),int(digits[1]))
             reversal_id=uuid4()
             lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),base,
                 amount_minor,advance_component,ar_component,format(Decimal(str(advance_rate)),".12f"),

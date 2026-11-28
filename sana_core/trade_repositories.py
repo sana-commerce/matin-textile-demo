@@ -183,9 +183,8 @@ class InventoryRepository:
             cur.close()
 
     def get_balance(self, connection, context: BusinessContext, *,
-                    product_id: UUID, warehouse_id: UUID,
-                    variant_id: Optional[UUID] = None,
-                    unit_code: str) -> StockBalanceRecord:
+                    product_id: UUID, warehouse_id: UUID, unit_code: str,
+                    variant_id: Optional[UUID] = None) -> StockBalanceRecord:
         cur = connection.cursor()
         try:
             cur.execute(

@@ -113,7 +113,7 @@ class CashTransactionService:
                 raise CashTransactionError("Currency must match the financial account.")
             split_accounts = ({str(x[0]) for x in item.counter_account_splits}
                               if item.counter_account_splits is not None else {str(item.counter_account_id)})
-            cur.execute("""SELECT id FROM sana_account WHERE ledger_id=%s AND is_active=true AND id=ANY(%s)""",
+            cur.execute("""SELECT id FROM sana_account WHERE ledger_id=%s AND is_active=true AND id::text=ANY(%s)""",
                         (str(item.ledger_id), list(split_accounts)))
             if {str(x[0]) for x in cur.fetchall()} != split_accounts:
                 raise CashTransactionError("Every counter-account split must be active in this ledger.")

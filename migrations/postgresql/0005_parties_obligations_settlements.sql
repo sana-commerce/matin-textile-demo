@@ -85,7 +85,7 @@ ALTER TABLE sana_cheque_allocation
 
 
 CREATE OR REPLACE FUNCTION sana_validate_obligation_scope()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE ledger_business UUID; party_business UUID;
 BEGIN
     SELECT business_instance_id INTO ledger_business FROM sana_ledger WHERE id=NEW.ledger_id;
@@ -95,14 +95,14 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_obligation_scope_guard ON sana_obligation;
 CREATE TRIGGER sana_obligation_scope_guard
 BEFORE INSERT OR UPDATE OF ledger_id,party_id ON sana_obligation
 FOR EACH ROW EXECUTE FUNCTION sana_validate_obligation_scope();
 
 CREATE OR REPLACE FUNCTION sana_protect_obligation_balance()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF (NEW.ledger_id,NEW.party_id,NEW.direction,NEW.document_type,NEW.document_id,
         NEW.currency,NEW.amount_minor) IS DISTINCT FROM
@@ -116,18 +116,18 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_obligation_balance_guard ON sana_obligation;
 CREATE TRIGGER sana_obligation_balance_guard
 BEFORE UPDATE ON sana_obligation
 FOR EACH ROW EXECUTE FUNCTION sana_protect_obligation_balance();
 
 CREATE OR REPLACE FUNCTION sana_reject_obligation_delete()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'Obligations cannot be deleted; use cancellation or reversal workflows';
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_obligation_no_delete ON sana_obligation;
 CREATE TRIGGER sana_obligation_no_delete
 BEFORE DELETE ON sana_obligation

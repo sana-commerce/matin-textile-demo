@@ -151,7 +151,7 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
                 organization_id=organization.id, calendar_id=calendar.id,
                 period_code="2025-12", name="2025-12", title="December 2025",
                 start_date=datetime(2025, 12, 1).date(), end_date=datetime(2025, 12, 31).date(),
-                period_type="monthly", status="closed", version=1, close_version=1,
+                period_type="monthly", status="open", version=1,
             )
             db.add(prior_period)
             db.flush()
@@ -191,6 +191,10 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
                 JournalLine(journal_entry_id=movement.id, account_id=revenue.id,
                             debit_minor=0, credit_minor=5000, currency="USD"),
             ])
+            db.commit()
+            # Close the prior period only after its opening journal was posted.
+            prior_period.status = "closed"
+            prior_period.close_version = 1
             db.commit()
             self.organization_id = organization.id
             self.period_id = period.id

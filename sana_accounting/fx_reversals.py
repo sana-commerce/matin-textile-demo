@@ -179,11 +179,14 @@ class FXSettlementReversalService:
             # The cash transaction must carry the exact base amount computed by the approved rate.
             from .currency import convert_minor_units, CurrencyAmountError
             try:
+                cur.execute("SELECT minor_unit_digits FROM sana_currency WHERE code=%s AND is_active=true",
+                            (str(base_currency).strip().upper(),))
+                base_precision_row=cur.fetchone()
+                if base_precision_row is None:
+                    raise FXReversalError("Ledger base currency precision metadata is missing.")
                 expected_refund_base=convert_minor_units(
                     refund_transaction.amount_minor,int(currency_row[0]),
-                    int((cur.execute("SELECT minor_unit_digits FROM sana_currency WHERE code=%s",
-                                    (str(base_currency).strip().upper(),)) or cur.fetchone())[0]),
-                    refund_rate,rounding=mode)
+                    int(base_precision_row[0]),refund_rate,rounding=mode)
             except (CurrencyAmountError,TypeError,ValueError,IndexError) as exc:
                 raise FXReversalError(f"Refund currency conversion failed: {exc}") from exc
             if expected_refund_base!=refund_transaction.base_amount_minor:
@@ -191,9 +194,10 @@ class FXSettlementReversalService:
 
             required={"fx_settlement_clearing",
                       "accounts_receivable" if direction=="receivable" else "accounts_payable"}
-            if reversed_gain or refund_transaction.base_amount_minor<settlement_base_part:
+            difference=refund_transaction.base_amount_minor-settlement_base_part
+            if reversed_gain or (direction=="receivable" and difference<0) or (direction=="payable" and difference>0):
                 required.add("fx_realized_gain")
-            if reversed_loss or refund_transaction.base_amount_minor>settlement_base_part:
+            if reversed_loss or (direction=="receivable" and difference>0) or (direction=="payable" and difference<0):
                 required.add("fx_realized_loss")
             cur.execute("""SELECT mapping_code,account_id FROM sana_ledger_account_mapping
                            WHERE ledger_id=%s AND mapping_code=ANY(%s)""",(str(ledger_id),sorted(required)))

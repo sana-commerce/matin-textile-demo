@@ -370,7 +370,7 @@ BEGIN
   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_sales_invoice_line_immutable ON sana_sales_invoice_line;
 CREATE TRIGGER sana_sales_invoice_line_immutable BEFORE UPDATE OR DELETE ON sana_sales_invoice_line
  FOR EACH ROW EXECUTE FUNCTION sana_reject_posted_invoice_line_mutation();
@@ -383,7 +383,7 @@ CREATE TRIGGER sana_purchase_invoice_line_immutable BEFORE UPDATE OR DELETE ON s
 -- source_id and party/ledger scope in the same transaction.
 
 CREATE OR REPLACE FUNCTION sana_validate_invoice_party_role()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE required_role VARCHAR(16);
 BEGIN
   required_role := CASE WHEN TG_TABLE_NAME='sana_sales_invoice' THEN 'customer' ELSE 'supplier' END;
@@ -398,7 +398,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_sales_invoice_party_role ON sana_sales_invoice;
 CREATE TRIGGER sana_sales_invoice_party_role BEFORE INSERT OR UPDATE OF customer_party_id,business_instance_id
  ON sana_sales_invoice FOR EACH ROW EXECUTE FUNCTION sana_validate_invoice_party_role();
@@ -407,7 +407,7 @@ CREATE TRIGGER sana_purchase_invoice_party_role BEFORE INSERT OR UPDATE OF suppl
  ON sana_purchase_invoice FOR EACH ROW EXECUTE FUNCTION sana_validate_invoice_party_role();
 
 CREATE OR REPLACE FUNCTION sana_validate_product_supplier_role()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM sana_party_role r
@@ -419,7 +419,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_product_supplier_role_guard ON sana_product_supplier;
 CREATE TRIGGER sana_product_supplier_role_guard BEFORE INSERT OR UPDATE
  ON sana_product_supplier FOR EACH ROW EXECUTE FUNCTION sana_validate_product_supplier_role();

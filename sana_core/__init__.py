@@ -5,7 +5,7 @@ from .repositories import (
     AccessRepository, BusinessRepository, BusinessUnitRepository,
     LedgerRepository, PartyRepository, RepositoryError,
 )
-from .trade_repositories import (
+from .invoice_workflows import (\n    InvoiceLineInput, InvoicePostingService, InvoiceWorkflowError, PostedInvoice,\n)\nfrom .trade_repositories import (
     InventoryRepository, PartyRoleRepository, ProductRepository,
     ProductRecord, StockBalanceRecord, TradeRepositoryError,
 )
@@ -15,5 +15,5 @@ __all__ = [
     "AccessRepository", "BusinessRepository", "BusinessUnitRepository",
     "LedgerRepository", "PartyRepository", "RepositoryError",
     "InventoryRepository", "PartyRoleRepository", "ProductRepository",
-    "ProductRecord", "StockBalanceRecord", "TradeRepositoryError",
+    "ProductRecord", "StockBalanceRecord", "TradeRepositoryError",\n    "InvoiceLineInput", "InvoicePostingService", "InvoiceWorkflowError", "PostedInvoice",
 ]

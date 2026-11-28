@@ -40,14 +40,15 @@ class ChequeTreasuryService:
     def __init__(self, connection_factory: Callable[[], object]):
         self._connection_factory = connection_factory
 
-    def receive(self, receipt: ChequeReceipt, *, actor_user_id: Optional[UUID] = None) -> UUID:
+    def receive(self, receipt: ChequeReceipt, *, actor_user_id: Optional[UUID] = None, connection=None) -> UUID:
         if receipt.amount_minor <= 0 or type(receipt.amount_minor) is not int:
             raise TreasuryError("Cheque amount must be a positive integer in minor units.")
         if not receipt.cheque_number.strip() or len(receipt.currency) != 3:
             raise TreasuryError("Cheque number and three-letter currency are required.")
         if receipt.due_date is None:
             raise TreasuryError("Cheque due date is required.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE",
@@ -86,23 +87,27 @@ class ChequeTreasuryService:
                 (str(cheque_id), str(receipt.received_from_party_id),
                  receipt.amount_minor, receipt.currency.upper(),
                  receipt.memo, str(actor_user_id) if actor_user_id else None))
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return cheque_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
 
     def allocate(self, *, cheque_id: UUID, obligation_type: str,
                  obligation_id: UUID, allocated_minor: int,
-                 created_by: Optional[UUID] = None) -> UUID:
+                 created_by: Optional[UUID] = None, connection=None) -> UUID:
         """Optionally earmark all/part of a cheque after it has entered custody."""
         if type(allocated_minor) is not int or allocated_minor <= 0:
             raise TreasuryError("Allocation must be a positive integer in minor units.")
         if not obligation_type or len(obligation_type) > 60:
             raise TreasuryError("A valid obligation type is required.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("""SELECT ledger_id,amount_minor,currency,status
@@ -127,20 +132,23 @@ class ChequeTreasuryService:
                  allocated_minor, currency,
                  str(created_by) if created_by else None))
             allocation_id = UUID(str(cur.fetchone()[0]))
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return allocation_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
 
     def change_custody(self, *, cheque_id: UUID, new_holder_type: str,
                        new_holder_party_id: Optional[UUID] = None,
                        event_type: str = "custody_transfer",
                        reference_no: Optional[str] = None,
                        notes: Optional[str] = None,
-                       actor_user_id: Optional[UUID] = None) -> None:
+                       actor_user_id: Optional[UUID] = None, connection=None) -> None:
         """Record an endorsement/deposit/return or custody hand-off."""
         allowed = {
             "custody_transfer": ({"in_custody", "endorsed"}, {"business", "supplier", "customer", "employee", "other"}),
@@ -153,7 +161,8 @@ class ChequeTreasuryService:
         }
         if event_type not in allowed or new_holder_type not in allowed[event_type][1]:
             raise TreasuryError("Unsupported cheque custody transition.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("""SELECT ledger_id,amount_minor,currency,status,current_holder_type,
@@ -188,9 +197,12 @@ class ChequeTreasuryService:
                  str(new_holder_party_id) if new_holder_party_id else None,
                  int(amount), currency, reference_no, notes,
                  str(actor_user_id) if actor_user_id else None))
-            conn.commit()
+            if owns_connection:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()

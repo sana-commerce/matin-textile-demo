@@ -127,6 +127,21 @@ class FXSettlementService:
                 return PostedFXSettlement(UUID(str(prior[0])),
                     UUID(str(prior[2])), UUID(str(journals[0])), UUID(str(journals[1])), result)
 
+            # Match JournalPostingService lock order to avoid deadlocks with period close:
+            # fiscal period first, then ledger, then the open-item obligation.
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(cash_transaction.fiscal_period_id), str(ledger_id)))
+            period = cur.fetchone()
+            if period is None or period[0] != "open":
+                raise FXSettlementServiceError("An open fiscal period in this ledger is required.")
+            if not (period[1] <= cash_transaction.effective_date <= period[2]):
+                raise FXSettlementServiceError("FX settlement date is outside the selected fiscal period.")
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE", (str(ledger_id),))
+            ledger_status = cur.fetchone()
+            if ledger_status is None or ledger_status[0] != "open":
+                raise FXSettlementServiceError("An open ledger is required.")
+
             cur.execute("""SELECT o.party_id,o.direction,o.currency,o.amount_minor,o.settled_minor,
                                   o.base_currency,o.amount_base_minor,o.open_base_carrying_minor,
                                   o.currency_minor_unit_digits,o.base_currency_minor_unit_digits,

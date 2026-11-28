@@ -7,12 +7,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Callable, Optional
 from uuid import UUID, uuid4
 
 from .account_mappings import LedgerAccountMappingService
 from .cash import CashTransaction, CashTransactionService
 from .posting import JournalLine, JournalPostingService
+from .currency import convert_minor_units, CurrencyAmountError
 
 
 class CustomerAdvanceError(ValueError):
@@ -34,6 +36,8 @@ class CustomerAdvanceReceipt:
     created_by: Optional[UUID] = None
     memo: Optional[str] = None
     exchange_rate: Optional[str] = None
+    exchange_rate_id: Optional[UUID] = None
+    rounding_mode: str = "ROUND_HALF_UP"
 
 
 class CustomerAdvanceService:
@@ -55,6 +59,8 @@ class CustomerAdvanceService:
             raise CustomerAdvanceError("Base-currency amount must be a positive integer.")
         if len(item.currency) != 3 or not item.description.strip():
             raise CustomerAdvanceError("Currency and receipt description are required.")
+        if item.rounding_mode not in ("ROUND_HALF_UP", "ROUND_HALF_EVEN", "ROUND_DOWN"):
+            raise CustomerAdvanceError("A supported FX rounding mode is required.")
         if not item.idempotency_key or len(item.idempotency_key) > 112:
             raise CustomerAdvanceError("A stable idempotency key is required.")
 
@@ -67,14 +73,57 @@ class CustomerAdvanceService:
             ledger = cur.fetchone()
             if ledger is None or ledger[0] != "open":
                 raise CustomerAdvanceError("An open ledger is required.")
+            business_id = str(ledger[2])
+            base_currency = str(ledger[1]).strip().upper()
+            currency = item.currency.strip().upper()
+            if currency == base_currency:
+                if item.exchange_rate_id is not None:
+                    raise CustomerAdvanceError("Base-currency advance must not reference an FX rate.")
+                rate = Decimal("1")
+                rate_id = None
+                if item.base_amount_minor != item.amount_minor:
+                    raise CustomerAdvanceError("Base-currency advance must have a 1:1 carrying amount.")
+                currency_digits = base_digits = None
+            else:
+                if item.exchange_rate_id is None:
+                    raise CustomerAdvanceError("Foreign-currency advance requires an approved exchange-rate ID.")
+                cur.execute("""SELECT fc.minor_unit_digits,bc.minor_unit_digits,bcurr.is_enabled,er.rate
+                               FROM sana_currency fc
+                               JOIN sana_currency bc ON bc.code=%s AND bc.is_active=true
+                               LEFT JOIN sana_business_currency bcurr
+                                 ON bcurr.business_instance_id=%s AND bcurr.currency_code=fc.code
+                               LEFT JOIN sana_exchange_rate er
+                                 ON er.id=%s AND er.business_instance_id=%s
+                                AND er.base_currency=fc.code AND er.quote_currency=bc.code
+                                AND er.status='approved'
+                                AND er.effective_at < (%s + INTERVAL '1 day')
+                               WHERE fc.code=%s AND fc.is_active=true""",
+                            (base_currency,business_id,str(item.exchange_rate_id),business_id,
+                             item.effective_date,currency))
+                fx_row = cur.fetchone()
+                if fx_row is None or not fx_row[2] or fx_row[3] is None:
+                    raise CustomerAdvanceError("Foreign-currency advance requires an approved, effective rate for enabled currencies.")
+                currency_digits,base_digits = int(fx_row[0]),int(fx_row[1])
+                rate = Decimal(str(fx_row[3]))
+                rate_id = item.exchange_rate_id
+                try:
+                    expected_base = convert_minor_units(
+                        item.amount_minor,currency_digits,base_digits,rate,
+                        rounding=item.rounding_mode)
+                except CurrencyAmountError as exc:
+                    raise CustomerAdvanceError(f"Advance FX conversion failed: {exc}") from exc
+                if expected_base != item.base_amount_minor:
+                    raise CustomerAdvanceError("Advance base amount does not match its approved FX rate and rounding policy.")
+
             cur.execute("""SELECT business_instance_id,is_active FROM sana_party
                            WHERE id=%s FOR UPDATE""", (str(item.party_id),))
             party = cur.fetchone()
-            if party is None or not party[1] or str(party[0]) != str(ledger[2]):
+            if party is None or not party[1] or str(party[0]) != business_id:
                 raise CustomerAdvanceError("An active customer party in this business instance is required.")
 
             cur.execute("""SELECT id,cash_transaction_id,receipt_journal_id,party_id,
-                                  amount_minor,currency,effective_date
+                                  amount_minor,currency,effective_date,exchange_rate_id,
+                                  exchange_rate,rounding_mode
                            FROM sana_customer_advance
                            WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
                         (str(item.ledger_id), item.idempotency_key))
@@ -82,8 +131,11 @@ class CustomerAdvanceService:
             if prior:
                 same = (str(prior[3]) == str(item.party_id)
                         and int(prior[4]) == item.amount_minor
-                        and str(prior[5]).strip().upper() == item.currency.upper()
-                        and prior[6] == item.effective_date)
+                        and str(prior[5]).strip().upper() == currency
+                        and prior[6] == item.effective_date
+                        and (str(prior[7]) if prior[7] else None) == (str(rate_id) if rate_id else None)
+                        and Decimal(str(prior[8] or 1)) == rate
+                        and (prior[9] or "ROUND_HALF_UP") == item.rounding_mode)
                 if not same:
                     raise CustomerAdvanceError("Idempotency key was used for a different customer advance.")
                 if owns:
@@ -100,7 +152,7 @@ class CustomerAdvanceService:
                 direction="I",
                 amount_minor=item.amount_minor,
                 base_amount_minor=item.base_amount_minor,
-                currency=item.currency.upper(),
+                currency=currency,
                 effective_date=item.effective_date,
                 description=item.description,
                 idempotency_key="advance:" + item.idempotency_key,
@@ -109,19 +161,22 @@ class CustomerAdvanceService:
                 counterparty_party_id=item.party_id,
                 created_by=item.created_by,
                 memo=item.memo,
-                exchange_rate=item.exchange_rate,
+                exchange_rate=format(rate, ".12f"),
             )
             cash_id, journal_id = self._cash.record(cash_item, connection=conn)
             cur.execute("""INSERT INTO sana_customer_advance
                 (ledger_id,party_id,cash_transaction_id,receipt_journal_id,currency,
                  amount_minor,base_currency,amount_base_minor,
-                 effective_date,idempotency_key,created_by)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                 effective_date,idempotency_key,created_by,exchange_rate_id,
+                 exchange_rate,rounding_mode,currency_minor_unit_digits,base_currency_minor_unit_digits)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 RETURNING id""",
                 (str(item.ledger_id),str(item.party_id),str(cash_id),str(journal_id),
                  item.currency.upper(),item.amount_minor,
-                 str(ledger[1]).strip().upper(),item.base_amount_minor,item.effective_date,
-                 item.idempotency_key,str(item.created_by) if item.created_by else None))
+                 base_currency,item.base_amount_minor,item.effective_date,
+                 item.idempotency_key,str(item.created_by) if item.created_by else None,
+                 str(rate_id) if rate_id else None,format(rate,".12f"),item.rounding_mode,
+                 currency_digits,base_digits))
             row = cur.fetchone()
             if row is None:
                 raise CustomerAdvanceError("Customer advance subledger record could not be created.")

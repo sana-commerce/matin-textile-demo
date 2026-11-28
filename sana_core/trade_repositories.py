@@ -460,7 +460,15 @@ class InventoryRepository:
                     (scope, idempotency_key))
                 replay = cur.fetchone()
                 if replay:
-                    return UUID(str(replay[0]))
+                    return self.record_movement(
+                        connection, context, product_id=UUID(str(reservation[0])),
+                        variant_id=UUID(str(reservation[1])) if reservation[1] else None,
+                        warehouse_id=UUID(str(reservation[2])), movement_type="issue",
+                        quantity=Decimal(str(reservation[3])), unit_code=reservation[4],
+                        source_module=reservation[5], source_type=reservation[6],
+                        source_id=UUID(str(reservation[7])),
+                        source_line_id=UUID(str(reservation[8])) if reservation[8] else None,
+                        idempotency_key=idempotency_key)
                 raise TradeRepositoryError("Fulfilled reservation has no matching issue movement.")
             if reservation[9] != "active":
                 raise TradeRepositoryError("Only an active reservation can be fulfilled.")

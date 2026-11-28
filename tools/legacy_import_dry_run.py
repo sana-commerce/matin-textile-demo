@@ -28,8 +28,11 @@ def main(argv=None) -> int:
     if not source.is_file():
         parser.error(f"SQLite source file does not exist: {source}")
     uri = source.as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as connection:
+    connection = sqlite3.connect(uri, uri=True)
+    try:
         report = inspect_legacy_sqlite(connection)
+    finally:
+        connection.close()
     print(json.dumps(asdict(report), ensure_ascii=False, indent=2,
                      default=_json_default))
     return 0 if report.ready_for_mapping_design else 2

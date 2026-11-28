@@ -75,13 +75,13 @@ class FXSettlementReversalService:
                 expected=(str(settlement_id),str(refund_transaction.currency).upper(),
                           refund_transaction.amount_minor,refund_transaction.effective_date,
                           str(refund_exchange_rate_id) if refund_exchange_rate_id else None,
-                          obligation_amount_minor,reason.strip())
+                          obligation_amount_minor,reason.strip(),rounding_mode)
                 cur.execute("""SELECT original_fx_settlement_id,refund_currency,refund_amount_minor,
-                                      effective_date,refund_exchange_rate_id,obligation_amount_minor,reason
+                                      effective_date,refund_exchange_rate_id,obligation_amount_minor,reason,rounding_mode
                                FROM sana_fx_settlement_reversal WHERE id=%s""",(str(prior[0]),))
                 row=cur.fetchone()
                 actual=(str(row[0]),str(row[1]).strip().upper(),int(row[2]),row[3],
-                        str(row[4]) if row[4] else None,int(row[5]),str(row[6]))
+                        str(row[4]) if row[4] else None,int(row[5]),str(row[6]),row[7])
                 if actual!=expected:
                     raise FXReversalError("Idempotency key was already used for a different FX reversal.")
                 cur.execute("""SELECT financial_account_id,direction,amount_minor,currency,effective_date,

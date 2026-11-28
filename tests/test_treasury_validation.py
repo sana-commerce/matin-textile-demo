@@ -203,5 +203,62 @@ class ChequeReceiptIdempotencyTests(unittest.TestCase):
         with self.assertRaises(TreasuryError):
             service.receive(item)
 
+
+class ChequeDepositBankAccountTests(unittest.TestCase):
+    def setUp(self):
+        self.ledger, self.cheque, self.bank_account = uuid4(), uuid4(), uuid4()
+        self.service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+
+    def test_deposit_requires_active_same_ledger_bank_account_and_persists_it(self):
+        conn = FakeConnection([
+            (self.ledger, 10000, "IRR", "in_custody", "business", None, None),
+            ("IRR",),
+        ])
+        self.service.change_custody(
+            cheque_id=self.cheque, new_holder_type="bank", event_type="deposited",
+            bank_financial_account_id=self.bank_account, connection=conn,
+        )
+        update = next(params for sql, params in conn.fake_cursor.statements
+                      if "deposit_financial_account_id=%s" in sql)
+        self.assertEqual(update[-2], str(self.bank_account))
+
+    def test_deposit_rejects_missing_bank_account(self):
+        conn = FakeConnection([
+            (self.ledger, 10000, "IRR", "in_custody", "business", None, None),
+        ])
+        with self.assertRaises(TreasuryError):
+            self.service.change_custody(
+                cheque_id=self.cheque, new_holder_type="bank", event_type="deposited",
+                connection=conn,
+            )
+        self.assertFalse(any("UPDATE sana_cheque" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
+    def test_deposit_rejects_inactive_or_non_bank_account(self):
+        conn = FakeConnection([
+            (self.ledger, 10000, "IRR", "in_custody", "business", None, None),
+            None,
+        ])
+        with self.assertRaises(TreasuryError):
+            self.service.change_custody(
+                cheque_id=self.cheque, new_holder_type="bank", event_type="deposited",
+                bank_financial_account_id=self.bank_account, connection=conn,
+            )
+        self.assertFalse(any("UPDATE sana_cheque" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
+    def test_deposit_rejects_currency_mismatch(self):
+        conn = FakeConnection([
+            (self.ledger, 10000, "IRR", "in_custody", "business", None, None),
+            ("USD",),
+        ])
+        with self.assertRaises(TreasuryError):
+            self.service.change_custody(
+                cheque_id=self.cheque, new_holder_type="bank", event_type="deposited",
+                bank_financial_account_id=self.bank_account, connection=conn,
+            )
+        self.assertFalse(any("UPDATE sana_cheque" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
 if __name__ == "__main__":
     unittest.main()

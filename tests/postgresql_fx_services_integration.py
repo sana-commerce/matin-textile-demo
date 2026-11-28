@@ -14,6 +14,7 @@ from sana_accounting.cash import CashTransaction, CashTransactionService
 from sana_accounting.fx_settlement_service import FXSettlementService
 from sana_accounting.fx_revaluation_service import FXRevaluationService
 from sana_accounting.fx_reversals import FXSettlementReversalService
+from sana_accounting.fx_reconciliation import FXControlReconciliationService
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.obligations import ObligationService
 from sana_accounting.posting import JournalPostingService
@@ -165,8 +166,17 @@ def main() -> None:
                         (str(obligation_id),))
             settled, open_base = cur.fetchone()
             assert int(settled)==0 and int(open_base)==4250000, (settled,open_base)
+
+        reconciliation = FXControlReconciliationService(lambda: None).reconcile(
+            ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),
+            connection=conn,
+        )
+        assert reconciliation.passed, reconciliation
+        assert reconciliation.missing_base_snapshots == 0
+        assert all(row.difference_minor == 0 for row in reconciliation.currency_checks)
+        assert all(row.difference_minor == 0 for row in reconciliation.base_checks)
         conn.commit()
-        print("SANA Python FX settlement, revaluation, reversal and idempotency services passed")
+        print("SANA Python FX settlement, revaluation, reversal, reconciliation and idempotency services passed")
     except Exception:
         conn.rollback()
         raise

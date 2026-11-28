@@ -17,6 +17,9 @@ from sana_accounting.fx_reversals import FXSettlementReversalService
 from sana_accounting.fx_revaluation_reversals import FXRevaluationReversalService
 from sana_accounting.fx_reconciliation import FXControlReconciliationService
 from sana_accounting.period_close import FiscalPeriodCloseError, FiscalPeriodCloseService
+from sana_accounting.period_close_approval import (
+    FiscalPeriodCloseApprovalService, FiscalPeriodCloseApprovalError,
+)
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.obligations import ObligationService
 from sana_accounting.posting import JournalLine, JournalPostingService

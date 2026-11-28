@@ -176,19 +176,21 @@ class CashTransactionService:
                  str(item.created_by) if item.created_by else None))
             journal_id = UUID(str(cur.fetchone()[0]))
             if item.direction == "I":
-                lines = ((cash_gl_id,item.amount_minor,0,item.base_amount_minor,0,"Cash/bank receipt"),
-                         (str(item.counter_account_id),0,item.amount_minor,0,item.base_amount_minor,item.description))
+                lines = ((cash_gl_id,item.amount_minor,0,item.base_amount_minor,0,"Cash/bank receipt",None),
+                         (str(item.counter_account_id),0,item.amount_minor,0,item.base_amount_minor,item.description,
+                          str(item.counterparty_party_id) if item.counterparty_party_id else None))
             else:
-                lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment"),
-                         (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description))
+                lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment",None),
+                         (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description,
+                          str(item.counterparty_party_id) if item.counterparty_party_id else None))
             rate = (format(Decimal(str(item.exchange_rate)), ".12f") if item.exchange_rate is not None
                     else format(Decimal(item.base_amount_minor) / Decimal(item.amount_minor), ".10f"))
-            for n,(account_id,debit,credit,base_debit,base_credit,memo) in enumerate(lines,1):
+            for n,(account_id,debit,credit,base_debit,base_credit,memo,party_id) in enumerate(lines,1):
                 cur.execute("""INSERT INTO sana_journal_line
-                    (journal_id,line_no,account_id,currency,debit_minor,credit_minor,
+                    (journal_id,line_no,account_id,party_id,currency,debit_minor,credit_minor,
                      base_debit_minor,base_credit_minor,exchange_rate,memo)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (str(journal_id),n,account_id,item.currency.upper(),debit,credit,
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (str(journal_id),n,account_id,party_id,item.currency.upper(),debit,credit,
                      base_debit,base_credit,rate,memo))
             cur.execute("""UPDATE sana_journal SET status='posted',posted_by=%s,posted_at=now()
                            WHERE id=%s AND status='draft'""",

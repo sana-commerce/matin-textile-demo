@@ -4,6 +4,7 @@ from .treasury import ChequeReceipt, ChequeTreasuryService, TreasuryError
 from .cash import CashTransaction, CashTransactionError, CashTransactionService
 from .obligations import Obligation, ObligationError, ObligationService, SettlementService
 from .parties import Party, PartyError, PartyService
+from .invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -11,4 +12,5 @@ __all__ = [
     "CashTransaction", "CashTransactionError", "CashTransactionService",
     "Obligation", "ObligationError", "ObligationService", "SettlementService",
     "Party", "PartyError", "PartyService",
+    "InvoiceObligationAdapter", "InvoiceObligationSource",
 ]

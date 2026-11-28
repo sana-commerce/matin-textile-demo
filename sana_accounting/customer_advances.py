@@ -8,10 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from typing import Callable, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .account_mappings import LedgerAccountMappingService
 from .cash import CashTransaction, CashTransactionService
+from .posting import JournalLine, JournalPostingService
 
 
 class CustomerAdvanceError(ValueError):
@@ -40,10 +41,12 @@ class CustomerAdvanceService:
 
     def __init__(self, connection_factory: Callable[[], object],
                  cash: CashTransactionService,
-                 mappings: LedgerAccountMappingService):
+                 mappings: LedgerAccountMappingService,
+                 journals: Optional[JournalPostingService] = None):
         self._connection_factory = connection_factory
         self._cash = cash
         self._mappings = mappings
+        self._journals = journals
 
     def receive(self, item: CustomerAdvanceReceipt, *, connection=None) -> tuple[UUID, UUID]:
         if type(item.amount_minor) is not int or item.amount_minor <= 0:
@@ -133,17 +136,127 @@ class CustomerAdvanceService:
             if owns:
                 conn.close()
 
+
+    def apply_to_obligation(self, *, ledger_id: UUID, advance_id: UUID,
+                            obligation_id: UUID, amount_minor: int,
+                            fiscal_period_id: UUID, effective_date: date,
+                            journal_no: int, idempotency_key: str,
+                            created_by: Optional[UUID] = None,
+                            connection=None) -> tuple[UUID, UUID]:
+        """Apply a base-currency advance to an open receivable without cash movement."""
+        if self._journals is None:
+            raise CustomerAdvanceError("A journal posting service is required.")
+        if type(amount_minor) is not int or amount_minor <= 0:
+            raise CustomerAdvanceError("Application amount must be a positive integer.")
+        if not idempotency_key or len(idempotency_key) > 120:
+            raise CustomerAdvanceError("A stable application idempotency key is required.")
+        owns = connection is None
+        conn = connection if connection is not None else self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE",
+                        (str(ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[0] != "open":
+                raise CustomerAdvanceError("An open ledger is required.")
+            base = str(ledger[1]).strip().upper()
+            cur.execute("""SELECT id,party_id,currency,amount_minor,base_currency
+                           FROM sana_customer_advance WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(advance_id), str(ledger_id)))
+            advance = cur.fetchone()
+            if advance is None:
+                raise CustomerAdvanceError("Advance receipt was not found in this ledger.")
+            party_id, currency = UUID(str(advance[1])), str(advance[2]).strip().upper()
+            if currency != base or str(advance[4]).strip().upper() != base:
+                raise CustomerAdvanceError("Foreign-currency advance applications require the FX workflow.")
+            cur.execute("""SELECT party_id,direction,currency,amount_minor,settled_minor,status,
+                                  base_currency,open_base_carrying_minor
+                           FROM sana_obligation WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(obligation_id), str(ledger_id)))
+            obligation = cur.fetchone()
+            if obligation is None:
+                raise CustomerAdvanceError("Receivable obligation was not found in this ledger.")
+            if str(obligation[0]) != str(party_id) or obligation[1] != "receivable":
+                raise CustomerAdvanceError("Advance and receivable must belong to the same customer.")
+            if str(obligation[2]).strip().upper() != currency:
+                raise CustomerAdvanceError("Advance and receivable currencies must match.")
+            if obligation[5] not in ("open", "partially_settled"):
+                raise CustomerAdvanceError("Only open receivables can receive an application.")
+            if str(obligation[6]).strip().upper() != base or obligation[7] is None:
+                raise CustomerAdvanceError("Receivable has no valid base-currency carrying snapshot.")
+            cur.execute("""SELECT id,journal_id,advance_id,obligation_id,amount_minor
+                           FROM sana_customer_advance_application
+                           WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
+                        (str(ledger_id), idempotency_key))
+            prior = cur.fetchone()
+            if prior:
+                expected = (str(advance_id), str(obligation_id), amount_minor)
+                actual = (str(prior[2]), str(prior[3]), int(prior[4]))
+                if actual != expected:
+                    raise CustomerAdvanceError("Application idempotency key was used for different data.")
+                if owns: conn.commit()
+                return UUID(str(prior[0])), UUID(str(prior[1]))
+            cur.execute("""SELECT COALESCE(SUM(amount_minor),0)
+                           FROM sana_customer_advance_application WHERE advance_id=%s""",
+                        (str(advance_id),))
+            available = int(advance[3]) - int(cur.fetchone()[0])
+            open_amount = int(obligation[3]) - int(obligation[4])
+            if amount_minor > available or amount_minor > open_amount:
+                raise CustomerAdvanceError("Application exceeds the available advance or receivable balance.")
+            mappings = self._mappings.get_required_mappings(
+                ledger_id=ledger_id, mapping_codes=("customer_advances", "accounts_receivable"),
+                connection=conn)
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger_id),))
+            if journal_no != int(cur.fetchone()[0]):
+                raise CustomerAdvanceError("Journal number is stale; retry with the next ledger number.")
+            application_id = uuid4()
+            lines = (
+                JournalLine(account_id=mappings["customer_advances"], party_id=party_id,
+                            currency=currency, debit_minor=amount_minor,
+                            base_debit_minor=amount_minor, memo="Apply customer advance liability"),
+                JournalLine(account_id=mappings["accounts_receivable"], party_id=party_id,
+                            currency=currency, credit_minor=amount_minor,
+                            base_credit_minor=amount_minor, memo="Settle customer receivable"),
+            )
+            journal_id = self._journals.post(
+                ledger_id=ledger_id, fiscal_period_id=fiscal_period_id, journal_no=journal_no,
+                journal_date=effective_date, source_module="accounting",
+                source_type="customer_advance_application", source_id=application_id,
+                description="Customer advance applied to receivable", lines=lines,
+                idempotency_key="advance-apply:" + idempotency_key,
+                created_by=created_by, connection=conn)
+            cur.execute("""INSERT INTO sana_customer_advance_application
+                (id,ledger_id,advance_id,obligation_id,party_id,journal_id,currency,
+                 amount_minor,base_amount_minor,effective_date,idempotency_key,created_by)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (str(application_id),str(ledger_id),str(advance_id),str(obligation_id),
+                 str(party_id),str(journal_id),currency,amount_minor,amount_minor,
+                 effective_date,idempotency_key,str(created_by) if created_by else None))
+            row = cur.fetchone()
+            if row is None:
+                raise CustomerAdvanceError("Advance application could not be persisted.")
+            if owns: conn.commit()
+            return UUID(str(row[0])), journal_id
+        except Exception:
+            if owns: conn.rollback()
+            raise
+        finally:
+            if owns: conn.close()
+
     def get_open_balance(self, *, ledger_id: UUID, party_id: UUID,
                          currency: str, connection=None) -> int:
         owns = connection is None
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
-            cur.execute("""SELECT COALESCE(SUM(amount_minor),0)
-                           FROM sana_customer_advance
-                           WHERE ledger_id=%s AND party_id=%s AND currency=%s
-                             """,
-                        (str(ledger_id),str(party_id),currency.upper()))
+            cur.execute("""SELECT
+                             COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance
+                               WHERE ledger_id=%s AND party_id=%s AND currency=%s),0)
+                             - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_application
+                               WHERE ledger_id=%s AND party_id=%s AND currency=%s),0)""",
+                        (str(ledger_id),str(party_id),currency.upper(),
+                         str(ledger_id),str(party_id),currency.upper()))
             value = int(cur.fetchone()[0])
             if owns:
                 conn.commit()

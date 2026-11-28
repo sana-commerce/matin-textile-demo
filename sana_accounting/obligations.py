@@ -21,6 +21,7 @@ class Obligation:
     due_date: Optional[date] = None
     document_id: Optional[UUID] = None
     document_number: Optional[str] = None
+    source_module: str = "manual"
 
 class ObligationService:
     def __init__(self, connection_factory: Callable[[], object]):
@@ -33,6 +34,8 @@ class ObligationService:
             raise ObligationError("Amount must be a positive integer in minor units.")
         if len(item.currency) != 3 or not item.description.strip() or not item.document_type.strip():
             raise ObligationError("Currency, document type and description are required.")
+        if not item.source_module.strip() or len(item.source_module) > 40:
+            raise ObligationError("A valid source module is required.")
         conn = self._connection_factory()
         try:
             cur = conn.cursor()
@@ -41,27 +44,60 @@ class ObligationService:
             ledger = cur.fetchone()
             if ledger is None or ledger[1] != "open":
                 raise ObligationError("An open ledger is required.")
-            cur.execute("""SELECT business_instance_id,is_active FROM sana_party WHERE id=%s FOR UPDATE""",
+            cur.execute("SELECT business_instance_id,is_active FROM sana_party WHERE id=%s FOR UPDATE",
                         (str(item.party_id),))
             party = cur.fetchone()
             if party is None or not party[1] or str(party[0]) != str(ledger[0]):
                 raise ObligationError("Party must be active and belong to the same business instance.")
+
             if item.document_id:
-                cur.execute("""SELECT id FROM sana_obligation
-                               WHERE ledger_id=%s AND direction=%s AND document_type=%s AND document_id=%s""",
-                            (str(item.ledger_id),item.direction,item.document_type,str(item.document_id)))
-                existing=cur.fetchone()
+                cur.execute("""SELECT id,party_id,amount_minor,currency,issue_date,due_date
+                               FROM sana_obligation
+                               WHERE ledger_id=%s AND source_module=%s AND direction=%s
+                                 AND document_type=%s AND document_id=%s FOR UPDATE""",
+                            (str(item.ledger_id),item.source_module,item.direction,
+                             item.document_type,str(item.document_id)))
+                existing = cur.fetchone()
                 if existing:
+                    same = (str(existing[1]) == str(item.party_id)
+                            and int(existing[2]) == item.amount_minor
+                            and str(existing[3]).strip().upper() == item.currency.upper()
+                            and existing[4] == item.issue_date and existing[5] == item.due_date)
+                    if not same:
+                        raise ObligationError("The source document already has a different obligation snapshot.")
                     conn.commit()
                     return UUID(str(existing[0]))
+
             cur.execute("""INSERT INTO sana_obligation
                 (ledger_id,party_id,direction,document_type,document_id,document_number,
-                 description,issue_date,due_date,currency,amount_minor)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                 description,issue_date,due_date,currency,amount_minor,source_module)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (ledger_id,source_module,direction,document_type,document_id)
+                    WHERE document_id IS NOT NULL DO NOTHING
+                RETURNING id""",
                 (str(item.ledger_id),str(item.party_id),item.direction,item.document_type,
                  str(item.document_id) if item.document_id else None,item.document_number,
-                 item.description,item.issue_date,item.due_date,item.currency.upper(),item.amount_minor))
-            obligation_id=UUID(str(cur.fetchone()[0]))
+                 item.description,item.issue_date,item.due_date,item.currency.upper(),
+                 item.amount_minor,item.source_module))
+            inserted = cur.fetchone()
+            if inserted:
+                obligation_id = UUID(str(inserted[0]))
+            elif item.document_id:
+                cur.execute("""SELECT id,party_id,amount_minor,currency,issue_date,due_date
+                               FROM sana_obligation
+                               WHERE ledger_id=%s AND source_module=%s AND direction=%s
+                                 AND document_type=%s AND document_id=%s FOR UPDATE""",
+                            (str(item.ledger_id),item.source_module,item.direction,
+                             item.document_type,str(item.document_id)))
+                existing = cur.fetchone()
+                if (existing is None or str(existing[1]) != str(item.party_id)
+                    or int(existing[2]) != item.amount_minor
+                    or str(existing[3]).strip().upper() != item.currency.upper()
+                    or existing[4] != item.issue_date or existing[5] != item.due_date):
+                    raise ObligationError("Concurrent source-document creation conflicted with a different snapshot.")
+                obligation_id = UUID(str(existing[0]))
+            else:
+                raise ObligationError("Obligation could not be created.")
             conn.commit()
             return obligation_id
         except Exception:

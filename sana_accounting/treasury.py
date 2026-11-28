@@ -100,24 +100,72 @@ class ChequeTreasuryService:
 
     def allocate(self, *, cheque_id: UUID, obligation_type: str,
                  obligation_id: UUID, allocated_minor: int,
+                 idempotency_key: str,
                  created_by: Optional[UUID] = None, connection=None) -> UUID:
-        """Optionally earmark all/part of a cheque after it has entered custody."""
+        """Idempotently earmark all/part of a cheque after it enters custody.
+
+        Earmarking is not settlement: the obligation balance remains unchanged
+        until a separate cleared-cash settlement is recorded.
+        """
         if type(allocated_minor) is not int or allocated_minor <= 0:
             raise TreasuryError("Allocation must be a positive integer in minor units.")
-        if not obligation_type or len(obligation_type) > 60:
-            raise TreasuryError("A valid obligation type is required.")
+        if obligation_type not in ("receivable", "payable"):
+            raise TreasuryError("Cheque allocation must target a receivable or payable.")
+        if not idempotency_key or len(idempotency_key) > 120:
+            raise TreasuryError("A stable cheque-allocation idempotency key is required.")
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
+            # Lock the cheque first so concurrent allocation attempts serialize.
             cur.execute("""SELECT ledger_id,amount_minor,currency,status
                            FROM sana_cheque WHERE id=%s FOR UPDATE""", (str(cheque_id),))
             cheque = cur.fetchone()
             if cheque is None:
                 raise TreasuryError("Cheque does not exist.")
             ledger_id, amount_minor, currency, status = cheque
+
+            # Idempotent replay is valid even if the cheque has since moved to the bank.
+            cur.execute(
+                """SELECT id,cheque_id,obligation_type,obligation_id,allocated_minor,currency
+                   FROM sana_cheque_allocation
+                   WHERE ledger_id=%s AND idempotency_key=%s""",
+                (str(ledger_id), idempotency_key),
+            )
+            prior = cur.fetchone()
+            if prior:
+                expected = (str(cheque_id), obligation_type, str(obligation_id),
+                            allocated_minor, str(currency).strip().upper())
+                actual = (str(prior[1]), prior[2], str(prior[3]), int(prior[4]),
+                          str(prior[5]).strip().upper())
+                if actual != expected:
+                    raise TreasuryError("Idempotency key was already used for a different cheque allocation.")
+                if owns_connection:
+                    conn.commit()
+                return UUID(str(prior[0]))
+
             if status not in ("in_custody", "endorsed"):
                 raise TreasuryError("Only a cheque still held by the business can be allocated.")
+
+            # Validate target scope explicitly; the database trigger independently
+            # enforces the same rule to protect non-service writes.
+            cur.execute(
+                """SELECT ledger_id,currency,direction,status
+                   FROM sana_obligation WHERE id=%s FOR UPDATE""",
+                (str(obligation_id),),
+            )
+            obligation = cur.fetchone()
+            if obligation is None:
+                raise TreasuryError("Target obligation does not exist.")
+            if str(obligation[0]) != str(ledger_id):
+                raise TreasuryError("Cheque and obligation must belong to the same ledger.")
+            if str(obligation[1]).strip().upper() != str(currency).strip().upper():
+                raise TreasuryError("Cheque and obligation currencies must match.")
+            if obligation[2] != obligation_type:
+                raise TreasuryError("Cheque allocation type must match the obligation direction.")
+            if obligation[3] not in ("open", "partially_settled"):
+                raise TreasuryError("Only open obligations can be earmarked.")
+
             cur.execute("""SELECT COALESCE(SUM(allocated_minor),0)
                            FROM sana_cheque_allocation WHERE cheque_id=%s""", (str(cheque_id),))
             already_allocated = int(cur.fetchone()[0])
@@ -126,12 +174,31 @@ class ChequeTreasuryService:
             cur.execute(
                 """INSERT INTO sana_cheque_allocation
                    (ledger_id,cheque_id,obligation_type,obligation_id,
-                    allocated_minor,currency,created_by)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    allocated_minor,currency,created_by,idempotency_key)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (ledger_id,idempotency_key) DO NOTHING
+                   RETURNING id""",
                 (str(ledger_id), str(cheque_id), obligation_type, str(obligation_id),
                  allocated_minor, currency,
-                 str(created_by) if created_by else None))
-            allocation_id = UUID(str(cur.fetchone()[0]))
+                 str(created_by) if created_by else None, idempotency_key))
+            inserted = cur.fetchone()
+            if inserted:
+                allocation_id = UUID(str(inserted[0]))
+            else:
+                cur.execute(
+                    """SELECT id,cheque_id,obligation_type,obligation_id,allocated_minor,currency
+                       FROM sana_cheque_allocation
+                       WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
+                    (str(ledger_id), idempotency_key),
+                )
+                prior = cur.fetchone()
+                expected = (str(cheque_id), obligation_type, str(obligation_id),
+                            allocated_minor, str(currency).strip().upper())
+                actual = (str(prior[1]), prior[2], str(prior[3]), int(prior[4]),
+                          str(prior[5]).strip().upper()) if prior else None
+                if actual != expected:
+                    raise TreasuryError("Idempotency key was already used for a different cheque allocation.")
+                allocation_id = UUID(str(prior[0]))
             if owns_connection:
                 conn.commit()
             return allocation_id

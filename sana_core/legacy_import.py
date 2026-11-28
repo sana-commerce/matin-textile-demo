@@ -14,7 +14,7 @@ from uuid import UUID
 
 from .context import BusinessContext
 from .legacy_import_reader import LegacySourceRecord
-from .repositories import RepositoryError, _scope
+from .repositories import AccessRepository, RepositoryError, _scope
 
 
 class LegacyImportError(RepositoryError):
@@ -113,6 +113,10 @@ class LegacyImportRepository:
     def approve(self, connection, context: BusinessContext, *, batch_id: UUID) -> None:
         if context.actor_user_id is None:
             raise LegacyImportError("An authenticated approving user is required.")
+        try:
+            AccessRepository().require_membership(connection, context)
+        except RepositoryError as exc:
+            raise LegacyImportError("An active business membership is required to approve an import.") from exc
         cur = self._cursor(connection)
         try:
             cur.execute(

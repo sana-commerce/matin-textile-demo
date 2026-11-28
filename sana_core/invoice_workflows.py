@@ -129,6 +129,15 @@ class InvoicePostingService:
             raise InvoiceWorkflowError("Invoice total does not reconcile to subtotal, discounts and tax.")
         if len(journal_lines) < 2:
             raise InvoiceWorkflowError("A balanced accounting journal is required to post an invoice.")
+        party_lines = [line for line in journal_lines
+                       if line.party_id == counterparty_party_id and line.currency.upper() == currency_code]
+        party_debit = sum(line.debit_minor for line in party_lines)
+        party_credit = sum(line.credit_minor for line in party_lines)
+        if source_module == "sales":
+            if party_debit != total or party_credit != 0:
+                raise InvoiceWorkflowError("Sales journal must debit the customer's receivable for the exact invoice total.")
+        elif party_credit != total or party_debit != 0:
+            raise InvoiceWorkflowError("Purchase journal must credit the supplier's payable for the exact invoice total.")
 
         scope = str(context.business_instance_id)
         cur = connection.cursor()

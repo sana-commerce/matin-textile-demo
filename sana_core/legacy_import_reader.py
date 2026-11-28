@@ -50,7 +50,10 @@ def iter_legacy_records(connection: sqlite3.Connection, table: str, *,
     previous_key: str | None = None
     try:
         connection.execute("PRAGMA query_only=ON")
-        cursor.execute(f'SELECT * FROM "{table}" ORDER BY id')
+        try:
+            cursor.execute(f'SELECT * FROM "{table}" ORDER BY id')
+        except sqlite3.Error:
+            raise LegacySourceReadError(f"Allowlisted legacy table {table} is unavailable or unreadable.") from None
         columns = [item[0] for item in cursor.description or ()]
         if "id" not in columns:
             raise LegacySourceReadError(f"Legacy table {table} has no id column.")

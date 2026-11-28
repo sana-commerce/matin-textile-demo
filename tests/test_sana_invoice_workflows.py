@@ -45,9 +45,9 @@ class InvoiceArithmeticTests(unittest.TestCase):
                         party_id=party),
             JournalLine(uuid4(), "IRR", credit_minor=1000, base_credit_minor=1000),
         ]
-        _validate_counterparty_journal("sales", party, "IRR", 1000, valid)
+        _validate_counterparty_journal("sales", party, "IRR", 1000, 1000, "1", valid)
         with self.assertRaises(InvoiceWorkflowError):
-            _validate_counterparty_journal("sales", party, "IRR", 999, valid)
+            _validate_counterparty_journal("sales", party, "IRR", 999, 1000, "1", valid)
 
     def test_purchase_journal_must_credit_supplier_payable_exactly(self):
         party = uuid4()
@@ -56,9 +56,29 @@ class InvoiceArithmeticTests(unittest.TestCase):
                         party_id=party),
             JournalLine(uuid4(), "IRR", debit_minor=2000, base_debit_minor=2000),
         ]
-        _validate_counterparty_journal("purchases", party, "IRR", 2000, valid)
+        _validate_counterparty_journal("purchases", party, "IRR", 2000, 2000, "1", valid)
         with self.assertRaises(InvoiceWorkflowError):
-            _validate_counterparty_journal("purchases", party, "IRR", 1999, valid)
+            _validate_counterparty_journal("purchases", party, "IRR", 1999, 2000, "1", valid)
+
+    def test_foreign_invoice_counterparty_must_match_transaction_and_base_totals(self):
+        party = uuid4()
+        lines = [
+            JournalLine(uuid4(), "USD", debit_minor=100, base_debit_minor=4200,
+                        exchange_rate="42", party_id=party),
+            JournalLine(uuid4(), "USD", credit_minor=100, base_credit_minor=4200,
+                        exchange_rate="42"),
+        ]
+        _validate_counterparty_journal("sales", party, "USD", 100, 4200, "42", lines)
+        with self.assertRaises(InvoiceWorkflowError):
+            _validate_counterparty_journal("sales", party, "USD", 100, 4199, "42", lines)
+        wrong_rate = [
+            JournalLine(uuid4(), "USD", debit_minor=100, base_debit_minor=4200,
+                        exchange_rate="41", party_id=party),
+            JournalLine(uuid4(), "USD", credit_minor=100, base_credit_minor=4200,
+                        exchange_rate="41"),
+        ]
+        with self.assertRaises(InvoiceWorkflowError):
+            _validate_counterparty_journal("sales", party, "USD", 100, 4200, "42", wrong_rate)
 
     def test_invoice_service_requires_valid_source_module(self):
         service = InvoicePostingService(None, None)

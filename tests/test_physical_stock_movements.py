@@ -48,9 +48,8 @@ class PhysicalStockMovementTests(unittest.TestCase):
                     idempotency_key="stock-event-1")
 
     def test_locks_product_and_records_physical_receipt(self):
-        lock = ScriptCursor([("m", True)])
-        warehouse = ScriptCursor([(True,)])
-        conn = ScriptConnection([lock, warehouse])
+        lock = ScriptCursor([("m", True), (True,)])
+        conn = ScriptConnection([lock])
         repo = SafeInventoryRepository()
         movement_id = repo.record_physical_movement(conn, self.context, **self._args())
         self.assertIsNotNone(movement_id)

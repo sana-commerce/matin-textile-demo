@@ -70,6 +70,8 @@ def main():
 
     with session_scope() as db:
         rate = db.get(ExchangeRate, rate_id)
+        if rate.rate != Decimal("42000.125000000000"):
+            raise AssertionError("PostgreSQL did not preserve the exchange-rate Decimal precision.")
         rate.status = "approved"
         rate.approved_by = approver_id
         rate.approved_at = now

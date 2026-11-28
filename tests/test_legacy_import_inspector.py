@@ -127,7 +127,8 @@ class LegacyImportInspectorTests(unittest.TestCase):
                 code = dry_run_main(["--source", str(path)])
             self.assertEqual(code, 0)
             report = json.loads(output.getvalue())
-            self.assertEqual(report["financial"]["invoice_totals_by_currency"][0][2], 100)
+            self.assertEqual(report["inspection"]["financial"]["invoice_totals_by_currency"][0][2], 100)
+            self.assertEqual(len(report["source_fingerprint"]), 64)
         source.close()
 
 

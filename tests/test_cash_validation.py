@@ -34,5 +34,12 @@ class CashTransactionValidationTests(unittest.TestCase):
         with self.assertRaises(CashTransactionError):
             service.record(self.item(idempotency_key=""))
 
+    def test_explicit_exchange_rate_must_be_positive_and_finite(self):
+        service = CashTransactionService(lambda: self.fail("DB must not be opened"))
+        for rate in ("0", "-1", "NaN", "Infinity", 1.25):
+            with self.subTest(rate=rate), self.assertRaises(CashTransactionError):
+                service.record(self.item(currency="EUR", exchange_rate=rate))
+
+
 if __name__ == "__main__":
     unittest.main()

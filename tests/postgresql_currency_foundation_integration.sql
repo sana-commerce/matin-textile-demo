@@ -1,5 +1,5 @@
 DO $$
-DECLARE v_business UUID := gen_random_uuid(); v_rejected BOOLEAN; v_rate UUID;
+DECLARE v_business UUID := gen_random_uuid(); v_rejected BOOLEAN; v_rate UUID; v_journal_rate_scale INTEGER;
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM sana_currency WHERE code='IRR' AND minor_unit_digits=0 AND currency_kind='iso4217') THEN
   RAISE EXCEPTION 'IRR currency metadata is missing';
@@ -9,6 +9,13 @@ BEGIN
  END IF;
  IF NOT EXISTS (SELECT 1 FROM sana_currency WHERE code='KWD' AND minor_unit_digits=3) THEN
   RAISE EXCEPTION 'Three-decimal currency precision was not preserved';
+ END IF;
+ SELECT numeric_scale INTO v_journal_rate_scale
+  FROM information_schema.columns
+  WHERE table_schema='public' AND table_name='sana_journal_line'
+    AND column_name='exchange_rate';
+ IF v_journal_rate_scale <> 12 THEN
+  RAISE EXCEPTION 'Journal exchange rate precision must be 12 decimal places';
  END IF;
  INSERT INTO sana_business_instance(id,code,display_name,base_currency)
  VALUES (v_business,'CURR-IT','Currency Integration Test','IRR');

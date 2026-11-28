@@ -68,18 +68,22 @@ class ChequeClearingWorkflow:
 
         cur.execute(
             """SELECT ledger_id,amount_minor,currency,status,current_holder_type,
-                      received_from_party_id
+                      received_from_party_id,deposit_financial_account_id
                FROM sana_cheque WHERE id=%s FOR UPDATE""",
             (str(cheque_id),),
         )
         cheque = cur.fetchone()
         if cheque is None or str(cheque[0]) != str(ledger_id):
             raise ChequeClearingError("Cheque could not be locked in its original ledger.")
-        amount_minor, currency, status, holder_type, received_from = (
-            int(cheque[1]), str(cheque[2]).strip().upper(), cheque[3], cheque[4], cheque[5]
+        amount_minor, currency, status, holder_type, received_from, deposited_bank_account = (
+            int(cheque[1]), str(cheque[2]).strip().upper(), cheque[3], cheque[4],
+            cheque[5], cheque[6]
         )
         if status not in ("deposited", "cleared") or holder_type != "bank":
             raise ChequeClearingError("Only a cheque deposited at the bank can be cleared.")
+        if (deposited_bank_account is None
+            or str(deposited_bank_account) != str(bank_financial_account_id)):
+            raise ChequeClearingError("Clearing bank account must match the account recorded at deposit.")
         if allocated_minor > amount_minor:
             raise ChequeClearingError("Settlement allocation cannot exceed the cleared cheque amount.")
 

@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sana_accounting.fx_reconciliation import (
     FXControlReconciliationError, build_fx_control_reconciliation,
+    build_fx_discrepancy_report,
 )
 
 
@@ -83,6 +84,45 @@ class FXControlReconciliationTests(unittest.TestCase):
         )
         self.assertFalse(report.passed)
         self.assertEqual(report.missing_mappings, ("accounts_payable",))
+
+    def test_discrepancy_report_groups_actionable_blockers(self):
+        source = build_fx_control_reconciliation(
+            ledger_id=self.ledger_id, fiscal_period_id=self.period_id,
+            as_of_date=self.as_of, base_currency="IRR",
+            obligation_rows=[
+                ("receivable", "USD", 10000, None, 1),
+                ("payable", "EUR", 5000, 2300000, 1),
+            ],
+            ledger_rows=[
+                ("receivable", "USD", 9900, 4190000),
+                ("payable", "EUR", -5000, -2290000),
+            ],
+            missing_mappings=["accounts_payable"],
+            later_activity_blockers=["settlement_activity_after_cutoff"],
+        )
+        report = build_fx_discrepancy_report(source)
+        self.assertFalse(report.passed)
+        self.assertEqual(report.discrepancy_count, len(report.discrepancies))
+        codes = {item.code for item in report.discrepancies}
+        self.assertIn("MISSING_CONTROL_ACCOUNT_MAPPING", codes)
+        self.assertIn("MISSING_FX_CARRYING_SNAPSHOT", codes)
+        self.assertIn("LATER_ACTIVITY_BLOCKS_HISTORICAL_RECONSTRUCTION", codes)
+        self.assertIn("NATIVE_CURRENCY_CONTROL_MISMATCH", codes)
+        self.assertIn("BASE_CARRYING_VALUE_MISMATCH", codes)
+        self.assertTrue(all(item.severity == "blocking" for item in report.discrepancies))
+        self.assertTrue(all(item.recommended_action for item in report.discrepancies))
+
+    def test_balanced_report_has_no_discrepancies(self):
+        source = build_fx_control_reconciliation(
+            ledger_id=self.ledger_id, fiscal_period_id=self.period_id,
+            as_of_date=self.as_of, base_currency="IRR",
+            obligation_rows=[("receivable", "USD", 10000, 4200000, 1)],
+            ledger_rows=[("receivable", "USD", 10000, 4200000)],
+        )
+        report = build_fx_discrepancy_report(source)
+        self.assertTrue(report.passed)
+        self.assertEqual(report.discrepancy_count, 0)
+        self.assertEqual(report.discrepancies, ())
 
     def test_invalid_currency_or_direction_rejected(self):
         with self.assertRaises(FXControlReconciliationError):

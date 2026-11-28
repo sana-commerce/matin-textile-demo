@@ -70,7 +70,7 @@ class FXRevaluationService:
                 cur.execute("""SELECT currency,rate_id FROM sana_fx_revaluation_item
                                WHERE run_id=%s ORDER BY currency""", (str(prior[0]),))
                 stored_rates = {str(row[0]).strip().upper(): UUID(str(row[1])) for row in cur.fetchall()}
-                if stored_rates != normalized_rates:
+                if any(normalized_rates.get(code) != rate_id for code, rate_id in stored_rates.items()):
                     raise FXRevaluationError("Idempotency key does not match the original closing-rate snapshots.")
                 cur.execute("""SELECT COUNT(*),COALESCE(SUM(unrealized_gain_minor),0),
                                       COALESCE(SUM(unrealized_loss_minor),0)

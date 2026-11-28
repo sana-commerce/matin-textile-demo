@@ -36,6 +36,15 @@ class CashTransactionService:
 
     def record(self, item: CashTransaction, *, connection=None) -> tuple[UUID, UUID]:
         """Record a cash movement; an optional caller connection enables atomic workflows."""
+        if item.direction not in ("I", "O"):
+            raise CashTransactionError("Direction must be I (receipt) or O (payment).")
+        for label, amount in (("amount", item.amount_minor), ("base amount", item.base_amount_minor)):
+            if type(amount) is not int or amount <= 0:
+                raise CashTransactionError(f"{label} must be a positive integer.")
+        if len(item.currency) != 3 or not item.description.strip():
+            raise CashTransactionError("Currency and description are required.")
+        if not item.idempotency_key or len(item.idempotency_key) > 120:
+            raise CashTransactionError("A stable idempotency key is required.")
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()
         return self._record_on_connection(item, conn, owns_connection)

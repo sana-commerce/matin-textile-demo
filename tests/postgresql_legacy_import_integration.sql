@@ -5,6 +5,7 @@ DECLARE
   v_business UUID := gen_random_uuid();
   v_actor UUID;
   v_batch UUID;
+  v_retry_batch UUID;
   v_target UUID := gen_random_uuid();
   v_blocked BOOLEAN := false;
 BEGIN
@@ -77,6 +78,25 @@ BEGIN
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'Legacy import audit mutation was not blocked';
   END IF;
+
+  INSERT INTO sana_legacy_import_batch
+    (business_instance_id,source_system_code,source_schema_version,source_fingerprint)
+  VALUES (v_business,'matin_sqlite','0.5','dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd')
+  RETURNING id INTO v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='validated'
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='approved',approved_by=v_actor,approved_at=now()
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='running',started_at=now()
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='failed',last_error='temporary import failure'
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='approved',approved_by=v_actor,approved_at=now()
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='running',started_at=now()
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
+  UPDATE sana_legacy_import_batch SET status='completed',completed_at=now()
+   WHERE business_instance_id=v_business AND id=v_retry_batch;
 
   v_blocked := false;
   BEGIN

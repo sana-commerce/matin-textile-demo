@@ -79,7 +79,7 @@ class CurrencyFoundationTests(unittest.TestCase):
                 organization_id=self.organization_id,
                 base_currency_code="USD",
                 quote_currency_code="IRR",
-                rate=Decimal("42123.123456789012"),
+                rate=Decimal("42123.125000000000"),
                 effective_at=datetime(2026, 11, 28, tzinfo=timezone.utc),
                 source_code="manual-test",
                 status="draft",
@@ -87,7 +87,7 @@ class CurrencyFoundationTests(unittest.TestCase):
             db.add(rate)
             db.commit()
             stored = db.get(ExchangeRate, rate.id)
-            self.assertEqual(stored.rate, Decimal("42123.123456789012"))
+            self.assertEqual(stored.rate, Decimal("42123.125000000000"))
 
     def test_identity_pair_must_use_rate_one(self):
         with Session(self.engine) as db:

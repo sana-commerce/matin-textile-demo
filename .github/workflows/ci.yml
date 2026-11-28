@@ -6,10 +6,12 @@ on:
       - sana-architecture-foundation
       - sana-v2-development
       - sana-accounting-core-v1
+      - sana-fx-control-reconciliation-v1
   pull_request:
     branches:
       - sana-v2-development
       - main
+      - sana-accounting-core-v1
 
 jobs:
   python-checks:

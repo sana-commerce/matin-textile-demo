@@ -24,7 +24,7 @@ class ReplayCursor:
             self.current = (self.journal_id, self.period_id, 9, self.journal_date,
                             "sales", "invoice", self.source_id, "Invoice A", "posted")
         elif "FROM sana_journal_line" in sql:
-            self.current = [self.line]
+            self.current = self.line
         else:
             raise AssertionError("Unexpected SQL in replay test: " + sql)
     def fetchone(self):

@@ -35,7 +35,7 @@ def main() -> None:
     )
     try:
         business, ledger, period, party = uuid4(), uuid4(), uuid4(), uuid4()
-        cash_gl, clearing, ar, ap, gain, loss, unrealized_gain, unrealized_loss = [uuid4() for _ in range(8)]
+        cash_gl, clearing, ar, ap, advance_liability, gain, loss, unrealized_gain, unrealized_loss = [uuid4() for _ in range(9)]
         financial, invoice_id = uuid4(), uuid4()
         with conn.cursor() as cur:
             cur.execute("""INSERT INTO sana_business_instance(id,code,display_name,base_currency)
@@ -56,6 +56,7 @@ def main() -> None:
                 (clearing,"1190","FX Clearing","asset","D",False),
                 (ar,"1200","Accounts Receivable","asset","D",True),
                 (ap,"2100","Accounts Payable","liability","C",True),
+                (advance_liability,"2200","Customer Advances","liability","C",True),
                 (gain,"7100","Realized FX Gain","income","C",False),
                 (loss,"8100","Realized FX Loss","expense","D",False),
                 (unrealized_gain,"7200","Unrealized FX Gain","income","C",False),
@@ -67,7 +68,8 @@ def main() -> None:
                             (str(account_id),str(ledger),code,name,klass,normal,control))
             mappings = [
                 ("fx_settlement_clearing",clearing),("accounts_receivable",ar),
-                ("accounts_payable",ap),("fx_realized_gain",gain),("fx_realized_loss",loss),
+                ("accounts_payable",ap),("customer_advances",advance_liability),
+                ("fx_realized_gain",gain),("fx_realized_loss",loss),
                 ("fx_unrealized_gain",unrealized_gain),("fx_unrealized_loss",unrealized_loss),
             ]
             for code, account_id in mappings:

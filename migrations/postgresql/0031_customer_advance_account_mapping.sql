@@ -44,7 +44,7 @@ BEGIN
     WHEN 'fx_unrealized_loss' THEN 'expense'
     WHEN 'customer_advances' THEN 'liability'
   END;
-  v_requires_control := NEW.mapping_code IN ('accounts_receivable','accounts_payable');
+  v_requires_control := NEW.mapping_code IN ('accounts_receivable','accounts_payable','customer_advances');
   IF v_class <> v_expected THEN
     RAISE EXCEPTION 'Account class % is invalid for mapping % (expected %)',v_class,NEW.mapping_code,v_expected;
   END IF;

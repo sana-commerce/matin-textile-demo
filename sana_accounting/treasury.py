@@ -176,7 +176,7 @@ class ChequeTreasuryService:
                    (ledger_id,cheque_id,obligation_type,obligation_id,
                     allocated_minor,currency,created_by,idempotency_key)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT (ledger_id,idempotency_key) DO NOTHING
+                   ON CONFLICT (ledger_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
                    RETURNING id""",
                 (str(ledger_id), str(cheque_id), obligation_type, str(obligation_id),
                  allocated_minor, currency,

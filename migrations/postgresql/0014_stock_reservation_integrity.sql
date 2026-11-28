@@ -7,6 +7,9 @@ ALTER TABLE sana_stock_reservation
 ALTER TABLE sana_stock_reservation
   ADD CONSTRAINT uq_sana_stock_reservation_business_id UNIQUE (business_instance_id,id);
 
+ALTER TABLE sana_stock_reservation
+  ADD COLUMN IF NOT EXISTS status_reason TEXT;
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sana_stock_reservation_idempotency
   ON sana_stock_reservation(business_instance_id,idempotency_key)
   WHERE idempotency_key IS NOT NULL;
@@ -56,8 +59,8 @@ BEGIN
       RAISE EXCEPTION 'Invalid stock reservation status transition';
     END IF;
     INSERT INTO sana_stock_reservation_event
-      (business_instance_id,reservation_id,event_type,previous_status,new_status)
-    VALUES (NEW.business_instance_id,NEW.id,event_name,OLD.status,NEW.status);
+      (business_instance_id,reservation_id,event_type,previous_status,new_status,reason)
+    VALUES (NEW.business_instance_id,NEW.id,event_name,OLD.status,NEW.status,NEW.status_reason);
   END IF;
   RETURN NEW;
 END;

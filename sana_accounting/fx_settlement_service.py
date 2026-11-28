@@ -83,6 +83,28 @@ class FXSettlementService:
                 journals = cur.fetchone()
                 if journals is None:
                     raise FXSettlementServiceError("Stored FX settlement is missing linked journals.")
+                cur.execute("""SELECT financial_account_id,direction,amount_minor,currency,effective_date,
+                                      counterparty_party_id,idempotency_key,memo,source_type,source_id,journal_id
+                               FROM sana_cash_transaction WHERE id=%s""", (str(prior[2]),))
+                stored_cash = cur.fetchone()
+                expected_cash = (str(cash_transaction.financial_account_id),cash_transaction.direction,
+                    cash_transaction.amount_minor,cash_transaction.currency.upper(),cash_transaction.effective_date,
+                    str(cash_transaction.counterparty_party_id) if cash_transaction.counterparty_party_id else None,
+                    cash_transaction.idempotency_key,cash_transaction.memo,"fx_settlement",str(prior[0]),
+                    str(journals[0]))
+                actual_cash = (str(stored_cash[0]),stored_cash[1],int(stored_cash[2]),
+                    str(stored_cash[3]).strip().upper(),stored_cash[4],
+                    str(stored_cash[5]) if stored_cash[5] else None,stored_cash[6],stored_cash[7],
+                    stored_cash[8],str(stored_cash[9]) if stored_cash[9] else None,
+                    str(stored_cash[10]) if stored_cash[10] else None) if stored_cash else None
+                if actual_cash != expected_cash:
+                    raise FXSettlementServiceError("Idempotency key does not match the original cash account/payment snapshot.")
+                cur.execute("SELECT description,fiscal_period_id FROM sana_journal WHERE id=%s",
+                            (str(journals[0]),))
+                cash_journal_header=cur.fetchone()
+                if (cash_journal_header is None or cash_journal_header[0]!=cash_transaction.description
+                    or str(cash_journal_header[1])!=str(cash_transaction.fiscal_period_id)):
+                    raise FXSettlementServiceError("Idempotency key does not match the original cash journal period or description.")
                 # Reconstruct the immutable calculation snapshot from the stored row.
                 cur.execute("""SELECT obligation_currency,settlement_currency,base_currency,
                                       obligation_amount_minor,settlement_amount_minor,carrying_base_minor,

@@ -29,13 +29,10 @@ def upgrade():
         sa.column("currency_kind", sa.String(16)),
         sa.column("minor_unit_digits", sa.Integer()),
         sa.column("is_active", sa.Boolean()),
-        sa.column("created_at", sa.DateTime(timezone=True)),
-        sa.column("updated_at", sa.DateTime(timezone=True)),
     )
-    now = sa.func.now()
     op.bulk_insert(currencies, [
         {"code": "IRR", "display_name": "Iranian rial", "currency_kind": "iso4217",
-         "minor_unit_digits": 2, "is_active": True, "created_at": now, "updated_at": now},
+         "minor_unit_digits": 2, "is_active": True},
         {"code": "IRT", "display_name": "Iranian toman (business-defined)", "currency_kind": "custom",
          "minor_unit_digits": 0, "is_active": True, "created_at": now, "updated_at": now},
         {"code": "USD", "display_name": "US dollar", "currency_kind": "iso4217",

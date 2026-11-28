@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_HALF_EVEN, ROUND_DOWN
 from typing import Optional, Sequence
 from uuid import UUID
 
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
+from sana_accounting.currency import CurrencyAmountError, convert_minor_units
 from sana_accounting.posting import JournalLine, JournalPostingService
 from sana_accounting.invoice_journal_builder import (
     InvoiceAmounts, InvoiceJournalBuilder, InvoiceJournalBuildError,
@@ -53,16 +54,25 @@ def _minor(value: int, field: str, *, allow_zero: bool = True) -> int:
 
 def _validate_counterparty_journal(source_module: str, party_id: UUID,
                                  currency: str, total_minor: int,
+                                 base_total_minor: int, exchange_rate: str,
                                  journal_lines: Sequence[JournalLine]) -> None:
+    if any(line.currency.strip().upper() != currency for line in journal_lines):
+        raise InvoiceWorkflowError("Every invoice journal line must use the invoice transaction currency.")
+    if any(Decimal(str(line.exchange_rate)) != Decimal(exchange_rate) for line in journal_lines):
+        raise InvoiceWorkflowError("Every invoice journal line must use the approved invoice FX rate snapshot.")
     party_lines = [line for line in journal_lines
                    if line.party_id == party_id and line.currency.upper() == currency]
     party_debit = sum(line.debit_minor for line in party_lines)
     party_credit = sum(line.credit_minor for line in party_lines)
+    party_base_debit = sum(line.base_debit_minor for line in party_lines)
+    party_base_credit = sum(line.base_credit_minor for line in party_lines)
     if source_module == "sales":
-        if party_debit != total_minor or party_credit != 0:
-            raise InvoiceWorkflowError("Sales journal must debit the customer's receivable for the exact invoice total.")
-    elif party_credit != total_minor or party_debit != 0:
-        raise InvoiceWorkflowError("Purchase journal must credit the supplier's payable for the exact invoice total.")
+        if (party_debit != total_minor or party_credit != 0
+                or party_base_debit != base_total_minor or party_base_credit != 0):
+            raise InvoiceWorkflowError("Sales journal must debit customer receivable for exact transaction and base totals.")
+    elif (party_credit != total_minor or party_debit != 0
+          or party_base_credit != base_total_minor or party_base_debit != 0):
+        raise InvoiceWorkflowError("Purchase journal must credit supplier payable for exact transaction and base totals.")
 
 
 def _normalize_lines(lines: Sequence[InvoiceLineInput]):
@@ -125,7 +135,9 @@ class InvoicePostingService:
                         idempotency_key: str,
                         purchase_cost_mapping: Optional[str] = None,
                         due_date: Optional[date] = None, notes: Optional[str] = None,
-                        created_by: Optional[UUID] = None) -> PostedInvoice:
+                        created_by: Optional[UUID] = None,
+                        exchange_rate_id: Optional[UUID] = None,
+                        fx_rounding_mode: Optional[str] = None) -> PostedInvoice:
         config = self.MODULES.get(source_module)
         if config is None:
             raise InvoiceWorkflowError("Source module must be sales or purchases.")
@@ -164,25 +176,112 @@ class InvoicePostingService:
             if ledger is None or str(ledger[0]) != scope or ledger[1] != "open":
                 raise InvoiceWorkflowError("An open ledger in the current business instance is required.")
 
+            # Resolve the currency metadata and FX rate from this business's approved configuration.
+            cur.execute(
+                """SELECT bi.base_currency,l.base_currency,ic.minor_unit_digits,
+                          bc.minor_unit_digits,bcur.is_enabled,ic.is_active,bc.is_active
+                     FROM sana_business_instance bi
+                     JOIN sana_ledger l ON l.business_instance_id=bi.id
+                     JOIN sana_currency ic ON ic.code=%s
+                     JOIN sana_currency bc ON bc.code=l.base_currency
+                     LEFT JOIN sana_business_currency bcur
+                       ON bcur.business_instance_id=bi.id AND bcur.currency_code=ic.code
+                    WHERE bi.id=%s AND l.id=%s""",
+                (currency_code, scope, str(ledger_id)),
+            )
+            currency_config = cur.fetchone()
+            if currency_config is None:
+                raise InvoiceWorkflowError("Invoice currency or ledger base currency is not configured.")
+            business_base, ledger_base, currency_digits, base_digits, enabled, currency_active, base_active = currency_config
+            base_code = str(ledger_base).strip().upper()
+            if str(business_base).strip().upper() != base_code:
+                raise InvoiceWorkflowError("Business base currency and ledger base currency must match.")
+            if not enabled or not currency_active or not base_active:
+                raise InvoiceWorkflowError("Invoice currency must be active and enabled for this business.")
+
+            transaction_amounts = InvoiceAmounts(
+                subtotal_minor=subtotal, line_discount_minor=line_discounts,
+                invoice_discount_minor=discount, tax_minor=tax, total_minor=total,
+            )
+            if currency_code == base_code:
+                if exchange_rate_id is not None or fx_rounding_mode is not None:
+                    raise InvoiceWorkflowError("Base-currency invoice must use rate 1 without an FX reference.")
+                rate_value = Decimal("1")
+                base_amounts = transaction_amounts
+                fx_rate_id = None
+                rounding_name = None
+            else:
+                rounding_modes = {
+                    "ROUND_HALF_UP": ROUND_HALF_UP,
+                    "ROUND_HALF_EVEN": ROUND_HALF_EVEN,
+                    "ROUND_DOWN": ROUND_DOWN,
+                }
+                if exchange_rate_id is None or fx_rounding_mode not in rounding_modes:
+                    raise InvoiceWorkflowError(
+                        "Foreign-currency invoice requires an approved exchange-rate ID and explicit rounding policy."
+                    )
+                cur.execute(
+                    """SELECT rate FROM sana_exchange_rate
+                        WHERE id=%s AND business_instance_id=%s
+                          AND base_currency=%s AND quote_currency=%s
+                          AND status='approved'
+                          AND effective_at < (%s + INTERVAL '1 day')
+                        FOR SHARE""",
+                    (str(exchange_rate_id), scope, currency_code, base_code, issue_date),
+                )
+                rate_row = cur.fetchone()
+                if rate_row is None:
+                    raise InvoiceWorkflowError("No approved exchange rate is valid for this invoice date and currency pair.")
+                rate_value = Decimal(str(rate_row[0]))
+                fx_rate_id = exchange_rate_id
+                rounding_name = fx_rounding_mode
+                try:
+                    base_subtotal = convert_minor_units(
+                        subtotal, currency_digits, base_digits, rate_value,
+                        rounding=rounding_modes[fx_rounding_mode],
+                    )
+                    base_line_discount = convert_minor_units(
+                        line_discounts, currency_digits, base_digits, rate_value,
+                        rounding=rounding_modes[fx_rounding_mode],
+                    )
+                    base_invoice_discount = convert_minor_units(
+                        discount, currency_digits, base_digits, rate_value,
+                        rounding=rounding_modes[fx_rounding_mode],
+                    )
+                    base_tax = convert_minor_units(
+                        tax, currency_digits, base_digits, rate_value,
+                        rounding=rounding_modes[fx_rounding_mode],
+                    )
+                except CurrencyAmountError as exc:
+                    raise InvoiceWorkflowError(str(exc)) from exc
+                base_total = base_subtotal - base_line_discount - base_invoice_discount + base_tax
+                if base_total <= 0:
+                    raise InvoiceWorkflowError("Converted invoice total must be positive.")
+                base_amounts = InvoiceAmounts(
+                    subtotal_minor=base_subtotal,
+                    line_discount_minor=base_line_discount,
+                    invoice_discount_minor=base_invoice_discount,
+                    tax_minor=base_tax, total_minor=base_total,
+                )
+
+            rate_text = str(rate_value)
             if journal_lines is None:
                 try:
                     journal_lines = self._journal_builder.build(
                         connection=connection, ledger_id=ledger_id,
                         counterparty_party_id=counterparty_party_id,
-                        currency=currency_code, base_currency=str(ledger[2]).strip(),
-                        source_module=source_module,
-                        amounts=InvoiceAmounts(
-                            subtotal_minor=subtotal,
-                            line_discount_minor=line_discounts,
-                            invoice_discount_minor=discount,
-                            tax_minor=tax, total_minor=total,
-                        ),
+                        currency=currency_code, base_currency=base_code,
+                        source_module=source_module, amounts=transaction_amounts,
+                        base_amounts=None if currency_code == base_code else base_amounts,
+                        exchange_rate=rate_text,
                         purchase_cost_mapping=purchase_cost_mapping,
                     )
                 except InvoiceJournalBuildError as exc:
                     raise InvoiceWorkflowError(str(exc)) from exc
-            _validate_counterparty_journal(source_module, counterparty_party_id,
-                                           currency_code, total, journal_lines)
+            _validate_counterparty_journal(
+                source_module, counterparty_party_id, currency_code, total,
+                base_amounts.total_minor, rate_text, journal_lines,
+            )
 
             # Idempotent replay: verify the existing posted invoice and return its linked accounting records.
             cur.execute(

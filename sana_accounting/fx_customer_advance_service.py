@@ -190,7 +190,7 @@ class FXCustomerAdvanceService:
                         (("fx_realized_loss",) if int(prior[8]) else ()),
                     connection=conn)
                 advance_rate_text=format(Decimal(str(prior[11])),".12f")
-                ar_rate_text=_effective_rate(amount_minor,int(prior[6]),int(ob_digits),int(ob_base_digits))
+                ar_rate_text=format(Decimal(str(prior[13])),".12f")
                 lines=self._lines(mappings,party_id=party_id,currency=currency,base_currency=base,
                     amount_minor=amount_minor,advance_base_minor=int(prior[5]),
                     receivable_base_minor=int(prior[6]),advance_rate=advance_rate_text,
@@ -242,8 +242,7 @@ class FXCustomerAdvanceService:
             if type(journal_no) is not int or journal_no!=int(cur.fetchone()[0]):
                 raise FXCustomerAdvanceServiceError("Journal number is stale; retry with the next ledger number.")
             application_id=uuid4()
-            ar_rate_text=_effective_rate(amount_minor,calc.receivable_base_settled_minor,
-                                         int(ob_digits),int(ob_base_digits))
+            ar_rate_text=format(Decimal(str(ob_rate)),".12f")
             lines=self._lines(mappings,party_id=party_id,currency=currency,base_currency=base,
                 amount_minor=amount_minor,advance_base_minor=calc.advance_base_released_minor,
                 receivable_base_minor=calc.receivable_base_settled_minor,
@@ -309,7 +308,7 @@ class FXCustomerAdvanceService:
                 raise FXCustomerAdvanceServiceError("Original customer advance receipt is missing.")
             cur.execute("""SELECT id,advance_id,obligation_id,party_id,currency,amount_minor,
                                   advance_base_released_minor,receivable_base_settled_minor,
-                                  realized_gain_minor,realized_loss_minor,advance_exchange_rate,
+                                  realized_gain_minor,realized_loss_minor,advance_exchange_rate,receivable_exchange_rate,
                                   advance_rounding_mode,receivable_rounding_mode
                            FROM sana_customer_advance_fx_application
                            WHERE id=%s AND ledger_id=%s FOR UPDATE""",
@@ -318,7 +317,8 @@ class FXCustomerAdvanceService:
             if app is None:
                 raise FXCustomerAdvanceServiceError("Original FX advance application was not found.")
             (_,app_advance,obligation_id,party_id,currency,original_native,original_advance_base,
-             original_ar_base,original_gain,original_loss,advance_rate,advance_rounding,ar_rounding)=app
+             original_ar_base,original_gain,original_loss,advance_rate,receivable_rate,
+             advance_rounding,ar_rounding)=app
             if base==str(currency).strip().upper():
                 raise FXCustomerAdvanceServiceError("Original application is not foreign currency.")
             cur.execute("""SELECT settled_minor,settled_base_minor,open_base_carrying_minor,status
@@ -348,7 +348,7 @@ class FXCustomerAdvanceService:
                 cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                                FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
                 digits=cur.fetchone()
-                ar_rate_text=_effective_rate(int(original_native),int(original_ar_base),int(digits[0]),int(digits[1]))
+                ar_rate_text=format(Decimal(str(receivable_rate)),".12f")
                 lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),
                     base,amount_minor,int(prior[4]),int(prior[5]),format(Decimal(str(advance_rate)),".12f"),
                     ar_rate_text,int(prior[6]),int(prior[7]))
@@ -411,7 +411,7 @@ class FXCustomerAdvanceService:
             cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                            FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
             digits=cur.fetchone()
-            ar_rate_text=_effective_rate(int(original_native),int(original_ar_base),int(digits[0]),int(digits[1]))
+            ar_rate_text=format(Decimal(str(receivable_rate)),".12f")
             reversal_id=uuid4()
             lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),base,
                 amount_minor,advance_component,ar_component,format(Decimal(str(advance_rate)),".12f"),

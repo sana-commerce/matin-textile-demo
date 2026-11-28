@@ -142,6 +142,57 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertIsNone(cash.item)
         self.assertFalse(conn.committed)
 
+    def test_application_reversal_posts_compensating_journal_without_cash(self):
+        application_id, reversal_id = uuid4(), uuid4()
+        advance_id, obligation_id = uuid4(), uuid4()
+        conn = Connection([
+            ("open", date(2026, 3, 21), date(2027, 3, 20)),
+            ("open", "IRR"),
+            None,
+            (advance_id, obligation_id, self.party, "IRR", 6000, 6000),
+            (0,),
+            (3,),
+            (reversal_id,),
+        ])
+        journals, cash = Journals(), Cash()
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
+                                         cash, Mapping(), journals)
+        result = service.reverse_application(
+            ledger_id=self.ledger, application_id=application_id,
+            amount_minor=2000, fiscal_period_id=self.period,
+            effective_date=self.receipt.effective_date, journal_no=4,
+            reason="Correct duplicate allocation", idempotency_key="reverse-2k",
+            connection=conn,
+        )
+        self.assertEqual(result[0], reversal_id)
+        self.assertEqual(journals.kwargs["source_type"], "customer_advance_application_reversal")
+        self.assertEqual(journals.kwargs["lines"][0].debit_minor, 2000)
+        self.assertEqual(journals.kwargs["lines"][1].credit_minor, 2000)
+        self.assertIsNone(cash.item)
+        self.assertFalse(conn.committed)
+
+    def test_application_reversal_cannot_exceed_unreversed_original_amount(self):
+        application_id, advance_id, obligation_id = uuid4(), uuid4(), uuid4()
+        conn = Connection([
+            ("open", date(2026, 3, 21), date(2027, 3, 20)),
+            ("open", "IRR"),
+            None,
+            (advance_id, obligation_id, self.party, "IRR", 6000, 6000),
+            (3000,),
+        ])
+        journals = Journals()
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
+                                         Cash(), Mapping(), journals)
+        with self.assertRaises(CustomerAdvanceError):
+            service.reverse_application(
+                ledger_id=self.ledger, application_id=application_id,
+                amount_minor=4000, fiscal_period_id=self.period,
+                effective_date=self.receipt.effective_date, journal_no=4,
+                reason="Over reversal", idempotency_key="reverse-too-much",
+                connection=conn,
+            )
+        self.assertIsNone(journals.kwargs)
+
     def test_application_requires_journal_service(self):
         service = CustomerAdvanceService(lambda: self.fail("must fail before opening a connection"),
                                          Cash(), Mapping())

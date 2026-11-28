@@ -35,6 +35,29 @@ class InvoiceArithmeticTests(unittest.TestCase):
         with self.assertRaises(InvoiceWorkflowError):
             _normalize_lines([InvoiceLineInput(uuid4(), "Fabric", 1, "m", 100.5, 0)])
 
+
+    def test_sales_journal_must_debit_customer_receivable_exactly(self):
+        party = uuid4()
+        valid = [
+            JournalLine(uuid4(), "IRR", debit_minor=1000, base_debit_minor=1000,
+                        party_id=party),
+            JournalLine(uuid4(), "IRR", credit_minor=1000, base_credit_minor=1000),
+        ]
+        _validate_counterparty_journal("sales", party, "IRR", 1000, valid)
+        with self.assertRaises(InvoiceWorkflowError):
+            _validate_counterparty_journal("sales", party, "IRR", 999, valid)
+
+    def test_purchase_journal_must_credit_supplier_payable_exactly(self):
+        party = uuid4()
+        valid = [
+            JournalLine(uuid4(), "IRR", credit_minor=2000, base_credit_minor=2000,
+                        party_id=party),
+            JournalLine(uuid4(), "IRR", debit_minor=2000, base_debit_minor=2000),
+        ]
+        _validate_counterparty_journal("purchases", party, "IRR", 2000, valid)
+        with self.assertRaises(InvoiceWorkflowError):
+            _validate_counterparty_journal("purchases", party, "IRR", 1999, valid)
+
     def test_invoice_service_requires_valid_source_module(self):
         service = InvoicePostingService(None, None)
         with self.assertRaises(InvoiceWorkflowError):

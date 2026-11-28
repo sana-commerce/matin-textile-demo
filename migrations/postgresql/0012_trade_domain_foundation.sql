@@ -302,6 +302,37 @@ CREATE TABLE IF NOT EXISTS sana_purchase_invoice_line (
       REFERENCES sana_product_variant(business_instance_id,id) ON DELETE RESTRICT
 );
 
+-- Inventory movements are an append-only stock ledger. Corrections use compensating movements.
+CREATE OR REPLACE FUNCTION sana_reject_stock_movement_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  RAISE EXCEPTION 'Stock movements are immutable; record a compensating movement';
+END;
+$;
+DROP TRIGGER IF EXISTS sana_stock_movement_no_update ON sana_stock_movement;
+CREATE TRIGGER sana_stock_movement_no_update BEFORE UPDATE OR DELETE ON sana_stock_movement
+ FOR EACH ROW EXECUTE FUNCTION sana_reject_stock_movement_mutation();
+
+CREATE OR REPLACE VIEW sana_stock_balance AS
+SELECT business_instance_id,warehouse_id,product_id,variant_id,unit_code,
+       SUM(CASE WHEN movement_type IN
+         ('opening','receipt','transfer_in','adjustment_in','customer_return','production_in')
+         THEN quantity ELSE -quantity END) AS on_hand_quantity
+  FROM sana_stock_movement
+ GROUP BY business_instance_id,warehouse_id,product_id,variant_id,unit_code;
+
+CREATE OR REPLACE VIEW sana_available_stock AS
+SELECT b.business_instance_id,b.warehouse_id,b.product_id,b.variant_id,b.unit_code,
+       b.on_hand_quantity-COALESCE(r.reserved_quantity,0) AS available_quantity,
+       b.on_hand_quantity,COALESCE(r.reserved_quantity,0) AS reserved_quantity
+  FROM sana_stock_balance b
+  LEFT JOIN (
+    SELECT business_instance_id,warehouse_id,product_id,variant_id,unit_code,
+           SUM(quantity) AS reserved_quantity
+      FROM sana_stock_reservation WHERE status='active'
+     GROUP BY business_instance_id,warehouse_id,product_id,variant_id,unit_code
+  ) r USING (business_instance_id,warehouse_id,product_id,variant_id,unit_code);
+
 -- A posted invoice is immutable. Corrections are handled by void/reversal documents.
 CREATE OR REPLACE FUNCTION sana_reject_posted_invoice_mutation()
 RETURNS trigger LANGUAGE plpgsql AS $$

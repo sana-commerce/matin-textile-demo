@@ -103,6 +103,7 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
         conn = FakeConnection([
             (self.ledger,), ("open", "IRR"),
             (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (self.counter_account,),
             (self.ledger, self.received_from, "receivable", "IRR", 7000, 0, "open", "IRR", 7000),
             (self.ledger, self.received_from, "receivable", "IRR", 5000, 0, "open", "IRR", 5000),
         ])
@@ -138,11 +139,29 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
             )
         self.assertIsNone(self.cash.item)
 
+    def test_split_clearing_requires_the_ledger_receivables_control_mapping(self):
+        invoice_a = uuid4()
+        conn = FakeConnection([
+            (self.ledger,), ("open", "IRR"),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (uuid4(),),
+        ])
+        with self.assertRaises(ChequeClearingError):
+            self.workflow.clear_deposited_cheque_split(
+                cheque_id=self.cheque, bank_financial_account_id=self.bank_account,
+                receivables_control_account_id=self.counter_account, fiscal_period_id=self.period,
+                allocations=((invoice_a, 10000, "split:wrong-ar"),),
+                base_amount_minor=10000, effective_date=date(2026, 11, 29),
+                cash_idempotency_key="split-cash:wrong-ar", connection=conn,
+            )
+        self.assertIsNone(self.cash.item)
+
     def test_split_clearing_rejects_invoice_for_another_customer(self):
         invoice_a = uuid4()
         conn = FakeConnection([
             (self.ledger,), ("open", "IRR"),
             (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (self.counter_account,),
             (self.ledger, uuid4(), "receivable", "IRR", 10000, 0, "open", "IRR", 10000),
         ])
         with self.assertRaises(ChequeClearingError):

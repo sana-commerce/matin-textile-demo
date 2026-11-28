@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import date
 from typing import Any, Mapping
 from uuid import UUID
 
@@ -62,11 +61,12 @@ class LegacyImportRepository:
         try:
             cur.execute(
                 """INSERT INTO sana_legacy_import_batch
-                   (business_instance_id,source_system_code,source_schema_version,source_fingerprint)
-                   VALUES (%s,%s,%s,%s)
+                   (business_instance_id,source_system_code,source_schema_version,source_fingerprint,created_by)
+                   VALUES (%s,%s,%s,%s,%s)
                    ON CONFLICT (business_instance_id,source_system_code,source_fingerprint)
                    DO NOTHING RETURNING id,status""",
-                (_scope(context), code, source_schema_version, fingerprint),
+                (_scope(context), code, source_schema_version, fingerprint,
+                 str(context.actor_user_id) if context.actor_user_id else None),
             )
             row = cur.fetchone()
             if row is None:
@@ -144,45 +144,46 @@ class LegacyImportRepository:
         source_key = str(source_primary_key).strip()
         digest = source_payload_sha256.strip().lower() if isinstance(source_payload_sha256, str) else ""
         if not self._CODE.fullmatch(source_name) or not self._CODE.fullmatch(target_name):
-            raise LegacyImportError("Source and target table names must be safe identifiers.")
-        if not source_key or len(source_key) > 240 or not self._SHA256.fullmatch(digest):
-            raise LegacyImportError("A source primary key and payload SHA-256 are required.")
+            raise LegacyImportError("Source and target entity names must be safe identifiers.")
+        if not source_key or len(source_key) > 160 or not self._SHA256.fullmatch(digest):
+            raise LegacyImportError("A source record ID and payload SHA-256 are required.")
         if not isinstance(target_id, UUID):
             raise LegacyImportError("Target record ID must be a UUID.")
         cur = self._cursor(connection)
         try:
             cur.execute(
-                """SELECT status FROM sana_legacy_import_batch
+                """SELECT status,source_system_code FROM sana_legacy_import_batch
                    WHERE business_instance_id=%s AND id=%s FOR UPDATE""",
                 (_scope(context), str(batch_id)),
             )
             batch = cur.fetchone()
             if batch is None or batch[0] != "running":
                 raise LegacyImportError("Record mappings can only be written while a batch is running.")
+            source_system = batch[1]
             cur.execute(
                 """INSERT INTO sana_legacy_record_map
-                   (business_instance_id,batch_id,source_table,source_primary_key,
-                    target_table,target_id,source_payload_sha256)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s)
-                   ON CONFLICT (business_instance_id,batch_id,source_table,source_primary_key)
+                   (business_instance_id,batch_id,source_system,source_entity,source_record_id,
+                    target_entity,target_record_id,source_checksum,import_status)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'imported')
+                   ON CONFLICT (business_instance_id,source_system,source_entity,source_record_id)
                    DO NOTHING RETURNING id""",
-                (_scope(context), str(batch_id), source_name, source_key,
+                (_scope(context), str(batch_id), source_system, source_name, source_key,
                  target_name, str(target_id), digest),
             )
             row = cur.fetchone()
             if row is None:
                 cur.execute(
-                    """SELECT id,target_table,target_id,source_payload_sha256
+                    """SELECT id,batch_id,target_entity,target_record_id,source_checksum
                        FROM sana_legacy_record_map
-                       WHERE business_instance_id=%s AND batch_id=%s
-                         AND source_table=%s AND source_primary_key=%s""",
-                    (_scope(context), str(batch_id), source_name, source_key),
+                       WHERE business_instance_id=%s AND source_system=%s
+                         AND source_entity=%s AND source_record_id=%s""",
+                    (_scope(context), source_system, source_name, source_key),
                 )
                 old = cur.fetchone()
+                actual = (old[2], str(old[3]), old[4].strip() if old[4] else None) if old else None
                 expected = (target_name, str(target_id), digest)
-                actual = (old[1], str(old[2]), old[3].strip()) if old else None
                 if actual != expected:
-                    raise LegacyImportError("Source record mapping conflicts with an earlier import attempt.")
+                    raise LegacyImportError("Source record already maps to a different target or changed payload.")
                 mapping_id = UUID(str(old[0]))
             else:
                 mapping_id = UUID(str(row[0]))

@@ -62,6 +62,21 @@ class FXSettlementReversalService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur=conn.cursor()
+            # Lock fiscal period then ledger before the obligation, matching journal posting
+            # and period-close lock ordering.
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(refund_transaction.fiscal_period_id),str(ledger_id)))
+            period=cur.fetchone()
+            if period is None or period[0]!="open":
+                raise FXReversalError("An open fiscal period in this ledger is required.")
+            if not period[1] <= refund_transaction.effective_date <= period[2]:
+                raise FXReversalError("Refund date is outside the selected fiscal period.")
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE",(str(ledger_id),))
+            ledger_status=cur.fetchone()
+            if ledger_status is None or ledger_status[0]!="open":
+                raise FXReversalError("An open ledger is required.")
+
             cur.execute("""SELECT id,original_fx_settlement_id,obligation_id,obligation_amount_minor,
                                   refund_cash_transaction_id,refund_cash_journal_id,reversal_journal_id,
                                   original_settlement_amount_minor,original_settlement_base_minor,
@@ -121,21 +136,6 @@ class FXSettlementReversalService:
                 return PostedFXReversal(UUID(str(prior[0])),UUID(str(prior[4])),
                     UUID(str(prior[5])),UUID(str(prior[6])),int(prior[3]),
                     int(prior[9]),int(prior[10]))
-
-            # Lock fiscal period then ledger before the obligation, matching journal posting
-            # and period-close lock ordering.
-            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
-                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
-                        (str(refund_transaction.fiscal_period_id),str(ledger_id)))
-            period=cur.fetchone()
-            if period is None or period[0]!="open":
-                raise FXReversalError("An open fiscal period in this ledger is required.")
-            if not period[1] <= refund_transaction.effective_date <= period[2]:
-                raise FXReversalError("Refund date is outside the selected fiscal period.")
-            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE",(str(ledger_id),))
-            ledger_status=cur.fetchone()
-            if ledger_status is None or ledger_status[0]!="open":
-                raise FXReversalError("An open ledger is required.")
 
             cur.execute("""SELECT s.obligation_id,s.direction,s.obligation_currency,s.settlement_currency,
                                   s.base_currency,s.obligation_amount_minor,s.settlement_amount_minor,

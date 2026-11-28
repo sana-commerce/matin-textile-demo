@@ -42,7 +42,9 @@ DECLARE
  v_cash_amount NUMERIC(20,0); v_cash_status VARCHAR(16); v_cash_party UUID;
  v_cash_source_type VARCHAR(60); v_cash_source_id UUID; v_cash_journal UUID;
  v_cash_journal_status VARCHAR(16); v_cash_base NUMERIC(20,0);
+ v_cash_journal_source_type VARCHAR(60); v_cash_journal_source_id UUID;
  v_reversal_journal_ledger UUID; v_reversal_journal_status VARCHAR(16);
+ v_reversal_journal_source_type VARCHAR(60); v_reversal_journal_source_id UUID;
  v_rate NUMERIC(30,12); v_settled NUMERIC(20,0); v_amount NUMERIC(20,0);
  v_settled_base NUMERIC(20,0); v_open_base NUMERIC(20,0);
 BEGIN
@@ -97,9 +99,11 @@ BEGIN
  IF v_cash_journal IS DISTINCT FROM NEW.refund_cash_journal_id THEN
   RAISE EXCEPTION 'Refund cash journal link does not match';
  END IF;
- SELECT status INTO v_cash_journal_status FROM sana_journal
+ SELECT status,source_type,source_id INTO v_cash_journal_status,v_cash_journal_source_type,v_cash_journal_source_id FROM sana_journal
  WHERE id=NEW.refund_cash_journal_id AND ledger_id=NEW.ledger_id;
- IF v_cash_journal_status IS DISTINCT FROM 'posted' THEN
+ IF v_cash_journal_status IS DISTINCT FROM 'posted'
+    OR v_cash_journal_source_type IS DISTINCT FROM 'cash_transaction'
+    OR v_cash_journal_source_id IS DISTINCT FROM NEW.refund_cash_transaction_id THEN
   RAISE EXCEPTION 'Refund cash journal must be posted';
  END IF;
  SELECT COALESCE(SUM(base_debit_minor+base_credit_minor),0)/2 INTO v_cash_base
@@ -107,10 +111,13 @@ BEGIN
  IF v_cash_base<>NEW.refund_base_minor THEN
   RAISE EXCEPTION 'Refund cash journal base amount differs from reversal snapshot';
  END IF;
- SELECT ledger_id,status INTO v_reversal_journal_ledger,v_reversal_journal_status
+ SELECT ledger_id,status,source_type,source_id INTO v_reversal_journal_ledger,v_reversal_journal_status,
+        v_reversal_journal_source_type,v_reversal_journal_source_id
  FROM sana_journal WHERE id=NEW.reversal_journal_id;
  IF v_reversal_journal_ledger IS DISTINCT FROM NEW.ledger_id
-    OR v_reversal_journal_status IS DISTINCT FROM 'posted' THEN
+    OR v_reversal_journal_status IS DISTINCT FROM 'posted'
+    OR v_reversal_journal_source_type IS DISTINCT FROM 'fx_settlement_reversal'
+    OR v_reversal_journal_source_id IS DISTINCT FROM NEW.id THEN
   RAISE EXCEPTION 'FX reversal journal must be posted in the same ledger';
  END IF;
  IF NEW.reversed_realized_gain_minor+NEW.reversed_realized_loss_minor <>

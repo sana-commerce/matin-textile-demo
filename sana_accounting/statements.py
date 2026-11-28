@@ -185,26 +185,43 @@ class PartyStatementService:
 
             # Cash is displayed as a separate movement, not added to the
             # obligation balance: its settlement allocation already did that.
-            cur.execute("""SELECT id,direction,amount_minor,currency,effective_date,
-                                  memo,status,source_type
-                           FROM sana_cash_transaction
-                           WHERE ledger_id=%s AND counterparty_party_id=%s
-                           ORDER BY effective_date,id""",
+            cur.execute("""SELECT c.id,c.direction,c.amount_minor,c.currency,c.effective_date,
+                                  c.memo,c.status,c.source_type,
+                                  COALESCE(a.allocated_minor,0)
+                           FROM sana_cash_transaction c
+                           LEFT JOIN (
+                               SELECT cash_transaction_id,SUM(allocated_minor) AS allocated_minor
+                               FROM sana_settlement_allocation
+                               GROUP BY cash_transaction_id
+                           ) a ON a.cash_transaction_id=c.id
+                           WHERE c.ledger_id=%s AND c.counterparty_party_id=%s
+                           ORDER BY c.effective_date,c.id""",
                         (str(ledger_id), str(party_id)))
             for row in cur.fetchall():
-                cash_id, direction, amount, curr, at, memo, status, source_type = row
+                cash_id, direction, amount, curr, at, memo, status, source_type, allocated = row
                 curr = str(curr).strip().upper()
                 if currency_filter and curr != currency_filter:
                     continue
-                amount = int(amount)
+                amount, allocated = int(amount), int(allocated or 0)
+                unallocated = max(0, amount - allocated)
                 label = "Cash received" if direction == "I" else "Cash paid"
                 if status != "confirmed":
-                    label += f" ({status})"
+                    label += f" ({status}; not posted)"
                 if source_type:
                     label += f" · {source_type}"
+                # Unallocated confirmed cash is an advance/credit on the party
+                # account. Allocated cash is reflected by the settlement event.
+                # A settlement refund is paired with a reversal event, so it
+                # must not create a second advance/credit balance.
+                delta = 0
+                if status == "confirmed" and source_type != "settlement_refund":
+                    delta = -unallocated if direction == "I" else unallocated
+                if unallocated:
+                    label += f" · unallocated {unallocated}"
                 events.append(_Event(str(cash_id), _as_date(at), "1",
                     "cash_movement", f"{label}: {memo or ''}".strip(),
-                    curr, amount, 0, "cash_transaction", UUID(str(cash_id)), True))
+                    curr, amount, delta, "cash_transaction", UUID(str(cash_id)),
+                    delta == 0))
 
             # Cheque lifecycle events are memo-only. Receiving a cheque into
             # custody is deliberately not a cash receipt or settlement.
@@ -215,10 +232,11 @@ class PartyStatementService:
                            WHERE c.ledger_id=%s
                              AND (e.related_party_id=%s OR e.from_holder_party_id=%s
                                   OR e.to_holder_party_id=%s OR c.issuer_party_id=%s
-                                  OR c.received_from_party_id=%s)
+                                  OR c.received_from_party_id=%s
+                                  OR c.current_holder_party_id=%s)
                            ORDER BY e.event_at,e.id""",
                         (str(ledger_id), str(party_id), str(party_id), str(party_id),
-                         str(party_id), str(party_id)))
+                         str(party_id), str(party_id), str(party_id)))
             for row in cur.fetchall():
                 event_id, event_type, at, amount, curr, notes, cheque_id = row
                 curr = str(curr).strip().upper()

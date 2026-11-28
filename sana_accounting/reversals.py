@@ -94,6 +94,10 @@ class SettlementReversalService:
         conn = self._connection_factory()
         try:
             cur = conn.cursor()
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE", (str(ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[0] != "open":
+                raise SettlementReversalError("An open ledger is required for a refund.")
             cur.execute("""SELECT a.obligation_id,c.direction,c.currency,o.party_id,o.currency,o.status
                            FROM sana_settlement_allocation a
                            JOIN sana_cash_transaction c ON c.id=a.cash_transaction_id

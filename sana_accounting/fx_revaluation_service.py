@@ -1,0 +1,219 @@
+"""Atomic period-end valuation of open foreign-currency obligations."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Callable, Mapping, Optional
+from uuid import UUID, uuid4
+
+from .fx_settlements import FXSettlementError, OpenItemRevaluation, calculate_open_item_revaluation
+from .posting import JournalLine, JournalPostingService
+
+class FXRevaluationError(ValueError):
+    """A period-end FX revaluation cannot be safely recorded."""
+
+@dataclass(frozen=True)
+class FXRevaluationResult:
+    run_id: UUID
+    journal_id: Optional[UUID]
+    item_count: int
+    total_unrealized_gain_minor: int
+    total_unrealized_loss_minor: int
+
+class FXRevaluationService:
+    """Revalue every open foreign-currency obligation once for a ledger/date.
+
+    The original invoice snapshot is never rewritten. Each run stores the
+    previous carrying value, approved closing rate and new base carrying value.
+    The obligation's open base carrying balance advances only through the
+    append-only revaluation-item trigger.
+    """
+    ROUNDING = {"ROUND_HALF_UP": "half_up", "ROUND_HALF_EVEN": "half_even", "ROUND_DOWN": "down"}
+
+    def __init__(self, connection_factory: Callable[[], object],
+                 journal_service: JournalPostingService):
+        self._connection_factory = connection_factory
+        self._journals = journal_service
+
+    def revalue(self, *, ledger_id: UUID, fiscal_period_id: UUID, as_of_date: date,
+                closing_rate_ids: Mapping[str, UUID], rounding_mode: str,
+                idempotency_key: str, created_by: Optional[UUID] = None,
+                connection=None) -> FXRevaluationResult:
+        if not isinstance(as_of_date, date):
+            raise FXRevaluationError("A valid revaluation date is required.")
+        if rounding_mode not in self.ROUNDING:
+            raise FXRevaluationError("An explicit supported rounding mode is required.")
+        if not idempotency_key or len(idempotency_key) > 120:
+            raise FXRevaluationError("A stable revaluation idempotency key is required.")
+        if not isinstance(closing_rate_ids, Mapping):
+            raise FXRevaluationError("Closing rate IDs must be supplied by currency code.")
+        normalized_rates = {}
+        for code, rate_id in closing_rate_ids.items():
+            normalized = str(code).strip().upper()
+            if len(normalized) != 3 or not isinstance(rate_id, UUID):
+                raise FXRevaluationError("Each closing rate must map a three-letter currency to an exchange-rate ID.")
+            normalized_rates[normalized] = rate_id
+
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT id,journal_id,base_currency FROM sana_fx_revaluation_run
+                           WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
+                        (str(ledger_id), idempotency_key))
+            prior = cur.fetchone()
+            if prior:
+                cur.execute("""SELECT COUNT(*),COALESCE(SUM(unrealized_gain_minor),0),
+                                      COALESCE(SUM(unrealized_loss_minor),0)
+                               FROM sana_fx_revaluation_item WHERE run_id=%s""", (str(prior[0]),))
+                totals = cur.fetchone()
+                if owns_connection:
+                    conn.commit()
+                return FXRevaluationResult(UUID(str(prior[0])),
+                    UUID(str(prior[1])) if prior[1] else None, int(totals[0]),
+                    int(totals[1]), int(totals[2]))
+
+            cur.execute("""SELECT l.base_currency,l.business_instance_id,p.status,p.starts_on,p.ends_on
+                           FROM sana_ledger l
+                           JOIN sana_fiscal_period p ON p.ledger_id=l.id
+                           WHERE l.id=%s AND p.id=%s FOR UPDATE OF l,p""",
+                        (str(ledger_id), str(fiscal_period_id)))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[2] != "open" or not ledger[3] <= as_of_date <= ledger[4]:
+                raise FXRevaluationError("An open fiscal period covering the revaluation date is required.")
+            base_currency = str(ledger[0]).strip().upper()
+            business_id = UUID(str(ledger[1]))
+
+            cur.execute("""SELECT o.id,o.party_id,o.direction,o.currency,
+                                  o.amount_minor-o.settled_minor,o.open_base_carrying_minor,
+                                  o.currency_minor_unit_digits,o.base_currency_minor_unit_digits
+                           FROM sana_obligation o
+                           WHERE o.ledger_id=%s AND o.status IN ('open','partially_settled')
+                             AND o.currency<>%s AND o.amount_minor>o.settled_minor
+                           ORDER BY o.currency,o.id FOR UPDATE""",
+                        (str(ledger_id), base_currency))
+            obligations = cur.fetchall()
+            calculations = []
+            for row in obligations:
+                obligation_id, party_id, direction, currency, outstanding, carrying, currency_digits, base_digits = row
+                currency = str(currency).strip().upper()
+                if currency not in normalized_rates:
+                    raise FXRevaluationError(f"An approved closing rate ID is required for {currency}.")
+                if carrying is None or currency_digits is None or base_digits is None:
+                    raise FXRevaluationError(
+                        f"Open {currency} obligation {obligation_id} has no complete FX carrying snapshot; resolve its opening valuation first."
+                    )
+                rate_id = normalized_rates[currency]
+                cur.execute("""SELECT rate FROM sana_exchange_rate
+                               WHERE id=%s AND business_instance_id=%s
+                                 AND base_currency=%s AND quote_currency=%s
+                                 AND status='approved'
+                                 AND effective_at < (%s + INTERVAL '1 day')""",
+                            (str(rate_id),str(business_id),currency,base_currency,as_of_date))
+                rate_row = cur.fetchone()
+                if rate_row is None:
+                    raise FXRevaluationError(f"Closing rate for {currency} is not approved and effective on {as_of_date}.")
+                rate = Decimal(str(rate_row[0]))
+                try:
+                    calc = calculate_open_item_revaluation(
+                        direction=direction, obligation_currency=currency,
+                        base_currency=base_currency, outstanding_minor=int(outstanding),
+                        carrying_base_minor=int(carrying),
+                        obligation_minor_digits=int(currency_digits),
+                        base_minor_digits=int(base_digits),
+                        closing_base_rate=rate, rounding=self.ROUNDING[rounding_mode],
+                    )
+                except (FXSettlementError, TypeError, ValueError) as exc:
+                    raise FXRevaluationError(str(exc)) from exc
+                calculations.append((UUID(str(obligation_id)), UUID(str(party_id)),
+                                     direction, currency, rate_id, rate, calc))
+
+            required = set()
+            for _, _, direction, _, _, _, calc in calculations:
+                required.add("accounts_receivable" if direction == "receivable" else "accounts_payable")
+                if calc.unrealized_gain_minor:
+                    required.add("fx_unrealized_gain")
+                if calc.unrealized_loss_minor:
+                    required.add("fx_unrealized_loss")
+            mappings = {}
+            if required:
+                cur.execute("""SELECT mapping_code,account_id FROM sana_ledger_account_mapping
+                               WHERE ledger_id=%s AND mapping_code=ANY(%s)""",
+                            (str(ledger_id), sorted(required)))
+                mappings = {row[0]: UUID(str(row[1])) for row in cur.fetchall()}
+                if set(mappings) != required:
+                    raise FXRevaluationError("Missing ledger account mappings: "+
+                                             ", ".join(sorted(required-set(mappings))))
+
+            journal_id = None
+            journal_lines = []
+            for _, party_id, direction, _, _, _, calc in calculations:
+                gain = calc.unrealized_gain_minor
+                loss = calc.unrealized_loss_minor
+                if not gain and not loss:
+                    continue
+                control = mappings["accounts_receivable" if direction == "receivable" else "accounts_payable"]
+                if gain:
+                    journal_lines.extend((
+                        JournalLine(account_id=control, party_id=party_id, currency=base_currency,
+                                    debit_minor=gain, base_debit_minor=gain, exchange_rate="1",
+                                    memo="Increase open-item base carrying value"),
+                        JournalLine(account_id=mappings["fx_unrealized_gain"], currency=base_currency,
+                                    credit_minor=gain, base_credit_minor=gain, exchange_rate="1",
+                                    memo="Unrealized FX gain"),
+                    ))
+                if loss:
+                    journal_lines.extend((
+                        JournalLine(account_id=mappings["fx_unrealized_loss"], currency=base_currency,
+                                    debit_minor=loss, base_debit_minor=loss, exchange_rate="1",
+                                    memo="Unrealized FX loss"),
+                        JournalLine(account_id=control, party_id=party_id, currency=base_currency,
+                                    credit_minor=loss, base_credit_minor=loss, exchange_rate="1",
+                                    memo="Decrease open-item base carrying value"),
+                    ))
+
+            run_id = uuid4()
+            if journal_lines:
+                cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                            (str(ledger_id),))
+                journal_no = int(cur.fetchone()[0])
+                journal_id = self._journals.post(
+                    ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                    journal_no=journal_no, journal_date=as_of_date,
+                    source_module="accounting", source_type="fx_revaluation", source_id=run_id,
+                    description=f"Period-end FX revaluation {as_of_date}",
+                    lines=journal_lines, idempotency_key="fx-revaluation:"+idempotency_key,
+                    created_by=created_by, connection=conn,
+                )
+
+            cur.execute("""INSERT INTO sana_fx_revaluation_run
+                (id,ledger_id,fiscal_period_id,as_of_date,base_currency,rounding_mode,
+                 journal_id,idempotency_key,created_by)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (str(run_id),str(ledger_id),str(fiscal_period_id),as_of_date,base_currency,
+                 rounding_mode,str(journal_id) if journal_id else None,idempotency_key,
+                 str(created_by) if created_by else None))
+
+            total_gain = total_loss = 0
+            for obligation_id, party_id, direction, currency, rate_id, rate, calc in calculations:
+                cur.execute("""INSERT INTO sana_fx_revaluation_item
+                    (run_id,ledger_id,obligation_id,currency,rate_id,closing_rate,
+                     outstanding_minor,carrying_base_minor,closing_base_minor,
+                     unrealized_gain_minor,unrealized_loss_minor)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (str(run_id),str(ledger_id),str(obligation_id),currency,str(rate_id),
+                     str(rate),calc.outstanding_minor,calc.carrying_base_minor,
+                     calc.closing_base_minor,calc.unrealized_gain_minor,calc.unrealized_loss_minor))
+                total_gain += calc.unrealized_gain_minor
+                total_loss += calc.unrealized_loss_minor
+
+            if owns_connection:
+                conn.commit()
+            return FXRevaluationResult(run_id,journal_id,len(calculations),total_gain,total_loss)
+        except Exception:
+            if owns_connection:
+                conn.rollback()
+            raise
+        finally:
+            if owns_connection:
+                conn.close()

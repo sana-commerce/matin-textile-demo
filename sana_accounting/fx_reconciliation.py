@@ -218,14 +218,26 @@ class FXControlReconciliationService:
                           COUNT(*)
                    FROM sana_customer_advance ca
                    LEFT JOIN LATERAL (
-                     SELECT SUM(amount_minor) AS applied_minor,
-                            SUM(base_amount_minor) AS applied_base_minor
-                     FROM sana_customer_advance_application WHERE advance_id=ca.id
+                     SELECT SUM(x.amount_minor) AS applied_minor,
+                            SUM(x.base_amount_minor) AS applied_base_minor
+                     FROM (
+                       SELECT amount_minor,base_amount_minor
+                         FROM sana_customer_advance_application WHERE advance_id=ca.id
+                       UNION ALL
+                       SELECT amount_minor,advance_base_released_minor AS base_amount_minor
+                         FROM sana_customer_advance_fx_application WHERE advance_id=ca.id
+                     ) x
                    ) app ON true
                    LEFT JOIN LATERAL (
-                     SELECT SUM(amount_minor) AS reversed_minor,
-                            SUM(base_amount_minor) AS reversed_base_minor
-                     FROM sana_customer_advance_application_reversal WHERE advance_id=ca.id
+                     SELECT SUM(x.amount_minor) AS reversed_minor,
+                            SUM(x.base_amount_minor) AS reversed_base_minor
+                     FROM (
+                       SELECT amount_minor,base_amount_minor
+                         FROM sana_customer_advance_application_reversal WHERE advance_id=ca.id
+                       UNION ALL
+                       SELECT amount_minor,advance_base_released_minor AS base_amount_minor
+                         FROM sana_customer_advance_fx_application_reversal WHERE advance_id=ca.id
+                     ) x
                    ) rev ON true
                    WHERE ca.ledger_id=%s AND ca.effective_date<=%s
                    GROUP BY ca.currency ORDER BY ca.currency""",
@@ -284,8 +296,15 @@ class FXControlReconciliationService:
                        WHERE ledger_id=%s AND effective_date>%s)
                      +
                      (SELECT COUNT(*) FROM sana_customer_advance_application_reversal
+                       WHERE ledger_id=%s AND effective_date>%s)
+                     +
+                     (SELECT COUNT(*) FROM sana_customer_advance_fx_application
+                       WHERE ledger_id=%s AND effective_date>%s)
+                     +
+                     (SELECT COUNT(*) FROM sana_customer_advance_fx_application_reversal
                        WHERE ledger_id=%s AND effective_date>%s)""",
-                (str(ledger_id),as_of_date,str(ledger_id),as_of_date),
+                (str(ledger_id),as_of_date,str(ledger_id),as_of_date,
+                 str(ledger_id),as_of_date,str(ledger_id),as_of_date),
             )
             if int(cur.fetchone()[0]):
                 blockers.append("customer_advance_activity_after_cutoff")

@@ -106,6 +106,12 @@ def main() -> None:
                            VALUES (%s,'USD','IRR',43000,'2026-11-28T00:00:00Z','manual','approved',now())
                            RETURNING id""",(str(business),))
             closing_rate = cur.fetchone()[0]
+            cur.execute("""INSERT INTO sana_exchange_rate
+                           (business_instance_id,base_currency,quote_currency,rate,effective_at,
+                            source_kind,status,approved_at)
+                           VALUES (%s,'USD','IRR',41000,'2026-11-28T00:00:00Z','manual','approved',now())
+                           RETURNING id""",(str(business),))
+            lower_advance_rate = cur.fetchone()[0]
 
         obligation_service = ObligationService(lambda: None)
         adapter = InvoiceObligationAdapter(obligation_service)
@@ -271,6 +277,27 @@ def main() -> None:
         assert advance_reapplication.advance_base_released_minor==430000
         assert advance_reapplication.receivable_base_settled_minor==420000
         assert advance_reapplication.realized_gain_minor==10000
+
+        # A second receipt at a lower carrying rate realizes an FX loss on application.
+        second_advance_id, _ = advance_service.receive(CustomerAdvanceReceipt(
+            ledger_id=ledger,party_id=party,financial_account_id=advance_financial,
+            fiscal_period_id=period,amount_minor=2000,base_amount_minor=820000,
+            currency="USD",effective_date=date(2026,11,28),
+            idempotency_key="fx-advance-receipt-2",description="Second USD customer advance",
+            exchange_rate_id=lower_advance_rate,rounding_mode="ROUND_HALF_UP",
+        ),connection=conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            loss_apply_no = int(cur.fetchone()[0])
+        loss_application = fx_advance_service.apply_to_obligation(
+            ledger_id=ledger,advance_id=second_advance_id,obligation_id=obligation_id,
+            amount_minor=1000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=loss_apply_no,idempotency_key="fx-advance-loss-apply-1",connection=conn,
+        )
+        assert loss_application.advance_base_released_minor==410000
+        assert loss_application.receivable_base_settled_minor==420000
+        assert loss_application.realized_loss_minor==10000
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS sana_fiscal_period_close_request (
     id UUID PRIMARY KEY,
     ledger_id UUID NOT NULL REFERENCES sana_ledger(id) ON DELETE RESTRICT,
     fiscal_period_id UUID NOT NULL REFERENCES sana_fiscal_period(id) ON DELETE RESTRICT,
-    requested_by UUID,
+    requested_by UUID NOT NULL,
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     request_reason TEXT NOT NULL CHECK (length(trim(request_reason)) > 0),
     reconciliation_report JSONB NOT NULL,
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS sana_fiscal_period_close_event (
     id UUID PRIMARY KEY,
     request_id UUID NOT NULL REFERENCES sana_fiscal_period_close_request(id) ON DELETE RESTRICT,
     event_type VARCHAR(24) NOT NULL CHECK (event_type IN ('requested','approved','rejected','cancelled')),
-    actor_user_id UUID,
+    actor_user_id UUID NOT NULL,
     event_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     reason TEXT,
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb

@@ -67,7 +67,7 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
         return FakeConnection([
             (self.ledger,),
             ("open",),
-            (self.ledger, 10000, "IRR", status, "bank", self.received_from),
+            (self.ledger, 10000, "IRR", status, "bank", self.received_from, self.bank_account),
             (self.ledger, "IRR", direction, "open"),
         ])
 
@@ -128,7 +128,7 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
     def test_wrong_currency_or_ledger_is_rejected_before_posting(self):
         conn = FakeConnection([
             (self.ledger,), ("open",),
-            (self.ledger, 10000, "USD", "deposited", "bank", self.received_from),
+            (self.ledger, 10000, "USD", "deposited", "bank", self.received_from, self.bank_account),
             (self.ledger, "IRR", "receivable", "open"),
         ])
         with self.assertRaises(ChequeClearingError):

@@ -110,9 +110,9 @@ BEGIN
         AND open_base_carrying_minor=4000 AND status='partially_settled') THEN
     RAISE EXCEPTION 'Advance application reversal did not restore receivable balance and carrying value';
   END IF;
-  IF (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance)
-       - (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application)
-       + (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application_reversal) <> 6000 THEN
+  IF (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance WHERE ledger_id=v_ledger)
+       - (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application WHERE ledger_id=v_ledger)
+       + (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application_reversal WHERE ledger_id=v_ledger) <> 6000 THEN
     RAISE EXCEPTION 'Advance balance after reversal did not reconcile to 6000';
   END IF;
   v_blocked := false;

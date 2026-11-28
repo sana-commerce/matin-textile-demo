@@ -5,6 +5,7 @@ from .cash import CashTransaction, CashTransactionError, CashTransactionService
 from .obligations import Obligation, ObligationError, ObligationService, SettlementService
 from .parties import Party, PartyError, PartyService
 from .invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
+from .workflows import InvoiceAccountingWorkflow
 from .reversals import SettlementReversalError, SettlementReversalService
 from .statements import PartyStatement, PartyStatementError, PartyStatementService, StatementEntry
 from .database import DatabaseConfigurationError, connection_factory, connect_postgres
@@ -15,7 +16,7 @@ __all__ = [
     "CashTransaction", "CashTransactionError", "CashTransactionService",
     "Obligation", "ObligationError", "ObligationService", "SettlementService",
     "Party", "PartyError", "PartyService",
-    "InvoiceObligationAdapter", "InvoiceObligationSource",
+    "InvoiceObligationAdapter", "InvoiceObligationSource", "InvoiceAccountingWorkflow",
     "SettlementReversalError", "SettlementReversalService",
     "PartyStatement", "PartyStatementError", "PartyStatementService", "StatementEntry",
     "DatabaseConfigurationError", "connection_factory", "connect_postgres",

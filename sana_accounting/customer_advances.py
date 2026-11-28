@@ -148,8 +148,8 @@ class CustomerAdvanceService:
             raise CustomerAdvanceError("A journal posting service is required.")
         if type(amount_minor) is not int or amount_minor <= 0:
             raise CustomerAdvanceError("Application amount must be a positive integer.")
-        if not idempotency_key or len(idempotency_key) > 120:
-            raise CustomerAdvanceError("A stable application idempotency key is required.")
+        if not idempotency_key or len(idempotency_key) > 106:
+            raise CustomerAdvanceError("Application idempotency key must be 1–106 characters.")
         owns = connection is None
         conn = connection if connection is not None else self._connection_factory()
         try:

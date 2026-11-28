@@ -2,8 +2,10 @@ import unittest
 from decimal import Decimal
 from uuid import uuid4
 
+from sana_accounting.posting import JournalLine
 from sana_core.invoice_workflows import (
-    InvoiceLineInput, InvoicePostingService, InvoiceWorkflowError, _normalize_lines,
+    InvoiceLineInput, InvoicePostingService, InvoiceWorkflowError,
+    _normalize_lines, _validate_counterparty_journal,
 )
 
 

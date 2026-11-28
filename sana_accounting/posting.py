@@ -60,13 +60,14 @@ class JournalPostingService:
              description: str, lines: Sequence[JournalLine],
              idempotency_key: str, created_by: Optional[UUID] = None,
              source_type: Optional[str] = None,
-             source_id: Optional[UUID] = None) -> UUID:
+             source_id: Optional[UUID] = None, connection=None) -> UUID:
         if not idempotency_key or len(idempotency_key) > 120:
             raise PostingError("A stable idempotency key (1–120 chars) is required.")
         if journal_no <= 0 or not source_module or not description:
             raise PostingError("Journal number, source module and description are required.")
         validate_lines(lines)
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             # Serialize posting against period close and concurrent duplicate requests.
@@ -87,7 +88,8 @@ class JournalPostingService:
                         (str(ledger_id), idempotency_key))
             existing = cur.fetchone()
             if existing:
-                conn.commit()
+                if owns_connection:
+                    conn.commit()
                 return UUID(str(existing[0]))
             account_ids = list({str(line.account_id) for line in lines})
             cur.execute("SELECT id FROM sana_account WHERE ledger_id=%s AND is_active=true AND id = ANY(%s)",
@@ -121,10 +123,13 @@ class JournalPostingService:
                         (str(created_by) if created_by else None, str(journal_id)))
             if cur.rowcount != 1:
                 raise PostingError("Journal could not transition to posted.")
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return journal_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()

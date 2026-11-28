@@ -6,6 +6,7 @@ mappers can be implemented and retried without duplicating destination rows.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -258,6 +259,16 @@ class LegacyImportRepository:
             raise LegacyImportError("A deterministic LegacySourceRecord is required.")
         if not callable(mapper):
             raise LegacyImportError("A record mapper callback is required.")
+        try:
+            encoded = json.dumps(
+                source_record.payload, ensure_ascii=False, sort_keys=True,
+                separators=(",", ":"), allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            raise LegacyImportError("Source record payload is not canonical JSON.") from None
+        actual_digest = hashlib.sha256(encoded).hexdigest()
+        if actual_digest != source_record.payload_sha256:
+            raise LegacyImportError("Source record payload does not match its SHA-256 fingerprint.")
         existing = self.lookup_mapping(
             connection, context, batch_id=batch_id,
             source_table=source_record.source_table,

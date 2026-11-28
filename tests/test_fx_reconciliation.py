@@ -21,17 +21,19 @@ class FXControlReconciliationTests(unittest.TestCase):
             obligation_rows=[
                 ("receivable", "USD", 10000, 4200000, 1),
                 ("payable", "EUR", 5000, 2300000, 1),
+                ("customer_advance", "USD", 2000, 840000, 1),
             ],
             ledger_rows=[
                 ("receivable", "USD", 10000, 4200000),
                 ("payable", "EUR", -5000, -2300000),
+                ("customer_advance", "USD", -2000, -840000),
             ],
         )
         self.assertTrue(report.passed)
         self.assertEqual(report.currency_checks[0].difference_minor, 0)
         self.assertEqual(
             {row.direction: row.difference_minor for row in report.base_checks},
-            {"receivable": 0, "payable": 0},
+            {"receivable": 0, "payable": 0, "customer_advance": 0},
         )
 
     def test_foreign_currency_difference_fails(self):

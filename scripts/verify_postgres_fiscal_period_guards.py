@@ -13,8 +13,8 @@ from sana_core.fiscal_periods import (
 )
 from sana_core.models import (
     FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount,
-    Membership, Organization, Permission, PeriodCloseRun, PeriodReopenEvent,
-    Role, RolePermission, User,
+    Membership, Organization, OrganizationCurrency, OrganizationFinancialSettings,
+    Permission, PeriodCloseRun, PeriodReopenEvent, Role, RolePermission, User,
 )
 
 
@@ -44,6 +44,16 @@ def main():
         requester = User(username=f"period-request-{suffix}", password_hash="test-hash")
         approver = User(username=f"period-approve-{suffix}", password_hash="test-hash")
         db.add_all([organization, requester, approver])
+        db.flush()
+        # Base currency must be explicitly enabled and configured before any
+        # posted journal entry; period-close validation now enforces this.
+        db.add(OrganizationCurrency(
+            organization_id=organization.id, currency_code="IRR", is_enabled=True,
+        ))
+        db.add(OrganizationFinancialSettings(
+            organization_id=organization.id, base_currency_code="IRR",
+            rounding_mode="ROUND_HALF_UP",
+        ))
         db.flush()
         manager_role = db.scalar(select(Role).where(Role.code == "organization_manager"))
         owner_role = db.scalar(select(Role).where(Role.code == "organization_owner"))

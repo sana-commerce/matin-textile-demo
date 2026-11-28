@@ -135,12 +135,21 @@ def upgrade():
             END IF;
             RETURN OLD;
           END IF;
+          IF TG_OP = 'INSERT' THEN
+            IF NEW.status = 'approved' AND
+               (NEW.approved_by IS NULL OR NEW.approved_at IS NULL OR
+                NEW.approved_by IS NOT DISTINCT FROM NEW.created_by) THEN
+              RAISE EXCEPTION 'Approving an exchange rate requires an independent approver and timestamp';
+            END IF;
+            RETURN NEW;
+          END IF;
           IF OLD.status = 'approved' THEN
             RAISE EXCEPTION 'Approved exchange rates are immutable';
           END IF;
           IF NEW.status = 'approved' AND
-             (NEW.approved_by IS NULL OR NEW.approved_at IS NULL) THEN
-            RAISE EXCEPTION 'Approving an exchange rate requires an approver and timestamp';
+             (NEW.approved_by IS NULL OR NEW.approved_at IS NULL OR
+              NEW.approved_by IS NOT DISTINCT FROM NEW.created_by) THEN
+            RAISE EXCEPTION 'Approving an exchange rate requires an independent approver and timestamp';
           END IF;
           RETURN NEW;
         END;
@@ -148,7 +157,7 @@ def upgrade():
     """)
     op.execute("""
         CREATE TRIGGER trg_exchange_rate_immutable
-        BEFORE UPDATE OR DELETE ON exchange_rates
+        BEFORE INSERT OR UPDATE OR DELETE ON exchange_rates
         FOR EACH ROW EXECUTE FUNCTION sana_protect_approved_exchange_rate();
     """)
 

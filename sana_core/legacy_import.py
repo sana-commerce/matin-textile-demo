@@ -236,6 +236,32 @@ class LegacyImportRepository:
         finally:
             cur.close()
 
+    def import_record(self, connection, context: BusinessContext, *,
+                      batch_id: UUID, source_table: str, source_primary_key: str,
+                      source_payload_sha256: str, mapper) -> tuple[LegacyRecordMapping, bool]:
+        """Import one row atomically; return (mapping, was_newly_imported).
+
+        The mapper receives (connection, context) and must return
+        (target_entity_code, target_uuid). Its writes and the identity mapping
+        must share the caller's transaction.
+        """
+        if not callable(mapper):
+            raise LegacyImportError("A record mapper callback is required.")
+        existing = self.lookup_mapping(
+            connection, context, batch_id=batch_id, source_table=source_table,
+            source_primary_key=source_primary_key,
+            source_payload_sha256=source_payload_sha256,
+        )
+        if existing is not None:
+            return existing, False
+        target_table, target_id = mapper(connection, context)
+        mapping = self.record_mapping(
+            connection, context, batch_id=batch_id, source_table=source_table,
+            source_primary_key=source_primary_key, target_table=target_table,
+            target_id=target_id, source_payload_sha256=source_payload_sha256,
+        )
+        return mapping, True
+
     def complete(self, connection, context: BusinessContext, *, batch_id: UUID) -> None:
         cur = self._cursor(connection)
         try:

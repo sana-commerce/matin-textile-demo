@@ -17,6 +17,10 @@ from .fx_settlement_service import FXSettlementService, FXSettlementServiceError
 from .fx_revaluation_service import FXRevaluationService, FXRevaluationError, FXRevaluationResult
 from .fx_reversals import FXSettlementReversalService, FXReversalError, PostedFXReversal
 from .customer_advances import CustomerAdvanceError, CustomerAdvanceReceipt, CustomerAdvanceService
+from .fx_customer_advances import (
+    FXCustomerAdvanceCalculationError, FXAdvanceApplicationAmounts,
+    calculate_fx_advance_application, cumulative_reversal_component,
+)
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -35,4 +39,6 @@ __all__ = [
     "FXRevaluationService", "FXRevaluationError", "FXRevaluationResult",
     "FXSettlementReversalService", "FXReversalError", "PostedFXReversal",
     "CustomerAdvanceError", "CustomerAdvanceReceipt", "CustomerAdvanceService",
+    "FXCustomerAdvanceCalculationError", "FXAdvanceApplicationAmounts",
+    "calculate_fx_advance_application", "cumulative_reversal_component",
 ]

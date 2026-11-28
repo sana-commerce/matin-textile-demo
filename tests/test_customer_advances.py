@@ -151,7 +151,7 @@ class CustomerAdvanceTests(unittest.TestCase):
             None,
             (advance_id, obligation_id, self.party, "IRR", 6000, 6000),
             (0,),
-            (3,),
+            (4,),
             (reversal_id,),
         ])
         journals, cash = Journals(), Cash()

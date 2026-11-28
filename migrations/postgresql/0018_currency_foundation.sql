@@ -54,4 +54,49 @@ CREATE INDEX IF NOT EXISTS ix_sana_exchange_rate_lookup
  WHERE status='approved';
 CREATE INDEX IF NOT EXISTS ix_sana_exchange_rate_source
  ON sana_exchange_rate(business_instance_id,source_kind,source_reference);
+
+-- The configured base currency must match the business identity setting.
+CREATE OR REPLACE FUNCTION sana_validate_business_currency_base()
+RETURNS TRIGGER LANGUAGE plpgsql AS $
+DECLARE v_base CHAR(3);
+BEGIN
+ SELECT base_currency INTO v_base FROM sana_business_instance
+  WHERE id=NEW.business_instance_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Business instance does not exist'; END IF;
+ IF (NEW.currency_code = v_base) IS DISTINCT FROM NEW.is_base THEN
+  RAISE EXCEPTION 'Exactly the business base currency must be marked is_base';
+ END IF;
+ RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS trg_sana_business_currency_base ON sana_business_currency;
+CREATE TRIGGER trg_sana_business_currency_base
+ BEFORE INSERT OR UPDATE OF business_instance_id,currency_code,is_base
+ ON sana_business_currency FOR EACH ROW
+ EXECUTE FUNCTION sana_validate_business_currency_base();
+
+-- An FX quote can only be recorded for currencies enabled by that business.
+CREATE OR REPLACE FUNCTION sana_validate_exchange_rate_currencies()
+RETURNS TRIGGER LANGUAGE plpgsql AS $
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM sana_business_currency
+   WHERE business_instance_id=NEW.business_instance_id
+     AND currency_code=NEW.base_currency AND is_enabled
+ ) OR NOT EXISTS (
+  SELECT 1 FROM sana_business_currency
+   WHERE business_instance_id=NEW.business_instance_id
+     AND currency_code=NEW.quote_currency AND is_enabled
+ ) THEN
+  RAISE EXCEPTION 'Exchange-rate currencies must both be enabled for the business';
+ END IF;
+ RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS trg_sana_exchange_rate_currencies ON sana_exchange_rate;
+CREATE TRIGGER trg_sana_exchange_rate_currencies
+ BEFORE INSERT OR UPDATE OF business_instance_id,base_currency,quote_currency
+ ON sana_exchange_rate FOR EACH ROW
+ EXECUTE FUNCTION sana_validate_exchange_rate_currencies();
+
 COMMIT;

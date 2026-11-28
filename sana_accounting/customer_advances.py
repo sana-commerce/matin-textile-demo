@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 from uuid import UUID, uuid4
 
@@ -114,8 +114,13 @@ class CustomerAdvanceService:
                 currency_digits,base_digits = int(fx_row[0]),int(fx_row[1])
                 rate = Decimal(str(fx_row[3]))
                 rate_id = item.exchange_rate_id
-                if item.exchange_rate is not None and Decimal(str(item.exchange_rate)) != rate:
-                    raise CustomerAdvanceError("Supplied exchange rate differs from the approved rate ID.")
+                if item.exchange_rate is not None:
+                    try:
+                        supplied_rate = Decimal(str(item.exchange_rate))
+                    except (InvalidOperation, ValueError, TypeError) as exc:
+                        raise CustomerAdvanceError("Supplied exchange rate is invalid.") from exc
+                    if not supplied_rate.is_finite() or supplied_rate != rate:
+                        raise CustomerAdvanceError("Supplied exchange rate differs from the approved rate ID.")
                 try:
                     expected_base = convert_minor_units(
                         item.amount_minor,currency_digits,base_digits,rate,

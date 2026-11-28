@@ -40,6 +40,9 @@ BEGIN
   IF NOT FOUND OR v_ledger_status<>'open' THEN
     RAISE EXCEPTION 'Advance application reversal requires an open ledger';
   END IF;
+  PERFORM 1 FROM sana_customer_advance
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Customer advance receipt is missing'; END IF;
   SELECT ledger_id,advance_id,obligation_id,party_id,currency,amount_minor,base_amount_minor
     INTO v_app_ledger,v_app_advance,v_app_obligation,v_app_party,v_app_currency,
          v_app_amount,v_app_base
@@ -101,6 +104,11 @@ BEGIN
     RAISE EXCEPTION 'Reversal journal must debit AR and credit customer advances for the same customer';
   END IF;
 
+  PERFORM set_config('sana.customer_advance_balance','on',true);
+  UPDATE sana_customer_advance
+     SET open_base_carrying_minor=open_base_carrying_minor+NEW.base_amount_minor
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Customer advance carrying balance could not be restored'; END IF;
   PERFORM set_config('sana.obligation_settlement','on',true);
   PERFORM set_config('sana.fx_settlement','on',true);
   UPDATE sana_obligation

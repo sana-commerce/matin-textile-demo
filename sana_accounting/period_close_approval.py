@@ -48,6 +48,8 @@ class FiscalPeriodCloseApprovalService:
                 request_reason: str, idempotency_key: str,
                 requested_by: Optional[UUID] = None, connection=None
                 ) -> FiscalPeriodCloseRequestResult:
+        if requested_by is None:
+            raise FiscalPeriodCloseApprovalError("An authenticated requester is required.")
         if not request_reason or not request_reason.strip():
             raise FiscalPeriodCloseApprovalError("A reason for requesting period close is required.")
         if not idempotency_key or len(idempotency_key) > 120:

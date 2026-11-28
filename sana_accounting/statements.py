@@ -5,8 +5,9 @@ Financial balance semantics:
 * payable increases the party's credit balance (negative);
 * cash allocations reduce the relevant outstanding balance;
 * settlement reversals restore it;
-* raw cash movements and cheque custody/earmark events are shown as memo
-  activity and never change the obligation balance a second time.
+* allocated cash is represented by settlement rows; unallocated confirmed
+  cash becomes an advance/credit; settlement refunds pair with reversals;
+* cheque custody/earmark events are memo-only and never count as cash.
 """
 from __future__ import annotations
 
@@ -94,7 +95,10 @@ def _assemble(ledger_id: UUID, party_id: UUID, start_date: Optional[date],
               end_date: Optional[date], events: list[_Event]) -> PartyStatement:
     if start_date and end_date and end_date < start_date:
         raise PartyStatementError("End date cannot be earlier than start date.")
-    events.sort(key=lambda e: (e.effective_at, e.sort_at, e.event_id))
+    priority = {"obligation_created": 0, "cash_movement": 1,
+                "settlement_allocated": 2, "settlement_reversed": 3}
+    events.sort(key=lambda e: (e.effective_at, e.sort_at,
+                               priority.get(e.event_type, 4), e.event_id))
     opening: dict[str, int] = {}
     visible: list[_Event] = []
     for event in events:

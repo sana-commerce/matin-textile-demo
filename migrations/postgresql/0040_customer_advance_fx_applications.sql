@@ -22,14 +22,14 @@ END;
 $mig$;
 
 CREATE OR REPLACE FUNCTION sana_initialize_customer_advance_open_carrying()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $init$
 BEGIN
   IF NEW.open_base_carrying_minor IS NULL THEN
     NEW.open_base_carrying_minor:=NEW.amount_base_minor;
   END IF;
   RETURN NEW;
 END;
-$;
+$init$;
 DROP TRIGGER IF EXISTS aaa_sana_customer_advance_open_carrying_init ON sana_customer_advance;
 CREATE TRIGGER aaa_sana_customer_advance_open_carrying_init
  BEFORE INSERT ON sana_customer_advance
@@ -462,7 +462,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION sana_reject_customer_advance_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $immutable$
 BEGIN
   IF (NEW.id,NEW.ledger_id,NEW.party_id,NEW.cash_transaction_id,NEW.receipt_journal_id,
       NEW.currency,NEW.amount_minor,NEW.base_currency,NEW.amount_base_minor,
@@ -483,12 +483,12 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$immutable$;
 
 CREATE OR REPLACE FUNCTION sana_reject_customer_advance_fx_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $fximmutable$
 BEGIN RAISE EXCEPTION 'FX customer advance applications and reversals are append-only'; END;
-$;
+$fximmutable$;
 DROP TRIGGER IF EXISTS trg_sana_customer_advance_fx_application
  ON sana_customer_advance_fx_application;
 CREATE TRIGGER trg_sana_customer_advance_fx_application

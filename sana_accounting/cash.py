@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 from uuid import UUID
 
@@ -28,6 +28,7 @@ class CashTransaction:
     counterparty_party_id: Optional[UUID] = None
     created_by: Optional[UUID] = None
     memo: Optional[str] = None
+    exchange_rate: Optional[str] = None
 
 class CashTransactionService:
     """Create a confirmed cash transaction and posted GL journal atomically."""
@@ -45,6 +46,13 @@ class CashTransactionService:
             raise CashTransactionError("Currency and description are required.")
         if not item.idempotency_key or len(item.idempotency_key) > 120:
             raise CashTransactionError("A stable idempotency key is required.")
+        if item.exchange_rate is not None:
+            try:
+                explicit_rate = Decimal(str(item.exchange_rate))
+            except (InvalidOperation, TypeError, ValueError):
+                raise CashTransactionError("Exchange rate must be a valid decimal.") from None
+            if not explicit_rate.is_finite() or explicit_rate <= 0:
+                raise CashTransactionError("Exchange rate must be positive and finite.")
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()
         return self._record_on_connection(item, conn, owns_connection)
@@ -129,6 +137,12 @@ class CashTransactionService:
                                FROM sana_journal_line WHERE journal_id=%s""", (str(existing[1]),))
                 if int(cur.fetchone()[0]) != item.base_amount_minor:
                     raise CashTransactionError("Idempotency key does not match the original base-currency amount.")
+                if item.exchange_rate is not None:
+                    cur.execute("SELECT DISTINCT exchange_rate FROM sana_journal_line WHERE journal_id=%s",
+                                (str(existing[1]),))
+                    stored_rates = {Decimal(str(row[0])) for row in cur.fetchall()}
+                    if stored_rates != {Decimal(str(item.exchange_rate))}:
+                        raise CashTransactionError("Idempotency key does not match the approved exchange-rate snapshot.")
                 if owns_connection:
                     conn.commit()
                 return UUID(str(existing[0])), UUID(str(existing[1]))
@@ -165,7 +179,8 @@ class CashTransactionService:
             else:
                 lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment"),
                          (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description))
-            rate = format(Decimal(item.base_amount_minor) / Decimal(item.amount_minor), ".10f")
+            rate = (format(Decimal(str(item.exchange_rate)), ".12f") if item.exchange_rate is not None
+                    else format(Decimal(item.base_amount_minor) / Decimal(item.amount_minor), ".10f"))
             for n,(account_id,debit,credit,base_debit,base_credit,memo) in enumerate(lines,1):
                 cur.execute("""INSERT INTO sana_journal_line
                     (journal_id,line_no,account_id,currency,debit_minor,credit_minor,

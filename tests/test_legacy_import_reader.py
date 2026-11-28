@@ -37,6 +37,12 @@ class LegacyImportReaderTests(unittest.TestCase):
             list(iter_legacy_records(connection, "users"))
         connection.close()
 
+    def test_reports_missing_allowlisted_table_as_source_read_error(self):
+        connection = self.make_db()
+        with self.assertRaises(LegacySourceReadError):
+            list(iter_legacy_records(connection, "suppliers"))
+        connection.close()
+
     def test_rejects_invalid_batch_size(self):
         connection = self.make_db()
         with self.assertRaises(LegacySourceReadError):

@@ -41,7 +41,7 @@ class LegacyRecordMapping:
 class LegacyImportRepository:
     """All methods use the caller's connection; none commits or closes it."""
 
-    _CODE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
+    _CODE = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
     _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
     @staticmethod

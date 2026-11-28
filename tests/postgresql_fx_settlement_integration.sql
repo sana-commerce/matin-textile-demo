@@ -184,6 +184,10 @@ BEGIN
  BEGIN UPDATE sana_fx_revaluation_item SET closing_rate=1 WHERE run_id=v_reval_run;
  EXCEPTION WHEN OTHERS THEN v_rejected:=true; END;
  IF NOT v_rejected THEN RAISE EXCEPTION 'FX revaluation snapshot was mutable'; END IF;
+ v_rejected:=false;
+ BEGIN UPDATE sana_fx_settlement_reversal SET reason='tampered' WHERE id=v_reversal_id;
+ EXCEPTION WHEN OTHERS THEN v_rejected:=true; END;
+ IF NOT v_rejected THEN RAISE EXCEPTION 'FX settlement reversal snapshot was mutable'; END IF;
 
  RAISE NOTICE 'SANA FX settlement and revaluation integration tests passed';
 END;

@@ -1,8 +1,14 @@
+import json
 import sqlite3
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
 from decimal import Decimal
 
 from sana_core.legacy_import_inspector import inspect_legacy_sqlite
+from tools.legacy_import_dry_run import main as dry_run_main
 
 
 def source_db():
@@ -86,6 +92,22 @@ class LegacyImportInspectorTests(unittest.TestCase):
         second_hash = {x.table: x.sha256 for x in second.tables}
         self.assertEqual(first_hash, second_hash)
         conn.close()
+
+
+    def test_cli_emits_json_and_returns_success_for_clean_source(self):
+        source = source_db()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.sqlite3"
+            target = sqlite3.connect(path)
+            source.backup(target)
+            target.close()
+            output = StringIO()
+            with redirect_stdout(output):
+                code = dry_run_main(["--source", str(path)])
+            self.assertEqual(code, 0)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["financial"]["invoice_total_minor"], 100)
+        source.close()
 
 
 if __name__ == "__main__":

@@ -45,8 +45,8 @@ BEGIN
     RETURNING id INTO v_obligation;
 
     INSERT INTO sana_cheque(id,ledger_id,cheque_number,received_from_party_id,
-        amount_minor,currency,due_date,current_holder_type,status)
-    VALUES (v_cheque,v_ledger,'CHQ-IT-1',v_party,1000,'IRR','2026-12-15','business','in_custody');
+        amount_minor,currency,due_date,current_holder_type,status,receipt_idempotency_key)
+    VALUES (v_cheque,v_ledger,'CHQ-IT-1',v_party,1000,'IRR','2026-12-15','business','in_custody','it-cheque-receipt-1');
 
     PERFORM set_config('sana.treasury_transition','on',true);
     UPDATE sana_cheque
@@ -81,8 +81,8 @@ BEGIN
     END IF;
 
     INSERT INTO sana_cheque(id,ledger_id,cheque_number,received_from_party_id,
-        amount_minor,currency,due_date,current_holder_type,status)
-    VALUES (v_second_cheque,v_ledger,'CHQ-IT-2',v_party,500,'IRR','2026-12-20','business','in_custody');
+        amount_minor,currency,due_date,current_holder_type,status,receipt_idempotency_key)
+    VALUES (v_second_cheque,v_ledger,'CHQ-IT-2',v_party,500,'IRR','2026-12-20','business','in_custody','it-cheque-receipt-2');
     UPDATE sana_cheque
        SET status='deposited',current_holder_type='bank',
            deposit_financial_account_id=v_bank

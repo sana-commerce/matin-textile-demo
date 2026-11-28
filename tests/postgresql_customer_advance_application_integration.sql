@@ -5,6 +5,7 @@ DECLARE
   v_ledger UUID; v_period UUID; v_cash_gl UUID; v_advance_gl UUID; v_ar_gl UUID;
   v_financial UUID; v_party UUID; v_receipt_journal UUID; v_cash UUID;
   v_advance UUID; v_obligation UUID; v_app UUID; v_app_journal UUID;
+  v_app2 UUID; v_app_journal2 UUID;
   v_blocked BOOLEAN;
 BEGIN
   INSERT INTO sana_business_instance(id,code,display_name,base_currency)
@@ -91,11 +92,23 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'Advance application row was mutable'; END IF;
 
+  v_app2 := gen_random_uuid();
+  INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
+      source_type,source_id,description,status,idempotency_key)
+  VALUES (v_ledger,v_period,3,'2026-11-29','accounting','customer_advance_application',
+      v_app2,'Attempt over-application','draft','it-app-over-journal')
+  RETURNING id INTO v_app_journal2;
+  INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
+      debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
+  VALUES (v_app_journal2,1,v_advance_gl,v_party,'IRR',5000,0,5000,0,1),
+         (v_app_journal2,2,v_ar_gl,v_party,'IRR',0,5000,0,5000,1);
+  UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_app_journal2;
+
   v_blocked := false;
   BEGIN
-    INSERT INTO sana_customer_advance_application(ledger_id,advance_id,obligation_id,
+    INSERT INTO sana_customer_advance_application(id,ledger_id,advance_id,obligation_id,
         party_id,journal_id,currency,amount_minor,base_amount_minor,effective_date,idempotency_key)
-    VALUES (v_ledger,v_advance,v_obligation,v_party,v_app_journal,'IRR',
+    VALUES (v_app2,v_ledger,v_advance,v_obligation,v_party,v_app_journal2,'IRR',
         5000,5000,'2026-11-29','it-app-over');
   EXCEPTION WHEN OTHERS THEN v_blocked := true;
   END;

@@ -45,4 +45,6 @@ __all__ = [
     "CustomerAdvanceError", "CustomerAdvanceReceipt", "CustomerAdvanceService",
     "FXCustomerAdvanceCalculationError", "FXAdvanceApplicationAmounts",
     "calculate_fx_advance_application", "cumulative_reversal_component",
+    "FXCustomerAdvanceServiceError", "FXCustomerAdvanceService",
+    "PostedFXAdvanceApplication", "PostedFXAdvanceReversal",
 ]

@@ -160,21 +160,45 @@ class InvoicePostingService:
                     raise InvoiceWorkflowError("Invoice number already exists with a different snapshot.")
                 invoice_id = UUID(str(existing[0]))
                 cur.execute(
-                    """SELECT id FROM sana_obligation WHERE ledger_id=%s AND source_module=%s
-                       AND direction=%s AND document_type='invoice' AND document_id=%s""",
-                    (str(ledger_id), source_module, config["direction"], str(invoice_id)),
+                    f"""SELECT product_id,variant_id,description_snapshot,quantity,unit_code,
+                               {config['price_column']},discount_minor,line_total_minor
+                        FROM {config['line']}
+                        WHERE business_instance_id=%s AND invoice_id=%s ORDER BY line_no""",
+                    (scope, str(invoice_id)),
                 )
-                obligation_row = cur.fetchone()
-                cur.execute(
-                    """SELECT id FROM sana_journal WHERE ledger_id=%s AND source_module=%s
-                       AND source_type='invoice' AND source_id=%s AND status='posted'""",
-                    (str(ledger_id), source_module, str(invoice_id)),
+                stored_lines = cur.fetchall()
+                expected_lines = [
+                    (str(line.product_id), str(line.variant_id) if line.variant_id else None,
+                     description, quantity, unit, line.unit_price_minor, line_discount, net)
+                    for line, quantity, gross, line_discount, net, description, unit in normalized
+                ]
+                actual_lines = [
+                    (str(row[0]), str(row[1]) if row[1] else None, row[2],
+                     Decimal(str(row[3])), row[4], int(row[5]), int(row[6]), int(row[7]))
+                    for row in stored_lines
+                ]
+                if actual_lines != expected_lines:
+                    raise InvoiceWorkflowError("Invoice number already exists with different line snapshots.")
+                obligation = self._obligations.create_from_invoice(
+                    InvoiceObligationSource(
+                        ledger_id=ledger_id, party_id=counterparty_party_id,
+                        source_module=source_module, source_id=invoice_id,
+                        invoice_number=number, status="posted", issue_date=issue_date,
+                        currency=currency_code, total_minor=total, due_date=due_date,
+                        description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
+                    ),
+                    connection=connection,
                 )
-                journal_row = cur.fetchone()
-                if obligation_row is None or journal_row is None:
-                    raise InvoiceWorkflowError("Existing invoice is missing its accounting links; reconcile before retry.")
-                return PostedInvoice(invoice_id, UUID(str(obligation_row[0])),
-                                     UUID(str(journal_row[0])), number, total,
+                journal = self._journals.post(
+                    ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                    journal_no=journal_no, journal_date=issue_date,
+                    source_module=source_module, source_type="invoice", source_id=invoice_id,
+                    description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
+                    lines=journal_lines, idempotency_key=idempotency_key,
+                    created_by=created_by, connection=connection,
+                )
+                return PostedInvoice(invoice_id, obligation, journal, number, total,
+                                     currency_code, source_module)                                     UUID(str(journal_row[0])), number, total,
                                      currency_code, source_module)
 
             cur.execute(

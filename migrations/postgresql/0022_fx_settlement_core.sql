@@ -119,7 +119,7 @@ RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
  v_ledger_base CHAR(3); v_obligation_currency CHAR(3); v_party UUID;
  v_direction VARCHAR(12); v_amount NUMERIC(20,0); v_settled NUMERIC(20,0);
- v_open_base NUMERIC(20,0); v_obligation_base NUMERIC(20,0);
+ v_open_base NUMERIC(20,0); v_obligation_base CHAR(3);
  v_obligation_rate NUMERIC(30,12); v_obligation_rate_id UUID;
  v_cash_ledger UUID; v_cash_direction CHAR(1); v_cash_currency CHAR(3);
  v_cash_amount NUMERIC(20,0); v_cash_status VARCHAR(16); v_cash_party UUID;

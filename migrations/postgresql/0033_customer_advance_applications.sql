@@ -115,6 +115,12 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Application journal must debit advances and credit AR with customer dimensions';
   END IF;
+  PERFORM set_config('sana.customer_advance_balance','on',true);
+  UPDATE sana_customer_advance
+     SET open_base_carrying_minor=open_base_carrying_minor-NEW.base_amount_minor
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id
+     AND open_base_carrying_minor>=NEW.base_amount_minor;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Customer advance carrying balance is insufficient'; END IF;
   PERFORM set_config('sana.obligation_settlement','on',true);
   PERFORM set_config('sana.fx_settlement','on',true);
   UPDATE sana_obligation

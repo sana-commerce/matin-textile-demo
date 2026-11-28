@@ -52,8 +52,8 @@ class LegacyImportInspectorTests(unittest.TestCase):
         report = inspect_legacy_sqlite(conn)
         self.assertTrue(report.ready_for_mapping_design)
         self.assertEqual(report.financial.invoice_count, 1)
-        self.assertEqual(report.financial.invoice_total_minor, 100)
-        self.assertEqual(report.financial.payment_total_minor, 40)
+        self.assertEqual(report.financial.invoice_totals_by_currency, (("TOMAN", 1, 100),))
+        self.assertEqual(report.financial.payment_totals_by_currency, (("TOMAN", 1, 40),))
         self.assertEqual(report.inventory.roll_count, 1)
         self.assertEqual(report.inventory.total_length, Decimal("25.5"))
         self.assertEqual(report.inventory.order_item_quantity, Decimal("5.5"))
@@ -106,7 +106,7 @@ class LegacyImportInspectorTests(unittest.TestCase):
                 code = dry_run_main(["--source", str(path)])
             self.assertEqual(code, 0)
             report = json.loads(output.getvalue())
-            self.assertEqual(report["financial"]["invoice_total_minor"], 100)
+            self.assertEqual(report["financial"]["invoice_totals_by_currency"][0][2], 100)
         source.close()
 
 

@@ -47,7 +47,7 @@ class ChequeReceiptValidationTests(unittest.TestCase):
         receipt = ChequeReceipt(
             ledger_id=uuid4(), cheque_number="123456", amount_minor=250000,
             currency="IRR", due_date=date(2026, 12, 15),
-            received_from_party_id=uuid4(),
+            received_from_party_id=uuid4(), idempotency_key="receipt:1",
         )
         self.assertEqual(receipt.amount_minor, 250000)
         self.assertIsNone(receipt.custody_financial_account_id)
@@ -137,6 +137,71 @@ class ChequeAllocationIdempotencyTests(unittest.TestCase):
                 allocated_minor=600, idempotency_key="cheque-alloc-3", connection=conn,
             )
         self.assertFalse(conn.committed)
+
+
+class ChequeReceiptIdempotencyTests(unittest.TestCase):
+    def receipt(self):
+        return ChequeReceipt(
+            ledger_id=uuid4(), cheque_number="CHQ-1001", amount_minor=250000,
+            currency="IRR", due_date=date(2026, 12, 15),
+            received_from_party_id=uuid4(), idempotency_key="receipt:1001",
+            bank_name="Test Bank", serial_number="SER-1001",
+        )
+
+    def test_receipt_retry_returns_existing_cheque_without_duplicate_event(self):
+        item = self.receipt()
+        cheque_id = uuid4()
+        existing = (
+            cheque_id, item.cheque_number, item.serial_number, item.bank_name,
+            item.branch_name, item.account_owner_name, None,
+            item.received_from_party_id, item.amount_minor, item.currency,
+            item.issue_date, item.due_date, None, item.memo,
+        )
+        conn = FakeConnection([("open",), existing])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        result = service.receive(item, connection=conn)
+        self.assertEqual(result, cheque_id)
+        self.assertFalse(conn.committed)
+        self.assertFalse(any("INSERT INTO sana_cheque_event" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
+    def test_receipt_retry_with_changed_amount_is_rejected(self):
+        item = self.receipt()
+        existing = (
+            uuid4(), item.cheque_number, item.serial_number, item.bank_name,
+            item.branch_name, item.account_owner_name, None,
+            item.received_from_party_id, item.amount_minor + 1, item.currency,
+            item.issue_date, item.due_date, None, item.memo,
+        )
+        conn = FakeConnection([("open",), existing])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        with self.assertRaises(TreasuryError):
+            service.receive(item, connection=conn)
+        self.assertFalse(any("INSERT INTO sana_cheque" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
+    def test_new_receipt_persists_idempotency_key(self):
+        item = self.receipt()
+        cheque_id = uuid4()
+        conn = FakeConnection([("open",), None, (cheque_id,)])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        result = service.receive(item, connection=conn)
+        self.assertEqual(result, cheque_id)
+        insert = next(params for sql, params in conn.fake_cursor.statements
+                      if "INSERT INTO sana_cheque" in sql)
+        self.assertEqual(insert[-1], item.idempotency_key)
+
+    def test_receipt_requires_idempotency_key_before_database_access(self):
+        item = self.receipt()
+        item = ChequeReceipt(
+            ledger_id=item.ledger_id, cheque_number=item.cheque_number,
+            amount_minor=item.amount_minor, currency=item.currency,
+            due_date=item.due_date, received_from_party_id=item.received_from_party_id,
+            idempotency_key="",
+        )
+        service = ChequeTreasuryService(lambda: self.fail("No connection should be opened"))
+        with self.assertRaises(TreasuryError):
+            service.receive(item)
 
 if __name__ == "__main__":
     unittest.main()

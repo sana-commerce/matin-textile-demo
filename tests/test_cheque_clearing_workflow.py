@@ -135,6 +135,16 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
             self.run_clear(conn)
         self.assertIsNone(self.cash.item)
 
+
+    def test_clearing_must_use_the_same_bank_account_as_deposit(self):
+        conn = FakeConnection([
+            (self.ledger,), ("open",),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, uuid4()),
+        ])
+        with self.assertRaises(ChequeClearingError):
+            self.run_clear(conn)
+        self.assertIsNone(self.cash.item)
+
     def test_missing_connection_is_rejected(self):
         with self.assertRaises(ChequeClearingError):
             self.workflow.clear_deposited_cheque(

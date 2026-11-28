@@ -79,11 +79,16 @@ class FXRevaluationReversalService:
                     raise FXRevaluationReversalError(
                         "Idempotency key was already used for a different revaluation reversal."
                     )
-                cur.execute(
-                    "SELECT COUNT(*) FROM sana_fx_revaluation_item WHERE run_id=%s",
-                    (str(original_run_id),),
-                )
+                cur.execute("""SELECT
+                    (SELECT COUNT(*) FROM sana_fx_revaluation_item WHERE run_id=%s)
+                    +(SELECT COUNT(*) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s)""",
+                    (str(original_run_id),str(original_run_id)))
                 count = int(cur.fetchone()[0])
+                cur.execute("""SELECT reversal_journal_id FROM sana_fx_revaluation_reversal
+                               WHERE id=%s""",(str(prior[0]),))
+                stored_journal=cur.fetchone()
+                if stored_journal is None or (str(stored_journal[0]) if stored_journal[0] else None)!=(str(prior[5]) if prior[5] else None):
+                    raise FXRevaluationReversalError("Stored revaluation reversal journal reference is inconsistent.")
                 if owns_connection:
                     conn.commit()
                 return FXRevaluationReversalResult(

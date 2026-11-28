@@ -12,6 +12,7 @@ DECLARE
   v_purchase_invoice UUID;
   v_fx_invoice UUID;
   v_unconfigured_fx_invoice UUID;
+  v_wrong_fx_invoice UUID;
   v_fx_rate UUID;
   v_blocked BOOLEAN := false;
   v_stock NUMERIC(20,3);
@@ -212,6 +213,28 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'Foreign-currency invoice posted without an approved FX snapshot';
+  END IF;
+
+  INSERT INTO sana_sales_invoice
+    (business_instance_id,ledger_id,customer_party_id,invoice_number,status,issue_date,
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor,base_currency,
+     currency_minor_unit_digits,base_currency_minor_unit_digits,exchange_rate_id,
+     exchange_rate,fx_rounding_mode,base_subtotal_minor,base_discount_minor,
+     base_tax_minor,base_total_minor)
+  VALUES (v_business,v_ledger,v_party,'CI-SALES-USD-WRONG-RATE','draft',CURRENT_DATE,
+          'USD',10000,0,0,10000,'IRR',2,0,v_fx_rate,42001,'ROUND_HALF_UP',
+          4200100,0,0,4200100)
+  RETURNING id INTO v_wrong_fx_invoice;
+
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_sales_invoice SET status='posted',posted_at=now()
+     WHERE business_instance_id=v_business AND id=v_wrong_fx_invoice;
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Invoice accepted an FX rate different from the approved rate snapshot';
   END IF;
 END;
 $$;

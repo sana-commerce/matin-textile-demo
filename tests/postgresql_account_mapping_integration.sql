@@ -38,8 +38,8 @@ BEGIN
   INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance)
   VALUES (v_ledger,'5100','Operating Expense','expense','D')
   RETURNING id INTO v_expense;
-  INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance)
-  VALUES (v_ledger,'2200','Customer Advances','liability','C')
+  INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance,is_control)
+  VALUES (v_ledger,'2200','Customer Advances','liability','C',true)
   RETURNING id INTO v_advance;
 
   INSERT INTO sana_ledger_account_mapping (ledger_id,mapping_code,account_id)

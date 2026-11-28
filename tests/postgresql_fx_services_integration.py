@@ -298,6 +298,17 @@ def main() -> None:
         assert loss_application.advance_base_released_minor==410000
         assert loss_application.receivable_base_settled_minor==420000
         assert loss_application.realized_loss_minor==10000
+        try:
+            fx_advance_service.reverse_application(
+                ledger_id=ledger,application_id=loss_application.application_id,
+                amount_minor=100,fiscal_period_id=period,effective_date=date(2026,11,27),
+                journal_no=999999,reason="Must not predate application",
+                idempotency_key="fx-advance-loss-pre-date",connection=conn,
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("FX advance reversal predating its application must be rejected")
         with conn.cursor() as cur:
             cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
                         (str(ledger),))

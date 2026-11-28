@@ -4,7 +4,7 @@ from datetime import date
 from uuid import uuid4
 
 from sana_accounting.statements import (
-    PartyStatementError, _Event, _assemble, _cash_balance_delta,
+    PartyStatementError, PartyStatementService, _Event, _assemble, _cash_balance_delta,
 )
 
 
@@ -73,6 +73,58 @@ class PartyStatementAssemblyTests(unittest.TestCase):
         self.assertEqual(_cash_balance_delta("I", 700, 700, "confirmed", "manual"), 0)
         self.assertEqual(_cash_balance_delta("O", 400, 0, "confirmed", "settlement_refund"), 0)
         self.assertEqual(_cash_balance_delta("I", 400, 0, "recorded", "manual"), 0)
+
+
+    def test_service_combines_invoice_settlement_reversal_and_advance(self):
+        from datetime import datetime
+        ledger_id, party_id = self.ledger, self.party
+        obligation_id, allocation_id = uuid4(), uuid4()
+        reversal_id, cash_id = uuid4(), uuid4()
+
+        class Cursor:
+            def __init__(self):
+                self.sql = ""
+            def execute(self, sql, params=None):
+                self.sql = sql
+            def fetchone(self):
+                return (1,)
+            def fetchall(self):
+                if "FROM sana_obligation" in self.sql:
+                    return [(obligation_id, "receivable", "Invoice A",
+                             date(2026, 5, 1), "IRR", 1000, "sales_invoice", "S-1")]
+                if "FROM sana_settlement_allocation a" in self.sql:
+                    return [(allocation_id, 300, "IRR", datetime(2026, 5, 2, 10),
+                             "receivable", "Invoice A", obligation_id)]
+                if "FROM sana_settlement_reversal r" in self.sql:
+                    return [(reversal_id, 100, "IRR", datetime(2026, 5, 3, 10),
+                             "receivable", "Invoice A", obligation_id)]
+                if "FROM sana_cash_transaction c" in self.sql:
+                    return [(cash_id, "I", 1200, "IRR", date(2026, 5, 4),
+                             "Advance receipt", "confirmed", "manual", 300)]
+                if "FROM sana_cheque_event e" in self.sql:
+                    return []
+                if "FROM sana_cheque_allocation a" in self.sql:
+                    return []
+                raise AssertionError("Unexpected statement query: " + self.sql)
+
+        class Connection:
+            def __init__(self):
+                self.closed = False
+                self.cur = Cursor()
+            def cursor(self):
+                return self.cur
+            def close(self):
+                self.closed = True
+
+        connection = Connection()
+        service = PartyStatementService(lambda: connection)
+        statement = service.get_statement(ledger_id=ledger_id, party_id=party_id)
+        self.assertEqual(statement.closing_balances, {"IRR": -100})
+        self.assertEqual([entry.event_type for entry in statement.entries],
+                         ["obligation_created", "settlement_allocated",
+                          "settlement_reversed", "cash_movement"])
+        self.assertEqual(statement.entries[-1].balance_delta_minor, -900)
+        self.assertTrue(connection.closed)
 
     def test_rejects_inverted_date_range(self):
         with self.assertRaises(PartyStatementError):

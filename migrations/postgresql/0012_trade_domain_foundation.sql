@@ -424,4 +424,28 @@ DROP TRIGGER IF EXISTS sana_product_supplier_role_guard ON sana_product_supplier
 CREATE TRIGGER sana_product_supplier_role_guard BEFORE INSERT OR UPDATE
  ON sana_product_supplier FOR EACH ROW EXECUTE FUNCTION sana_validate_product_supplier_role();
 
+-- Idempotent cross-reference for controlled imports from legacy systems.
+-- Source identifiers are text because legacy SQLite keys may be integers or strings.
+CREATE TABLE IF NOT EXISTS sana_legacy_record_map (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    business_instance_id UUID NOT NULL REFERENCES sana_business_instance(id) ON DELETE RESTRICT,
+    source_system VARCHAR(80) NOT NULL,
+    source_entity VARCHAR(80) NOT NULL,
+    source_record_id VARCHAR(160) NOT NULL,
+    target_entity VARCHAR(80) NOT NULL,
+    target_record_id UUID NOT NULL,
+    source_checksum CHAR(64),
+    import_status VARCHAR(16) NOT NULL DEFAULT 'imported'
+      CHECK (import_status IN ('staged','imported','verified','rejected')),
+    imported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    verified_at TIMESTAMPTZ,
+    notes TEXT,
+    UNIQUE (business_instance_id,source_system,source_entity,source_record_id),
+    UNIQUE (business_instance_id,target_entity,target_record_id),
+    CHECK (length(trim(source_system))>0 AND length(trim(source_entity))>0
+       AND length(trim(source_record_id))>0 AND length(trim(target_entity))>0)
+);
+CREATE INDEX IF NOT EXISTS ix_sana_legacy_map_status
+ ON sana_legacy_record_map(business_instance_id,import_status,source_entity);
+
 COMMIT;

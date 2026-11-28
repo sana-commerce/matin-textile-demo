@@ -129,6 +129,12 @@ def upgrade():
         CREATE OR REPLACE FUNCTION sana_protect_approved_exchange_rate()
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
+          IF TG_OP = 'INSERT' OR TG_OP = 'UPDATE' THEN
+            IF NOT EXISTS (SELECT 1 FROM organization_currencies WHERE organization_id = NEW.organization_id AND currency_code = NEW.base_currency_code AND is_enabled IS TRUE)
+               OR NOT EXISTS (SELECT 1 FROM organization_currencies WHERE organization_id = NEW.organization_id AND currency_code = NEW.quote_currency_code AND is_enabled IS TRUE) THEN
+              RAISE EXCEPTION 'Both currencies must be enabled for this organization before recording an exchange rate';
+            END IF;
+          END IF;
           IF TG_OP = 'DELETE' THEN
             IF OLD.status = 'approved' THEN
               RAISE EXCEPTION 'Approved exchange rates are immutable';

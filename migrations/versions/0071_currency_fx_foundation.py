@@ -177,6 +177,11 @@ def upgrade():
             END IF;
             RETURN OLD;
           END IF;
+          IF TG_OP = 'INSERT' AND EXISTS (
+            SELECT 1 FROM journal_entries WHERE organization_id = NEW.organization_id AND status = 'posted'
+          ) THEN
+            RAISE EXCEPTION 'Base currency must be configured before the first posted journal entry';
+          END IF;
           IF NOT EXISTS (
             SELECT 1 FROM organization_currencies
             WHERE organization_id = NEW.organization_id AND currency_code = NEW.base_currency_code AND is_enabled IS TRUE

@@ -311,6 +311,31 @@ def main() -> None:
         assert loss_reversal.advance_base_released_minor==205000
         assert loss_reversal.receivable_base_settled_minor==210000
         assert loss_reversal.realized_loss_minor==5000
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                            (str(ledger),))
+                over_reverse_no = int(cur.fetchone()[0])
+            fx_advance_service.reverse_application(
+                ledger_id=ledger,application_id=loss_application.application_id,
+                amount_minor=501,fiscal_period_id=period,effective_date=date(2026,11,28),
+                journal_no=over_reverse_no,reason="Must exceed remaining reversal capacity",
+                idempotency_key="fx-advance-loss-over-reverse",connection=conn,
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("FX advance reversal exceeded the original unreversed native amount")
+
+        with conn.cursor() as cur:
+            cur.execute("SAVEPOINT fx_advance_reversal_immutable")
+            try:
+                cur.execute("""UPDATE sana_customer_advance_fx_application_reversal
+                               SET reason='tampered' WHERE id=%s""",(str(loss_reversal.reversal_id),))
+            except psycopg.Error:
+                cur.execute("ROLLBACK TO SAVEPOINT fx_advance_reversal_immutable")
+            else:
+                raise AssertionError("FX advance reversal rows must be immutable")
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

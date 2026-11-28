@@ -12,7 +12,7 @@ from uuid import UUID
 
 from .cash import CashTransaction, CashTransactionService
 from .obligations import SettlementService
-from .treasury import ChequeTreasuryService, TreasuryError
+from .treasury import ChequeTreasuryService
 
 
 class ChequeClearingError(ValueError):
@@ -108,9 +108,24 @@ class ChequeClearingWorkflow:
                      AND source_id=%s""",
                 (str(ledger_id), cash_idempotency_key, str(cheque_id)),
             )
-            if cur.fetchone() is None:
+            cash_row = cur.fetchone()
+            if cash_row is None:
                 raise ChequeClearingError(
                     "Cheque is already marked cleared but its matching bank receipt is missing; reconcile manually."
+                )
+            cur.execute(
+                """SELECT id,cash_transaction_id,obligation_id,allocated_minor
+                   FROM sana_settlement_allocation
+                   WHERE ledger_id=%s AND idempotency_key=%s""",
+                (str(ledger_id), allocation_idempotency_key),
+            )
+            allocation_row = cur.fetchone()
+            if (allocation_row is None
+                or str(allocation_row[1]) != str(cash_row[0])
+                or str(allocation_row[2]) != str(obligation_id)
+                or int(allocation_row[3]) != allocated_minor):
+                raise ChequeClearingError(
+                    "Cleared cheque is missing its exact settlement allocation; reconcile manually."
                 )
 
         cash_item = CashTransaction(

@@ -14,14 +14,15 @@ class SettlementReversalService:
 
     def reverse(self, *, ledger_id: UUID, allocation_id: UUID, amount_minor: int,
                 reason: str, idempotency_key: str,
-                created_by: Optional[UUID] = None) -> UUID:
+                created_by: Optional[UUID] = None, connection=None) -> UUID:
         if type(amount_minor) is not int or amount_minor <= 0:
             raise SettlementReversalError("Reversal amount must be a positive integer.")
         if not reason or not reason.strip():
             raise SettlementReversalError("A reason is required for audit history.")
         if not idempotency_key or len(idempotency_key) > 120:
             raise SettlementReversalError("A stable idempotency key is required.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("""SELECT id,original_allocation_id,obligation_id,amount_minor,reason
@@ -39,7 +40,8 @@ class SettlementReversalService:
                 original = cur.fetchone()
                 if original is None or str(prior[2]) != str(original[0]):
                     raise SettlementReversalError("Idempotency key does not match the original allocation.")
-                conn.commit()
+                if owns_connection:
+                    conn.commit()
                 return UUID(str(prior[0]))
             cur.execute("""SELECT obligation_id FROM sana_settlement_allocation
                            WHERE id=%s AND ledger_id=%s FOR UPDATE""",
@@ -69,19 +71,22 @@ class SettlementReversalService:
                     or str(prior[4]) != reason.strip()):
                     raise SettlementReversalError("Idempotency key was already used for a different reversal.")
                 reversal_id = UUID(str(prior[0]))
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return reversal_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
 
     def reverse_and_refund(self, *, ledger_id: UUID, allocation_id: UUID,
                            amount_minor: int, reason: str, idempotency_key: str,
                            refund_transaction: CashTransaction,
                            cash_service: CashTransactionService,
-                           created_by: Optional[UUID] = None) -> tuple[UUID, UUID, UUID]:
+                           created_by: Optional[UUID] = None, connection=None) -> tuple[UUID, UUID, UUID]:
         """Reverse settlement and post the real opposite cash movement atomically."""
         if type(amount_minor) is not int or amount_minor <= 0:
             raise SettlementReversalError("Reversal amount must be a positive integer.")
@@ -91,7 +96,8 @@ class SettlementReversalService:
             raise SettlementReversalError("A stable idempotency key is required.")
         if refund_transaction.ledger_id != ledger_id or refund_transaction.amount_minor != amount_minor:
             raise SettlementReversalError("Refund transaction ledger and amount must match the reversal.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE", (str(ledger_id),))
@@ -158,10 +164,13 @@ class SettlementReversalService:
                 existing_link = cur.fetchone()
                 if existing_link is None or str(existing_link[0]) != str(cash_id):
                     raise SettlementReversalError("This reversal is already linked to a different refund transaction.")
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return reversal_id, cash_id, journal_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()

@@ -47,7 +47,7 @@ def iter_legacy_records(connection: sqlite3.Connection, table: str, *,
         raise LegacySourceReadError("Batch size must be between 1 and 5000.")
     previous_query_only = int(connection.execute("PRAGMA query_only").fetchone()[0])
     cursor = connection.cursor()
-    seen_ids: set[str] = set()
+    previous_key: str | None = None
     try:
         connection.execute("PRAGMA query_only=ON")
         cursor.execute(f'SELECT * FROM "{table}" ORDER BY id')
@@ -65,9 +65,9 @@ def iter_legacy_records(connection: sqlite3.Connection, table: str, *,
                 if source_id is None:
                     raise LegacySourceReadError(f"Legacy table {table} contains a null primary key.")
                 key = str(source_id)
-                if key in seen_ids:
+                if key == previous_key:
                     raise LegacySourceReadError(f"Legacy table {table} contains duplicate primary keys.")
-                seen_ids.add(key)
+                previous_key = key
                 encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":"), allow_nan=False).encode("utf-8")
                 yield LegacySourceRecord(table, key, payload, hashlib.sha256(encoded).hexdigest())

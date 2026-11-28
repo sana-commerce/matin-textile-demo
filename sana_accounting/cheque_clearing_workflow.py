@@ -179,14 +179,17 @@ class ChequeClearingWorkflow:
         receivables_control_account_id: UUID, fiscal_period_id: UUID,
         allocations: Sequence[tuple[UUID, int, str]], base_amount_minor: int,
         effective_date: date, cash_idempotency_key: str, connection,
+        advance_idempotency_key: Optional[str] = None,
         created_by: Optional[UUID] = None, memo: Optional[str] = None,
         exchange_rate: Optional[str] = None,
-    ) -> tuple[UUID, UUID, tuple[UUID, ...]]:
+    ) -> tuple[UUID, UUID, tuple[UUID, ...], Optional[UUID]]:
         """Clear one base-currency cheque and allocate it across multiple invoices.
 
         The one bank receipt credits the receivables control account once; its
         immutable settlement allocations distribute that credit across invoices.
-        Partial residuals and foreign-currency cheques are intentionally rejected.
+        Any residual is credited to the customer-advance liability in the same
+        journal and backed by an immutable advance subledger row. Foreign
+        currency cheques remain intentionally rejected.
         """
         if connection is None:
             raise ChequeClearingError("A caller-owned shared transaction connection is required.")
@@ -242,14 +245,28 @@ class ChequeClearingWorkflow:
             raise ChequeClearingError("Cheque must identify its customer before receivable allocation.")
         if currency != base_currency:
             raise ChequeClearingError("This split-clearing path currently supports ledger base-currency cheques only.")
-        if total != amount_minor or base_amount_minor != amount_minor:
-            raise ChequeClearingError("Split allocations must exactly equal the full base-currency cheque amount.")
+        if total > amount_minor or base_amount_minor != amount_minor:
+            raise ChequeClearingError("Invoice allocations cannot exceed the full base-currency cheque amount.")
+        residual = amount_minor - total
+        if residual and (not advance_idempotency_key or len(advance_idempotency_key) > 120):
+            raise ChequeClearingError("An idempotency key is required for the residual customer advance.")
         cur.execute("""SELECT account_id FROM sana_ledger_account_mapping
                        WHERE ledger_id=%s AND mapping_code='accounts_receivable'""",
                     (str(ledger_id),))
         mapped_ar = cur.fetchone()
         if mapped_ar is None or str(mapped_ar[0]) != str(receivables_control_account_id):
             raise ChequeClearingError("The cash counter-account must be this ledger's mapped receivables control account.")
+        advance_account_id = None
+        if residual:
+            cur.execute("""SELECT account_id FROM sana_ledger_account_mapping
+                           WHERE ledger_id=%s AND mapping_code='customer_advances'""",
+                        (str(ledger_id),))
+            mapped_advance = cur.fetchone()
+            if mapped_advance is None:
+                raise ChequeClearingError("Customer advances liability mapping is required for cheque residuals.")
+            advance_account_id = UUID(str(mapped_advance[0]))
+            if advance_account_id == receivables_control_account_id:
+                raise ChequeClearingError("Customer advances and receivables must use different GL accounts.")
 
         for obligation_id, allocated, _ in normalized:
             cur.execute("""SELECT ledger_id,party_id,direction,currency,amount_minor,
@@ -301,6 +318,10 @@ class ChequeClearingWorkflow:
             source_type="cheque_clearing", source_id=cheque_id,
             counterparty_party_id=UUID(str(received_from)), created_by=created_by,
             memo=memo, exchange_rate=exchange_rate,
+            counter_account_splits=(
+                ((receivables_control_account_id, total, total, UUID(str(received_from))),)
+                + (((advance_account_id, residual, residual, UUID(str(received_from))),) if residual else ())
+            ),
         )
         cash_id, journal_id = self._cash.record(cash_item, connection=connection)
         allocation_ids = []
@@ -310,12 +331,42 @@ class ChequeClearingWorkflow:
                 obligation_id=obligation_id, allocated_minor=allocated,
                 idempotency_key=key, created_by=created_by, connection=connection,
             ))
+        advance_id = None
+        if residual:
+            cur.execute("""SELECT id,cash_transaction_id,party_id,currency,amount_minor,effective_date
+                           FROM sana_customer_advance
+                           WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
+                        (str(ledger_id), advance_idempotency_key))
+            prior_advance = cur.fetchone()
+            if prior_advance is not None:
+                expected = (str(cash_id), str(received_from), currency, residual, effective_date)
+                actual = (str(prior_advance[1]), str(prior_advance[2]),
+                          str(prior_advance[3]).strip().upper(), int(prior_advance[4]), prior_advance[5])
+                if actual != expected:
+                    raise ChequeClearingError("Advance idempotency key was used for different cheque residual data.")
+                if status == "deposited":
+                    raise ChequeClearingError("Unexpected pre-existing advance for a cheque not yet marked cleared.")
+                advance_id = UUID(str(prior_advance[0]))
+            else:
+                if status == "cleared":
+                    raise ChequeClearingError("Cleared cheque is missing its customer-advance record; reconcile manually.")
+                cur.execute("""INSERT INTO sana_customer_advance
+                    (ledger_id,party_id,cash_transaction_id,receipt_journal_id,currency,
+                     amount_minor,base_currency,amount_base_minor,effective_date,idempotency_key,created_by)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (str(ledger_id), str(received_from), str(cash_id), str(journal_id),
+                     currency, residual, base_currency, residual, effective_date,
+                     advance_idempotency_key, str(created_by) if created_by else None))
+                created_advance = cur.fetchone()
+                if created_advance is None:
+                    raise ChequeClearingError("Residual customer advance could not be recorded.")
+                advance_id = UUID(str(created_advance[0]))
         if status == "deposited":
             self._treasury.change_custody(
                 cheque_id=cheque_id, new_holder_type="bank", event_type="cleared",
                 reference_no=str(cash_id),
-                notes="Bank confirmed cheque clearing; one bank receipt allocated across customer invoices.",
+                notes="Bank confirmed cheque clearing; one bank receipt allocated across invoices and any residual recorded as customer advance.",
                 actor_user_id=created_by, connection=connection,
             )
-        return cash_id, journal_id, tuple(allocation_ids)
+        return cash_id, journal_id, tuple(allocation_ids), advance_id
 

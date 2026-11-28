@@ -170,6 +170,16 @@ class FiscalPeriodCloseApprovalService:
                 raise FiscalPeriodCloseApprovalError("Requester and approver must be different users.")
             if not decision_reason or not decision_reason.strip():
                 raise FiscalPeriodCloseApprovalError("An approval reason is required.")
+            cur.execute(
+                """SELECT status FROM sana_fiscal_period
+                   WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                (str(period_id),str(ledger_id)),
+            )
+            period_state=cur.fetchone()
+            if period_state is None or period_state[0] != "open":
+                raise FiscalPeriodCloseApprovalError(
+                    "The requested fiscal period is no longer open; this request cannot approve a prior close."
+                )
             closed=self._close.close(
                 ledger_id=UUID(str(ledger_id)),fiscal_period_id=UUID(str(period_id)),
                 closed_by=approver_id,connection=conn,

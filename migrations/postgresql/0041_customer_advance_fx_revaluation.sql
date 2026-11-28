@@ -171,18 +171,6 @@ BEGIN
    END IF;
  END IF;
 
- FOR v_item IN SELECT obligation_id,outstanding_minor,carrying_base_minor,closing_base_minor
-                FROM sana_fx_revaluation_item WHERE run_id=NEW.original_run_id ORDER BY obligation_id
- LOOP
-   SELECT amount_minor-settled_minor,open_base_carrying_minor
-    INTO v_current_outstanding,v_current_carrying
-    FROM sana_obligation WHERE id=v_item.obligation_id AND ledger_id=NEW.ledger_id FOR UPDATE;
-   IF NOT FOUND OR v_current_outstanding<>v_item.outstanding_minor
-      OR v_current_carrying IS DISTINCT FROM v_item.closing_base_minor THEN
-     RAISE EXCEPTION 'Cannot reverse FX revaluation after later settlement or valuation activity';
-   END IF;
- END LOOP;
-
  FOR v_item IN SELECT advance_id,outstanding_minor,carrying_base_minor,closing_base_minor
                 FROM sana_customer_advance_fx_revaluation_item
                WHERE run_id=NEW.original_run_id ORDER BY advance_id
@@ -198,6 +186,19 @@ BEGIN
    IF v_current_outstanding<>v_item.outstanding_minor
       OR v_current_carrying IS DISTINCT FROM v_item.closing_base_minor THEN
      RAISE EXCEPTION 'Cannot reverse advance revaluation after later allocation, reversal or valuation activity';
+   END IF;
+ END LOOP;
+
+
+ FOR v_item IN SELECT obligation_id,outstanding_minor,carrying_base_minor,closing_base_minor
+                FROM sana_fx_revaluation_item WHERE run_id=NEW.original_run_id ORDER BY obligation_id
+ LOOP
+   SELECT amount_minor-settled_minor,open_base_carrying_minor
+    INTO v_current_outstanding,v_current_carrying
+    FROM sana_obligation WHERE id=v_item.obligation_id AND ledger_id=NEW.ledger_id FOR UPDATE;
+   IF NOT FOUND OR v_current_outstanding<>v_item.outstanding_minor
+      OR v_current_carrying IS DISTINCT FROM v_item.closing_base_minor THEN
+     RAISE EXCEPTION 'Cannot reverse FX revaluation after later settlement or valuation activity';
    END IF;
  END LOOP;
 

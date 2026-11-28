@@ -38,7 +38,7 @@ DECLARE
 BEGIN
  SELECT ledger_id,as_of_date,base_currency,journal_id
    INTO v_run_ledger,v_as_of,v_base,v_run_journal
-   FROM sana_fx_revaluation_run WHERE id=NEW.run_id FOR UPDATE;
+   FROM sana_fx_revaluation_run WHERE id=NEW.run_id;
  IF NOT FOUND OR v_run_ledger<>NEW.ledger_id THEN
    RAISE EXCEPTION 'Advance revaluation run and item ledger must match';
  END IF;
@@ -48,6 +48,10 @@ BEGIN
  IF NOT FOUND OR v_period_status<>'open' OR v_as_of NOT BETWEEN v_period_start AND v_period_end THEN
    RAISE EXCEPTION 'Advance revaluation requires the run fiscal period to remain open';
  END IF;
+ PERFORM 1 FROM sana_ledger WHERE id=NEW.ledger_id AND status='open' FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Advance revaluation requires an open ledger'; END IF;
+ PERFORM 1 FROM sana_fx_revaluation_run WHERE id=NEW.run_id AND ledger_id=NEW.ledger_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Advance revaluation run disappeared'; END IF;
  SELECT a.ledger_id,a.currency,a.amount_minor,a.open_base_carrying_minor,l.business_instance_id
    INTO v_advance_ledger,v_currency,v_native,v_carrying,v_business
    FROM sana_customer_advance a JOIN sana_ledger l ON l.id=a.ledger_id

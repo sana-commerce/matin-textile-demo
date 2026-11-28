@@ -298,6 +298,19 @@ def main() -> None:
         assert loss_application.advance_base_released_minor==410000
         assert loss_application.receivable_base_settled_minor==420000
         assert loss_application.realized_loss_minor==10000
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            loss_reverse_no = int(cur.fetchone()[0])
+        loss_reversal = fx_advance_service.reverse_application(
+            ledger_id=ledger,application_id=loss_application.application_id,
+            amount_minor=500,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=loss_reverse_no,reason="Partial reversal of loss-bearing allocation",
+            idempotency_key="fx-advance-loss-reverse-1",connection=conn,
+        )
+        assert loss_reversal.advance_base_released_minor==205000
+        assert loss_reversal.receivable_base_settled_minor==210000
+        assert loss_reversal.realized_loss_minor==5000
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

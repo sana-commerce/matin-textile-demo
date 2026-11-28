@@ -24,6 +24,7 @@ class ChequeReceipt:
     currency: str
     due_date: date
     received_from_party_id: UUID
+    idempotency_key: str
     bank_name: Optional[str] = None
     serial_number: Optional[str] = None
     branch_name: Optional[str] = None
@@ -47,6 +48,8 @@ class ChequeTreasuryService:
             raise TreasuryError("Cheque number and three-letter currency are required.")
         if receipt.due_date is None:
             raise TreasuryError("Cheque due date is required.")
+        if not receipt.idempotency_key or len(receipt.idempotency_key) > 120:
+            raise TreasuryError("A stable cheque-receipt idempotency key is required.")
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()
         try:
@@ -56,6 +59,36 @@ class ChequeTreasuryService:
             ledger = cur.fetchone()
             if ledger is None or ledger[0] != "open":
                 raise TreasuryError("An open ledger is required to receive a cheque.")
+            cur.execute(
+                """SELECT id,cheque_number,serial_number,bank_name,branch_name,account_owner_name,
+                          issuer_party_id,received_from_party_id,amount_minor,currency,issue_date,
+                          due_date,custody_financial_account_id,memo
+                   FROM sana_cheque WHERE ledger_id=%s AND receipt_idempotency_key=%s""",
+                (str(receipt.ledger_id), receipt.idempotency_key),
+            )
+            existing = cur.fetchone()
+            if existing:
+                expected = (
+                    receipt.cheque_number.strip(), receipt.serial_number, receipt.bank_name,
+                    receipt.branch_name, receipt.account_owner_name,
+                    str(receipt.issuer_party_id) if receipt.issuer_party_id else None,
+                    str(receipt.received_from_party_id), receipt.amount_minor,
+                    receipt.currency.upper(), receipt.issue_date, receipt.due_date,
+                    str(receipt.custody_financial_account_id) if receipt.custody_financial_account_id else None,
+                    receipt.memo,
+                )
+                actual = (
+                    existing[1], existing[2], existing[3], existing[4], existing[5],
+                    str(existing[6]) if existing[6] else None,
+                    str(existing[7]) if existing[7] else None, int(existing[8]),
+                    str(existing[9]).strip().upper(), existing[10], existing[11],
+                    str(existing[12]) if existing[12] else None, existing[13],
+                )
+                if actual != expected:
+                    raise TreasuryError("Idempotency key was already used for a different cheque receipt.")
+                if owns_connection:
+                    conn.commit()
+                return UUID(str(existing[0]))
             if receipt.custody_financial_account_id:
                 cur.execute("""SELECT id FROM sana_financial_account
                                WHERE id=%s AND ledger_id=%s AND account_kind='cheque_custody'
@@ -68,8 +101,8 @@ class ChequeTreasuryService:
                    (ledger_id,cheque_number,serial_number,bank_name,branch_name,
                     account_owner_name,issuer_party_id,received_from_party_id,
                     amount_minor,currency,issue_date,due_date,current_holder_type,
-                    custody_financial_account_id,status,memo)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'business',%s,'in_custody',%s)
+                    custody_financial_account_id,status,memo,receipt_idempotency_key)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'business',%s,'in_custody',%s,%s)
                    RETURNING id""",
                 (str(receipt.ledger_id), receipt.cheque_number.strip(), receipt.serial_number,
                  receipt.bank_name, receipt.branch_name, receipt.account_owner_name,
@@ -77,7 +110,7 @@ class ChequeTreasuryService:
                  str(receipt.received_from_party_id), receipt.amount_minor,
                  receipt.currency.upper(), receipt.issue_date, receipt.due_date,
                  str(receipt.custody_financial_account_id) if receipt.custody_financial_account_id else None,
-                 receipt.memo))
+                 receipt.memo, receipt.idempotency_key))
             cheque_id = UUID(str(cur.fetchone()[0]))
             cur.execute(
                 """INSERT INTO sana_cheque_event

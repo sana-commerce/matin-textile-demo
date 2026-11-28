@@ -32,6 +32,7 @@ DECLARE
     cash_journal_status VARCHAR(16);
     obligation_currency CHAR(3);
     obligation_party UUID;
+    cash_party UUID;
     original_direction CHAR(1);
     original_party UUID;
 BEGIN
@@ -42,7 +43,7 @@ BEGIN
 
     SELECT c.ledger_id,c.amount_minor,c.direction,c.status,c.currency,c.counterparty_party_id,
            c.source_module,c.source_type,c.source_id,c.journal_id,j.status
-      INTO cash_ledger,cash_amount,cash_direction,cash_status,cash_currency,obligation_party,
+      INTO cash_ledger,cash_amount,cash_direction,cash_status,cash_currency,cash_party,
            cash_source_module,cash_source_type,cash_source_id,cash_journal_id,cash_journal_status
       FROM sana_cash_transaction c LEFT JOIN sana_journal j ON j.id=c.journal_id
       WHERE c.id=NEW.cash_transaction_id;

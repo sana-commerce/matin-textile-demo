@@ -95,6 +95,7 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertEqual(insert[2], str(cash_id))
         self.assertEqual(insert[3], str(journal_id))
         self.assertEqual(insert[5], self.receipt.amount_minor)
+        self.assertEqual(insert[16], self.receipt.base_amount_minor)
         self.assertFalse(conn.committed)
 
     def test_foreign_currency_receipt_requires_approved_rate_and_exact_base_conversion(self):
@@ -127,6 +128,7 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertEqual(insert[13], "ROUND_HALF_UP")
         self.assertEqual(insert[14], 2)
         self.assertEqual(insert[15], 0)
+        self.assertEqual(insert[16], item.base_amount_minor)
 
     def test_foreign_currency_receipt_rejects_unapproved_rate(self):
         item = CustomerAdvanceReceipt(

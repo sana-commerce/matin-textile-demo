@@ -156,13 +156,13 @@ class FiscalPeriodCloseApprovalService:
             ledger_id,period_id,requester,status=req
             if status=="approved":
                 cur.execute(
-                    """SELECT s.report_sha256 FROM sana_fiscal_period_close_request r
+                    """SELECT s.report_sha256,r.decided_by FROM sana_fiscal_period_close_request r
                        JOIN sana_fiscal_period_close_snapshot s ON s.id=r.close_snapshot_id
                        WHERE r.id=%s""",(str(request_id),)
                 )
                 row=cur.fetchone()
                 if owns: conn.commit()
-                return FiscalPeriodCloseDecisionResult(request_id,"approved",approver_id,str(row[0]) if row else None)
+                return FiscalPeriodCloseDecisionResult(request_id,"approved",UUID(str(row[1])) if row and row[1] else None,str(row[0]) if row else None)
             if status!="pending": raise FiscalPeriodCloseApprovalError("Only pending close requests can be approved.")
             if requester is not None and str(requester)==str(approver_id):
                 raise FiscalPeriodCloseApprovalError("Requester and approver must be different users.")

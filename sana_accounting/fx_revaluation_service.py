@@ -58,15 +58,19 @@ class FXRevaluationService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
-            # Serialize runs and idempotent replays by fiscal period, then ledger.
-            cur.execute("""SELECT l.base_currency,l.business_instance_id,p.status,p.starts_on,p.ends_on
-                           FROM sana_ledger l
-                           JOIN sana_fiscal_period p ON p.ledger_id=l.id
-                           WHERE l.id=%s AND p.id=%s FOR UPDATE OF p,l""",
-                        (str(ledger_id), str(fiscal_period_id)))
-            ledger = cur.fetchone()
-            if ledger is None or ledger[2] != "open" or not ledger[3] <= as_of_date <= ledger[4]:
+            # Serialize runs and idempotent replays in the global order:
+            # fiscal period first, then ledger.
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(fiscal_period_id),str(ledger_id)))
+            period = cur.fetchone()
+            if period is None or period[0] != "open" or not period[1] <= as_of_date <= period[2]:
                 raise FXRevaluationError("An open fiscal period covering the revaluation date is required.")
+            cur.execute("""SELECT base_currency,business_instance_id,status
+                           FROM sana_ledger WHERE id=%s FOR UPDATE""",(str(ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[2] != "open":
+                raise FXRevaluationError("An open ledger is required.")
             base_currency = str(ledger[0]).strip().upper()
             business_id = UUID(str(ledger[1]))
 

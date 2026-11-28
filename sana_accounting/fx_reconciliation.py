@@ -272,3 +272,102 @@ class FXControlReconciliationService:
         finally:
             if owns_connection:
                 conn.close()
+
+
+
+@dataclass(frozen=True)
+class FXDiscrepancy:
+    code: str
+    category: str
+    severity: str
+    direction: Optional[str]
+    currency: Optional[str]
+    expected_minor: Optional[int]
+    actual_minor: Optional[int]
+    difference_minor: Optional[int]
+    message: str
+    recommended_action: str
+
+
+@dataclass(frozen=True)
+class FXDiscrepancyReport:
+    ledger_id: UUID
+    fiscal_period_id: UUID
+    as_of_date: date
+    base_currency: str
+    passed: bool
+    discrepancy_count: int
+    discrepancies: tuple[FXDiscrepancy, ...]
+
+
+_LATER_ACTIVITY_LABELS = {
+    "posted_control_account_activity_after_cutoff": (
+        "ثبت سند در حساب کنترلی پس از تاریخ مبنا",
+        "گردش‌های بعد از تاریخ مبنا را بررسی کنید و گزارش را برای تاریخ معتبر دوباره تهیه کنید.",
+    ),
+    "settlement_activity_after_cutoff": (
+        "تسویه پس از تاریخ مبنا",
+        "تاریخ تسویه‌ها و مانده اقلام باز را بررسی کنید؛ بازسازی تاریخی بدون جزئیات کافی مجاز نیست.",
+    ),
+    "fx_revaluation_after_cutoff": (
+        "اجرای تسعیر پس از تاریخ مبنا",
+        "اجرای تسعیر بعدی را بررسی کنید و از گزارش در تاریخ مبنای مناسب استفاده کنید.",
+    ),
+}
+
+
+def build_fx_discrepancy_report(
+    report: FXControlReconciliationReport,
+) -> FXDiscrepancyReport:
+    """Convert aggregate reconciliation checks into actionable blocking findings.
+
+    This report intentionally contains currency/direction aggregates, not
+    private party or invoice details. Detailed drill-down is a separately
+    permissioned query in the application layer.
+    """
+    items: list[FXDiscrepancy] = []
+    for mapping in report.missing_mappings:
+        items.append(FXDiscrepancy(
+            "MISSING_CONTROL_ACCOUNT_MAPPING", "configuration", "blocking",
+            None, None, None, None, None,
+            f"نگاشت حساب کنترلی «{mapping}» برای این دفترکل تعریف نشده است.",
+            "نگاشت حساب را در تنظیمات دفترکل تکمیل و سپس تطبیق را دوباره اجرا کنید.",
+        ))
+    if report.missing_base_snapshots:
+        items.append(FXDiscrepancy(
+            "MISSING_FX_CARRYING_SNAPSHOT", "data_integrity", "blocking",
+            None, report.base_currency, report.missing_base_snapshots, None, None,
+            f"برای {report.missing_base_snapshots} قلم ارزی، مانده مبنای تسعیر ثبت نشده است.",
+            "سند/مانده افتتاحیه و سابقه نرخ ارز اقلام را اصلاح کنید؛ مقدار مبنا را دستی حدس نزنید.",
+        ))
+    for blocker in report.later_activity_blockers:
+        label, action = _LATER_ACTIVITY_LABELS.get(
+            blocker, ("فعالیت بعدی مانع بازسازی تاریخی", "گردش بعد از تاریخ مبنا را بررسی کنید.")
+        )
+        items.append(FXDiscrepancy(
+            blocker.upper(), "historical_integrity", "blocking",
+            None, None, None, None, None, label, action,
+        ))
+    for check in report.currency_checks:
+        if check.difference_minor:
+            items.append(FXDiscrepancy(
+                "NATIVE_CURRENCY_CONTROL_MISMATCH", "currency_balance", "blocking",
+                check.direction, check.currency, check.open_item_minor,
+                check.control_account_minor, check.difference_minor,
+                f"مانده {check.currency} در حساب کنترلی با ریزاقلام {check.direction} برابر نیست.",
+                "اسناد ثبت‌شده، تخصیص‌های تسویه و حساب کنترلی متناظر را بررسی کنید؛ اختلاف را با سند تعدیلی بی‌پشتوانه نپوشانید.",
+            ))
+    for check in report.base_checks:
+        if check.difference_minor:
+            items.append(FXDiscrepancy(
+                "BASE_CARRYING_VALUE_MISMATCH", "base_currency_valuation", "blocking",
+                check.direction, check.base_currency, check.open_item_carrying_minor,
+                check.control_account_base_minor, check.difference_minor,
+                f"ارزش دفتری پایه {check.base_currency} برای {check.direction} با حساب کنترلی برابر نیست.",
+                "تسعیرهای ثبت‌شده، برگشت‌ها و مانده مبنای اقلام باز را بررسی کنید.",
+            ))
+    discrepancies = tuple(items)
+    return FXDiscrepancyReport(
+        report.ledger_id, report.fiscal_period_id, report.as_of_date,
+        report.base_currency, not discrepancies, len(discrepancies), discrepancies,
+    )

@@ -92,6 +92,19 @@ DECLARE
   v_source_id UUID; v_period UUID; v_journal_date DATE; v_period_status VARCHAR(16);
   v_period_start DATE; v_period_end DATE; v_line_count INTEGER; v_expected_lines INTEGER;
 BEGIN
+  -- Preserve the global lock order: fiscal period, ledger, advance receipt, obligation.
+  SELECT fiscal_period_id INTO v_period FROM sana_journal WHERE id=NEW.journal_id;
+  IF NOT FOUND OR v_period IS NULL THEN
+    RAISE EXCEPTION 'FX advance journal must exist before its subledger row';
+  END IF;
+  SELECT status,starts_on,ends_on
+    INTO v_period_status,v_period_start,v_period_end
+    FROM sana_fiscal_period
+   WHERE id=v_period AND ledger_id=NEW.ledger_id FOR UPDATE;
+  IF NOT FOUND OR v_period_status<>'open'
+     OR NEW.effective_date NOT BETWEEN v_period_start AND v_period_end THEN
+    RAISE EXCEPTION 'FX advance operation requires an open fiscal period covering its date';
+  END IF;
   SELECT status,base_currency INTO v_ledger_status,v_base
     FROM sana_ledger WHERE id=NEW.ledger_id FOR UPDATE;
   IF NOT FOUND OR v_ledger_status<>'open' OR NEW.base_currency<>v_base

@@ -118,7 +118,7 @@ DECLARE
   v_obligation_amount NUMERIC(20,0); v_settled NUMERIC(20,0); v_status VARCHAR(20);
   v_obligation_base CHAR(3); v_open_base NUMERIC(20,0); v_obligation_date DATE;
   v_obligation_rate_id UUID; v_obligation_rate NUMERIC(30,12); v_obligation_rounding VARCHAR(24);
-  v_applied_native NUMERIC(20,0); v_released_base NUMERIC(20,0); v_open_native NUMERIC(20,0);
+  v_applied_native NUMERIC(20,0); v_open_native NUMERIC(20,0);
   v_expected_advance_base NUMERIC(20,0); v_expected_receivable_base NUMERIC(20,0);
   v_difference NUMERIC(20,0);
   v_advance_account UUID; v_ar_account UUID; v_gain_account UUID; v_loss_account UUID;
@@ -188,12 +188,8 @@ BEGIN
     COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application
                WHERE advance_id=NEW.advance_id),0)
       - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal
-                   WHERE advance_id=NEW.advance_id),0),
-    COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application
-               WHERE advance_id=NEW.advance_id),0)
-      - COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application_reversal
                    WHERE advance_id=NEW.advance_id),0)
-    INTO v_applied_native,v_released_base;
+    INTO v_applied_native;
 
   v_open_native:=v_advance_amount-v_applied_native;
   IF NEW.amount_minor>v_open_native THEN

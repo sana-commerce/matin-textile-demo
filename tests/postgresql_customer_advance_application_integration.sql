@@ -6,6 +6,8 @@ DECLARE
   v_financial UUID; v_party UUID; v_receipt_journal UUID; v_cash UUID;
   v_advance UUID; v_obligation UUID; v_app UUID; v_app_journal UUID;
   v_app2 UUID; v_app_journal2 UUID;
+  v_app3 UUID;
+  v_reversal UUID := gen_random_uuid(); v_reversal_journal UUID;
   v_blocked BOOLEAN;
 BEGIN
   INSERT INTO sana_business_instance(id,code,display_name,base_currency)

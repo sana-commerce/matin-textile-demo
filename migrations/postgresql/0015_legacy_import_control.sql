@@ -40,10 +40,6 @@ ALTER TABLE sana_legacy_record_map
   FOREIGN KEY (business_instance_id,batch_id)
   REFERENCES sana_legacy_import_batch(business_instance_id,id) ON DELETE RESTRICT;
 
-ALTER TABLE sana_legacy_record_map
-  ADD CONSTRAINT ck_sana_legacy_record_map_checksum
-  CHECK (source_checksum IS NULL OR source_checksum ~ '^[0-9a-f]{64}$');
-
 CREATE INDEX IF NOT EXISTS ix_sana_legacy_record_map_batch
   ON sana_legacy_record_map(business_instance_id,batch_id,source_entity);
 

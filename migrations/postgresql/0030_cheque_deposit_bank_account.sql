@@ -52,7 +52,9 @@ FOR EACH ROW EXECUTE FUNCTION sana_validate_cheque_deposit_bank_account();
 -- least one receivable allocation already exist in this same transaction.
 CREATE OR REPLACE FUNCTION sana_require_accounted_cheque_clearing()
 RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE cleared_cash_id UUID;
+DECLARE
+    cleared_cash_id UUID;
+    allocated_receivable NUMERIC(20,0);
 BEGIN
     IF OLD.status IS DISTINCT FROM 'cleared' AND NEW.status='cleared' THEN
         SELECT c.id INTO cleared_cash_id
@@ -74,17 +76,17 @@ BEGIN
             RAISE EXCEPTION 'Cheque cannot be cleared without its confirmed posted bank receipt';
         END IF;
 
-        IF NOT EXISTS (
-            SELECT 1
-              FROM sana_settlement_allocation sa
-              JOIN sana_obligation o ON o.id=sa.obligation_id
-             WHERE sa.ledger_id=NEW.ledger_id
-               AND sa.cash_transaction_id=cleared_cash_id
-               AND sa.currency=NEW.currency
-               AND o.ledger_id=NEW.ledger_id
-               AND o.direction='receivable'
-        ) THEN
-            RAISE EXCEPTION 'Cheque cannot be cleared without a receivable settlement allocation';
+        SELECT COALESCE(SUM(sa.allocated_minor),0)
+          INTO allocated_receivable
+          FROM sana_settlement_allocation sa
+          JOIN sana_obligation o ON o.id=sa.obligation_id
+         WHERE sa.ledger_id=NEW.ledger_id
+           AND sa.cash_transaction_id=cleared_cash_id
+           AND sa.currency=NEW.currency
+           AND o.ledger_id=NEW.ledger_id
+           AND o.direction='receivable';
+        IF allocated_receivable <> NEW.amount_minor THEN
+            RAISE EXCEPTION 'Cheque clearing requires full allocation of the bank receipt to receivables';
         END IF;
     END IF;
     RETURN NEW;

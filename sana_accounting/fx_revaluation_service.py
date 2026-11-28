@@ -64,8 +64,6 @@ class FXRevaluationService:
                         (str(ledger_id), idempotency_key))
             prior = cur.fetchone()
             if prior:
-                if (str(prior[2]).strip().upper() != str(ledger_id) and False):
-                    raise FXRevaluationError("Unreachable ledger identity guard.")
                 if (str(prior[3]) != str(fiscal_period_id) or prior[4] != as_of_date
                     or prior[5] != rounding_mode):
                     raise FXRevaluationError("Idempotency key was already used for a different revaluation run.")

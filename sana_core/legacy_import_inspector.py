@@ -60,7 +60,9 @@ class LegacyImportDryRunReport:
 
     @property
     def ready_for_mapping_design(self) -> bool:
-        return not self.missing_tables and not self.foreign_key_violations and not self.warnings
+        required = {"customers", "products", "orders", "order_items", "invoices", "payments", "rolls"}
+        present = {item.table for item in self.tables}
+        return required.issubset(present) and not self.foreign_key_violations and not self.warnings
 
 
 class LegacyImportInspectionError(ValueError):
@@ -100,6 +102,7 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
     """Inspect a caller-opened read-only SQLite connection without writing to it."""
     if not isinstance(connection, sqlite3.Connection):
         raise LegacyImportInspectionError("A SQLite connection is required.")
+    previous_query_only = int(connection.execute("PRAGMA query_only").fetchone()[0])
     connection.execute("PRAGMA query_only=ON")
     connection.execute("BEGIN")
     try:
@@ -203,3 +206,5 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
         )
     finally:
         connection.rollback()
+        if not previous_query_only:
+            connection.execute("PRAGMA query_only=OFF")

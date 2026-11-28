@@ -31,9 +31,9 @@ class LegacyTableSnapshot:
 @dataclass(frozen=True)
 class LegacyFinancialSnapshot:
     invoice_count: int
-    invoice_total_minor: int
+    invoice_totals_by_currency: tuple[tuple[str, int, int], ...]
     payment_count: int
-    payment_total_minor: int
+    payment_totals_by_currency: tuple[tuple[str, int, int], ...]
     overpaid_invoice_count: int
     invoice_order_mismatch_count: int
 
@@ -108,8 +108,8 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
         connection.execute("SAVEPOINT sana_legacy_inspection")
     else:
         connection.execute("BEGIN")
-    connection.execute("PRAGMA query_only=ON")
     try:
+        connection.execute("PRAGMA query_only=ON")
         existing = {
             str(row[0]) for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -142,18 +142,22 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
                 row = connection.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
                 schema_version = str(row[0]) if row else None
 
-        financial = LegacyFinancialSnapshot(0, 0, 0, 0, 0, 0)
+        financial = LegacyFinancialSnapshot(0, (), 0, (), 0, 0)
         if {"invoices", "payments", "orders", "order_items"}.issubset(existing):
-            row = connection.execute(
-                """SELECT COUNT(*),COALESCE(SUM(total),0)
-                   FROM invoices"""
-            ).fetchone()
-            invoice_count, invoice_total = int(row[0]), int(row[1])
-            row = connection.execute(
-                """SELECT COUNT(*),COALESCE(SUM(amount),0) FROM payments
-                   WHERE status NOT IN ('void','cancelled')"""
-            ).fetchone()
-            payment_count, payment_total = int(row[0]), int(row[1])
+            invoice_rows = connection.execute(
+                """SELECT currency,COUNT(*),COALESCE(SUM(total),0)
+                   FROM invoices GROUP BY currency ORDER BY currency"""
+            ).fetchall()
+            invoice_totals = tuple((str(r[0]), int(r[1]), int(r[2])) for r in invoice_rows)
+            invoice_count = sum(item[1] for item in invoice_totals)
+            payment_rows = connection.execute(
+                """SELECT i.currency,COUNT(p.id),COALESCE(SUM(p.amount),0)
+                   FROM payments p JOIN invoices i ON i.id=p.invoice_id
+                   WHERE p.status NOT IN ('void','cancelled')
+                   GROUP BY i.currency ORDER BY i.currency"""
+            ).fetchall()
+            payment_totals = tuple((str(r[0]), int(r[1]), int(r[2])) for r in payment_rows)
+            payment_count = sum(item[1] for item in payment_totals)
             overpaid = connection.execute(
                 """SELECT COUNT(*) FROM (
                      SELECT i.id FROM invoices i LEFT JOIN payments p ON p.invoice_id=i.id
@@ -171,7 +175,7 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
                    WHERE COALESCE(x.items_total,0)<>i.total"""
             ).fetchone()[0]
             financial = LegacyFinancialSnapshot(
-                invoice_count, invoice_total, payment_count, payment_total,
+                invoice_count, invoice_totals, payment_count, payment_totals,
                 int(overpaid), int(mismatch)
             )
             if overpaid:

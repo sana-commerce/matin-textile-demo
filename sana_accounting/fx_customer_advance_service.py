@@ -158,8 +158,6 @@ class FXCustomerAdvanceService:
                 raise FXCustomerAdvanceServiceError("Advance and receivable must belong to the same customer and foreign currency.")
             if str(ob_base).strip().upper()!=base or ob_open_base is None:
                 raise FXCustomerAdvanceServiceError("Receivable base carrying snapshot is missing or mismatched.")
-            if ob_status not in ("open","partially_settled"):
-                raise FXCustomerAdvanceServiceError("Only an open receivable can receive an advance application.")
             if not ob_rate_id or ob_rate is None or ob_rounding not in ("ROUND_HALF_UP","ROUND_HALF_EVEN","ROUND_DOWN"):
                 raise FXCustomerAdvanceServiceError("Receivable FX provenance is incomplete; application is blocked.")
             if ob_digits is None or ob_base_digits is None or int(ob_base_digits)!=int(base_digits):
@@ -216,6 +214,8 @@ class FXCustomerAdvanceService:
                 return PostedFXAdvanceApplication(UUID(str(prior[0])),journal,amount_minor,
                     int(prior[5]),int(prior[6]),int(prior[7]),int(prior[8]))
 
+            if ob_status not in ("open","partially_settled"):
+                raise FXCustomerAdvanceServiceError("Only an open receivable can receive an advance application.")
             cur.execute("""SELECT
                 COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application WHERE advance_id=%s),0)
                 - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal WHERE advance_id=%s),0),
@@ -327,7 +327,7 @@ class FXCustomerAdvanceService:
             if obligation is None:
                 raise FXCustomerAdvanceServiceError("Original receivable obligation is missing.")
 
-            cur.execute("""SELECT id,journal_id,amount_minor,advance_base_released_minor,
+            cur.execute("""SELECT id,journal_id,application_id,amount_minor,advance_base_released_minor,
                                   receivable_base_settled_minor,realized_gain_minor,realized_loss_minor,
                                   effective_date,reason
                            FROM sana_customer_advance_fx_application_reversal
@@ -335,22 +335,22 @@ class FXCustomerAdvanceService:
                         (str(ledger_id),idempotency_key))
             prior=cur.fetchone()
             if prior:
-                if (str(prior[2])=="" or int(prior[2])!=amount_minor or prior[7]!=effective_date
-                    or str(prior[8])!=reason.strip()):
+                if (str(prior[2])!=str(application_id) or int(prior[3])!=amount_minor
+                    or prior[8]!=effective_date or str(prior[9])!=reason.strip()):
                     raise FXCustomerAdvanceServiceError("Reversal idempotency key was used for different data.")
                 mappings=self._mappings.get_required_mappings(
                     ledger_id=ledger_id,
                     mapping_codes=("customer_advances","accounts_receivable")+
-                        (("fx_realized_gain",) if int(prior[5]) else ())+
-                        (("fx_realized_loss",) if int(prior[6]) else ()),
+                        (("fx_realized_gain",) if int(prior[6]) else ())+
+                        (("fx_realized_loss",) if int(prior[7]) else ()),
                     connection=conn)
                 cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                                FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
                 digits=cur.fetchone()
-                ar_rate_text=_effective_rate(amount_minor,int(prior[4]),int(digits[0]),int(digits[1]))
+                ar_rate_text=_effective_rate(amount_minor,int(prior[5]),int(digits[0]),int(digits[1]))
                 lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),
-                    base,amount_minor,int(prior[3]),int(prior[4]),format(Decimal(str(advance_rate)),".12f"),
-                    ar_rate_text,int(prior[5]),int(prior[6]))
+                    base,amount_minor,int(prior[4]),int(prior[5]),format(Decimal(str(advance_rate)),".12f"),
+                    ar_rate_text,int(prior[6]),int(prior[7]))
                 cur.execute("""SELECT fiscal_period_id,journal_no,journal_date,source_type,source_id,status,ledger_id
                                FROM sana_journal WHERE id=%s""",(str(prior[1]),))
                 header=cur.fetchone()
@@ -367,7 +367,7 @@ class FXCustomerAdvanceService:
                     created_by=created_by,connection=conn)
                 if owns: conn.commit()
                 return PostedFXAdvanceReversal(UUID(str(prior[0])),journal,amount_minor,
-                    int(prior[3]),int(prior[4]),int(prior[5]),int(prior[6]))
+                    int(prior[4]),int(prior[5]),int(prior[6]),int(prior[7]))
 
             cur.execute("""SELECT COALESCE(SUM(amount_minor),0),
                                   COALESCE(SUM(advance_base_released_minor),0),
@@ -406,8 +406,6 @@ class FXCustomerAdvanceService:
                         (str(ledger_id),))
             if type(journal_no) is not int or journal_no!=int(cur.fetchone()[0]):
                 raise FXCustomerAdvanceServiceError("Journal number is stale; retry with the next ledger number.")
-            ar_rate_text=_effective_rate(amount_minor,ar_component,
-                                         int(obligation[2] is not None and 0 or 0),0)
             # Use the original application's effective receivable carrying rate for the reversal line.
             cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
                            FROM sana_obligation WHERE id=%s""",(str(obligation_id),))

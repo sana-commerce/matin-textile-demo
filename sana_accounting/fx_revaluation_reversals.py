@@ -119,6 +119,16 @@ class FXRevaluationReversalService:
             if cur.fetchone():
                 raise FXRevaluationReversalError("This revaluation run has already been reversed.")
 
+            # Advance allocation uses receipt-before-obligation locking; lock
+            # all advance snapshots first to avoid a close/reversal deadlock.
+            cur.execute("""SELECT a.id
+                           FROM sana_customer_advance_fx_revaluation_item i
+                           JOIN sana_customer_advance a ON a.id=i.advance_id
+                           WHERE i.run_id=%s AND a.ledger_id=%s
+                           ORDER BY a.id FOR UPDATE OF a""",
+                        (str(original_run_id),str(ledger_id)))
+            cur.fetchall()
+
             cur.execute(
                 """SELECT i.obligation_id,i.outstanding_minor,i.carrying_base_minor,
                           i.closing_base_minor

@@ -7,7 +7,11 @@ from sqlalchemy.orm import Session
 # Importing db registers the shared before_flush journal-period guard.
 import sana_core.db  # noqa: F401
 from sana_core.fiscal_periods import FiscalPeriodError, _period_close_snapshot
-from sana_core.models import Base, FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount, Organization
+from sana_core.models import (
+    Base, Currency, ExchangeRate, FiscalCalendar, FiscalPeriod, JournalEntry,
+    JournalLine, LedgerAccount, Organization, OrganizationCurrency,
+    OrganizationFinancialSettings,
+)
 
 
 class FiscalPeriodResolutionTests(unittest.TestCase):
@@ -139,7 +143,12 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
                 calendar_type="gregorian", timezone_name="UTC", is_default=True,
             )
             db.add(calendar)
+            db.add(Currency(code="USD", display_name="US dollar", currency_kind="iso4217", minor_unit_digits=2))
+            db.add(OrganizationCurrency(organization_id=organization.id, currency_code="USD", is_enabled=True))
             db.flush()
+            db.add(OrganizationFinancialSettings(
+                organization_id=organization.id, base_currency_code="USD", rounding_mode="ROUND_HALF_UP",
+            ))
             period = FiscalPeriod(
                 organization_id=organization.id, calendar_id=calendar.id,
                 period_code="2026-01", name="2026-01", title="January 2026",
@@ -201,6 +210,57 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
 
     def tearDown(self):
         self.engine.dispose()
+
+    def test_foreign_currency_exposure_requires_approved_cutoff_rate(self):
+        with Session(self.engine) as db:
+            organization = db.get(Organization, self.organization_id)
+            db.add(Currency(code="EUR", display_name="Euro", currency_kind="iso4217", minor_unit_digits=2))
+            db.add(OrganizationCurrency(organization_id=organization.id, currency_code="EUR", is_enabled=True))
+            db.flush()
+            receivable = LedgerAccount(
+                organization_id=organization.id, code="1200", title="EUR receivable",
+                account_type="asset", currency="EUR",
+            )
+            clearing = LedgerAccount(
+                organization_id=organization.id, code="3100", title="EUR clearing",
+                account_type="equity", currency="EUR",
+            )
+            db.add_all([receivable, clearing])
+            db.flush()
+            entry = JournalEntry(
+                organization_id=organization.id, fiscal_period_id=self.period_id,
+                entry_no="EUR-EXPOSURE-001", entry_date=datetime(2026, 1, 20, 12, tzinfo=timezone.utc),
+                description="Foreign currency exposure", status="posted",
+            )
+            db.add(entry)
+            db.flush()
+            db.add_all([
+                JournalLine(journal_entry_id=entry.id, account_id=receivable.id,
+                            debit_minor=25000, credit_minor=0, currency="EUR"),
+                JournalLine(journal_entry_id=entry.id, account_id=clearing.id,
+                            debit_minor=0, credit_minor=25000, currency="EUR"),
+            ])
+            db.commit()
+
+            period = db.get(FiscalPeriod, self.period_id)
+            checks, _ = _period_close_snapshot(db, period)
+            self.assertFalse(checks["passed"])
+            self.assertEqual(checks["missing_closing_exchange_rates"][0]["currency"], "EUR")
+
+            rate = ExchangeRate(
+                organization_id=organization.id, base_currency_code="EUR", quote_currency_code="USD",
+                rate=Decimal("1.080000000000"),
+                effective_at=datetime(2026, 1, 31, 12, tzinfo=timezone.utc),
+                source_code="approved-close-test", status="approved",
+                created_by=None, approved_by=None, approved_at=datetime(2026, 1, 31, 13, tzinfo=timezone.utc),
+            )
+            db.add(rate)
+            db.commit()
+            checks, rows = _period_close_snapshot(db, period)
+            self.assertTrue(checks["passed"])
+            self.assertEqual(checks["closing_exchange_rates"][0]["rate_id"], rate.id)
+            self.assertEqual(checks["closing_exchange_rates"][0]["rate"], "1.080000000000")
+            self.assertTrue(any(row["currency"] == "EUR" and row["closing_net_minor"] == 25000 for row in rows))
 
     def test_close_snapshot_reports_opening_period_and_cumulative_closing_balances(self):
         with Session(self.engine) as db:

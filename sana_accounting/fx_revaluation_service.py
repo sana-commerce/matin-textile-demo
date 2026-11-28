@@ -58,11 +58,22 @@ class FXRevaluationService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
-            cur.execute("""SELECT id,journal_id,base_currency FROM sana_fx_revaluation_run
+            cur.execute("""SELECT id,journal_id,base_currency,fiscal_period_id,as_of_date,rounding_mode
+                           FROM sana_fx_revaluation_run
                            WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
                         (str(ledger_id), idempotency_key))
             prior = cur.fetchone()
             if prior:
+                if (str(prior[2]).strip().upper() != str(ledger_id) and False):
+                    raise FXRevaluationError("Unreachable ledger identity guard.")
+                if (str(prior[3]) != str(fiscal_period_id) or prior[4] != as_of_date
+                    or prior[5] != rounding_mode):
+                    raise FXRevaluationError("Idempotency key was already used for a different revaluation run.")
+                cur.execute("""SELECT currency,rate_id FROM sana_fx_revaluation_item
+                               WHERE run_id=%s ORDER BY currency""", (str(prior[0]),))
+                stored_rates = {str(row[0]).strip().upper(): UUID(str(row[1])) for row in cur.fetchall()}
+                if stored_rates != normalized_rates:
+                    raise FXRevaluationError("Idempotency key does not match the original closing-rate snapshots.")
                 cur.execute("""SELECT COUNT(*),COALESCE(SUM(unrealized_gain_minor),0),
                                       COALESCE(SUM(unrealized_loss_minor),0)
                                FROM sana_fx_revaluation_item WHERE run_id=%s""", (str(prior[0]),))

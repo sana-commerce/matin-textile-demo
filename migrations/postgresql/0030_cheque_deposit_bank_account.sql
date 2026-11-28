@@ -9,7 +9,7 @@ CREATE INDEX IF NOT EXISTS ix_sana_cheque_deposit_account
     ON sana_cheque(ledger_id,deposit_financial_account_id,status);
 
 CREATE OR REPLACE FUNCTION sana_validate_cheque_deposit_bank_account()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     bank_ledger UUID;
     bank_currency CHAR(3);
@@ -22,7 +22,7 @@ BEGIN
         RAISE EXCEPTION 'The recorded cheque deposit bank account is immutable';
     END IF;
 
-    IF NEW.status IN ('deposited','cleared')
+    IF NEW.status IN ('deposited','cleared','bounced')
        AND NEW.deposit_financial_account_id IS NULL THEN
         RAISE EXCEPTION 'A deposited, cleared or bounced cheque must retain its deposit bank account';
     END IF;
@@ -41,7 +41,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS sana_cheque_deposit_bank_account_guard ON sana_cheque;
 CREATE TRIGGER sana_cheque_deposit_bank_account_guard
@@ -89,7 +89,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS sana_cheque_accounted_clearing_guard ON sana_cheque;
 CREATE TRIGGER sana_cheque_accounted_clearing_guard

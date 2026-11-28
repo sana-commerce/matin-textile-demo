@@ -34,7 +34,7 @@ class ExistingMappingCursor:
         if "SELECT status,source_system_code" in self.query:
             return ("running", "matin_sqlite")
         if "SELECT id,target_entity,target_record_id,source_checksum" in self.query:
-            return (uuid4(), "sana_party", uuid4(), self.stored_hash)
+            return (uuid4(), "sana_party", uuid4(), self.stored_hash, "imported")
         raise AssertionError("Unexpected query.")
     def close(self):
         pass

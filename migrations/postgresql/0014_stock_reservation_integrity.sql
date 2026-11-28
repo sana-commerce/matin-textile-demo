@@ -43,8 +43,9 @@ DECLARE event_name VARCHAR(16);
 BEGIN
   IF TG_OP='INSERT' THEN
     INSERT INTO sana_stock_reservation_event
-      (business_instance_id,reservation_id,event_type,previous_status,new_status)
-    VALUES (NEW.business_instance_id,NEW.id,'created',NULL,NEW.status);
+      (business_instance_id,reservation_id,event_type,previous_status,new_status,actor_user_id)
+    VALUES (NEW.business_instance_id,NEW.id,'created',NULL,NEW.status,
+            NULLIF(current_setting('sana.actor_user_id',true),'')::uuid);
     RETURN NEW;
   END IF;
 
@@ -59,8 +60,10 @@ BEGIN
       RAISE EXCEPTION 'Invalid stock reservation status transition';
     END IF;
     INSERT INTO sana_stock_reservation_event
-      (business_instance_id,reservation_id,event_type,previous_status,new_status,reason)
-    VALUES (NEW.business_instance_id,NEW.id,event_name,OLD.status,NEW.status,NEW.status_reason);
+      (business_instance_id,reservation_id,event_type,previous_status,new_status,reason,actor_user_id)
+    VALUES (NEW.business_instance_id,NEW.id,event_name,OLD.status,NEW.status,
+            NEW.status_reason,
+            NULLIF(current_setting('sana.actor_user_id',true),'')::uuid);
   END IF;
   RETURN NEW;
 END;

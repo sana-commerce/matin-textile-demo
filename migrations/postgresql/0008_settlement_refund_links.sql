@@ -30,6 +30,9 @@ DECLARE
     cash_source_id UUID;
     cash_journal_id UUID;
     cash_journal_status VARCHAR(16);
+    cash_journal_ledger UUID;
+    cash_journal_source_type VARCHAR(60);
+    cash_journal_source_id UUID;
     obligation_currency CHAR(3);
     obligation_party UUID;
     cash_party UUID;
@@ -42,9 +45,10 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Settlement reversal does not exist'; END IF;
 
     SELECT c.ledger_id,c.amount_minor,c.direction,c.status,c.currency,c.counterparty_party_id,
-           c.source_module,c.source_type,c.source_id,c.journal_id,j.status
+           c.source_module,c.source_type,c.source_id,c.journal_id,j.status,j.ledger_id,j.source_type,j.source_id
       INTO cash_ledger,cash_amount,cash_direction,cash_status,cash_currency,cash_party,
-           cash_source_module,cash_source_type,cash_source_id,cash_journal_id,cash_journal_status
+           cash_source_module,cash_source_type,cash_source_id,cash_journal_id,cash_journal_status,
+           cash_journal_ledger,cash_journal_source_type,cash_journal_source_id
       FROM sana_cash_transaction c LEFT JOIN sana_journal j ON j.id=c.journal_id
       WHERE c.id=NEW.cash_transaction_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Refund cash transaction does not exist'; END IF;
@@ -63,7 +67,10 @@ BEGIN
         RAISE EXCEPTION 'Refund link, reversal and cash transaction must share a ledger';
     END IF;
     IF cash_status <> 'confirmed' OR cash_amount <> reversal_amount
-       OR cash_journal_id IS NULL OR cash_journal_status IS DISTINCT FROM 'posted' THEN
+       OR cash_journal_id IS NULL OR cash_journal_status IS DISTINCT FROM 'posted'
+       OR cash_journal_ledger IS DISTINCT FROM cash_ledger
+       OR cash_journal_source_type IS DISTINCT FROM 'cash_transaction'
+       OR cash_journal_source_id IS DISTINCT FROM NEW.cash_transaction_id THEN
         RAISE EXCEPTION 'Refund must be a confirmed cash movement with a posted journal for exactly the reversed amount';
     END IF;
     IF cash_source_module IS DISTINCT FROM 'accounting'

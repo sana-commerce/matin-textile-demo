@@ -27,7 +27,7 @@ MAPPING_CLASSES = {
     "fx_unrealized_gain": "income",
     "fx_unrealized_loss": "expense",
 }
-CONTROL_MAPPINGS = {"accounts_receivable", "accounts_payable"}
+CONTROL_MAPPINGS = {"accounts_receivable", "accounts_payable", "customer_advances"}
 
 
 class LedgerAccountMappingService:

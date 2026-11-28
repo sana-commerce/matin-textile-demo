@@ -61,7 +61,8 @@ BEGIN
     INTO v_settled,v_settled_base,v_obligation_amount,v_open_base,v_obligation_status
     FROM sana_obligation WHERE id=NEW.obligation_id AND ledger_id=NEW.ledger_id FOR UPDATE;
   IF NOT FOUND OR v_obligation_status NOT IN ('open','partially_settled','settled')
-     OR v_settled<NEW.amount_minor OR v_settled_base<NEW.base_amount_minor THEN
+     OR v_settled<NEW.amount_minor OR v_settled_base<NEW.base_amount_minor
+     OR v_open_base IS NULL THEN
     RAISE EXCEPTION 'Reversal exceeds current settled receivable balance';
   END IF;
   SELECT account_id INTO v_advance_account FROM sana_ledger_account_mapping

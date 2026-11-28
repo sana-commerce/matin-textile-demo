@@ -99,3 +99,37 @@ with CoreDatabase().transaction(context) as conn:
 ```
 
 این workflow هنوز به جدول‌ها و مسیرهای قدیمی فروش/خرید متصل نشده است؛ عمداً snapshot ورودی را از موتور مالک سند دریافت می‌کند. تا زمان انتقال فروش/خرید به PostgreSQL و استفاده از همین transaction مشترک، نباید آن را به‌عنوان اتصال عملیاتی کامل فاکتور تلقی کرد.
+
+## تراکنش مشترک خزانه، دریافت‌وپرداخت و تسویه
+
+سرویس‌های زیر اکنون پارامتر اختیاری `connection` می‌پذیرند:
+- `SettlementService.allocate_cash(..., connection=conn)`
+- `SettlementReversalService.reverse(..., connection=conn)`
+- `SettlementReversalService.reverse_and_refund(..., connection=conn)`
+- `ChequeTreasuryService.receive(..., connection=conn)`
+- `ChequeTreasuryService.allocate(..., connection=conn)`
+- `ChequeTreasuryService.change_custody(..., connection=conn)`
+
+قاعدهٔ مالکیت همان قرارداد هسته است: اگر اتصال بیرونی داده شود، سرویس commit/rollback/close نمی‌کند. مالک use-case باید همهٔ مراحل را در یک `CoreDatabase.transaction(context)` اجرا کند. در حالت مستقل و بدون connection، سرویس همچنان اتصال خودش را مدیریت می‌کند.
+
+### گردش دریافت وجه و تخصیص به فاکتور
+
+`SettlementWorkflow.record_and_allocate` دریافت/پرداخت واقعی را از طریق `CashTransactionService` با سند دوبل ثبت می‌کند و سپس همان وجه را به تعهد مشخص تخصیص می‌دهد؛ هر دو مرحله دقیقاً یک connection می‌گیرند. تخصیص می‌تواند کمتر از مبلغ وجه باشد و باقیمانده به‌عنوان پیش‌پرداخت/اعتبار تخصیص‌نیافته باقی می‌ماند. تخصیص بیش از مبلغ وجه پیش از هر نوشتنی رد می‌شود.
+
+```python
+with CoreDatabase().transaction(context) as conn:
+    cash_id, journal_id, allocation_id = settlement_workflow.record_and_allocate(
+        transaction=customer_receipt,
+        obligation_id=invoice_obligation_id,
+        allocated_minor=partial_or_full_amount,
+        allocation_idempotency_key=f"settlement:{receipt_id}:{invoice_id}",
+        connection=conn,
+        created_by=context.actor_user_id,
+    )
+```
+
+### برگشت و بازپرداخت
+
+`reverse_and_refund(..., connection=conn)` اکنون می‌تواند در تراکنش بیرونی اجرا شود. ثبت رویداد برگشت، ثبت وجه بازپرداختی و سند حسابداری آن و پیوند ممیزی برگشت به بازپرداخت، همگی باید با یک connection مشترک و یک commit نهایی انجام شوند.
+
+دریافت چک همچنان صرفاً ورود به خزانه/حفاظت کسب‌وکار است؛ تخصیص به بدهی یا فاکتور اختیاری و جداگانه باقی می‌ماند. چک دریافت‌شده تا وصول واقعی، وجه نقد یا تسویه‌شده محسوب نمی‌شود.

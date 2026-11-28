@@ -115,10 +115,13 @@ class ObligationService:
                             and existing[4] == item.issue_date and existing[5] == item.due_date)
                     actual_fx = (str(existing[6]).strip().upper() if existing[6] else None,
                                  int(existing[7]) if existing[7] is not None else None,
+                                 int(existing[11]) if existing[11] is not None else None,
+                                 int(existing[12]) if existing[12] is not None else None,
                                  str(existing[8]) if existing[8] else None,
                                  Decimal(str(existing[9])) if existing[9] is not None else None,
                                  existing[10])
                     expected_fx = (base_snapshot[0], base_snapshot[1],
+                                   base_snapshot[2], base_snapshot[3],
                                    str(base_snapshot[5]) if base_snapshot[5] else None,
                                    base_snapshot[4], base_snapshot[6])
                     if not same or actual_fx != expected_fx:

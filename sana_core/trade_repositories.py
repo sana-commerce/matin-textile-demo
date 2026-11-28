@@ -185,7 +185,7 @@ class InventoryRepository:
     def get_balance(self, connection, context: BusinessContext, *,
                     product_id: UUID, warehouse_id: UUID,
                     variant_id: Optional[UUID] = None,
-                    unit_code: Optional[str] = None) -> StockBalanceRecord:
+                    unit_code: str) -> StockBalanceRecord:
         cur = connection.cursor()
         try:
             cur.execute(
@@ -194,14 +194,14 @@ class InventoryRepository:
                    FROM sana_available_stock
                    WHERE business_instance_id=%s AND product_id=%s AND warehouse_id=%s
                      AND variant_id IS NOT DISTINCT FROM %s
-                     AND (%s IS NULL OR unit_code=%s)""",
+                     AND unit_code=%s""",
                 (_scope(context), str(product_id), str(warehouse_id),
-                 str(variant_id) if variant_id else None, unit_code, unit_code),
+                 str(variant_id) if variant_id else None, unit_code),
             )
             row = cur.fetchone()
             if row is None:
                 return StockBalanceRecord(product_id, warehouse_id, variant_id,
-                                          unit_code or "", Decimal(0), Decimal(0), Decimal(0))
+                                          unit_code, Decimal(0), Decimal(0), Decimal(0))
             return StockBalanceRecord(UUID(str(row[0])), UUID(str(row[1])),
                                       UUID(str(row[2])) if row[2] else None, row[3],
                                       Decimal(str(row[4])), Decimal(str(row[5])),

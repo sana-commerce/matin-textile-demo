@@ -83,6 +83,56 @@ ALTER TABLE sana_cheque_allocation
     FOREIGN KEY (obligation_id) REFERENCES sana_obligation(id) ON DELETE RESTRICT
     NOT VALID;
 
+
+CREATE OR REPLACE FUNCTION sana_validate_obligation_scope()
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE ledger_business UUID; party_business UUID;
+BEGIN
+    SELECT business_instance_id INTO ledger_business FROM sana_ledger WHERE id=NEW.ledger_id;
+    SELECT business_instance_id INTO party_business FROM sana_party WHERE id=NEW.party_id;
+    IF ledger_business IS NULL OR party_business IS NULL OR ledger_business <> party_business THEN
+        RAISE EXCEPTION 'Obligation party and ledger must belong to the same business instance';
+    END IF;
+    RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS sana_obligation_scope_guard ON sana_obligation;
+CREATE TRIGGER sana_obligation_scope_guard
+BEFORE INSERT OR UPDATE OF ledger_id,party_id ON sana_obligation
+FOR EACH ROW EXECUTE FUNCTION sana_validate_obligation_scope();
+
+CREATE OR REPLACE FUNCTION sana_protect_obligation_balance()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+    IF (NEW.ledger_id,NEW.party_id,NEW.direction,NEW.document_type,NEW.document_id,
+        NEW.currency,NEW.amount_minor) IS DISTINCT FROM
+       (OLD.ledger_id,OLD.party_id,OLD.direction,OLD.document_type,OLD.document_id,
+        OLD.currency,OLD.amount_minor) THEN
+        RAISE EXCEPTION 'Obligation identity and original amount are immutable';
+    END IF;
+    IF (NEW.settled_minor,NEW.status) IS DISTINCT FROM (OLD.settled_minor,OLD.status)
+       AND current_setting('sana.obligation_settlement',true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION 'Obligation balance changes must use the settlement service';
+    END IF;
+    RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS sana_obligation_balance_guard ON sana_obligation;
+CREATE TRIGGER sana_obligation_balance_guard
+BEFORE UPDATE ON sana_obligation
+FOR EACH ROW EXECUTE FUNCTION sana_protect_obligation_balance();
+
+CREATE OR REPLACE FUNCTION sana_reject_obligation_delete()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+    RAISE EXCEPTION 'Obligations cannot be deleted; use cancellation or reversal workflows';
+END;
+$;
+DROP TRIGGER IF EXISTS sana_obligation_no_delete ON sana_obligation;
+CREATE TRIGGER sana_obligation_no_delete
+BEFORE DELETE ON sana_obligation
+FOR EACH ROW EXECUTE FUNCTION sana_reject_obligation_delete();
+
 CREATE OR REPLACE FUNCTION sana_apply_cash_settlement()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -139,6 +189,7 @@ BEGIN
     IF obligation_settled + NEW.allocated_minor > obligation_amount THEN
         RAISE EXCEPTION 'Settlement exceeds obligation outstanding amount';
     END IF;
+    PERFORM set_config('sana.obligation_settlement','on',true);
     UPDATE sana_obligation
        SET settled_minor=settled_minor+NEW.allocated_minor,
            status=CASE WHEN settled_minor+NEW.allocated_minor=amount_minor

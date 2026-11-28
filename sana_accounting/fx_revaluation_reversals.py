@@ -50,6 +50,19 @@ class FXRevaluationReversalService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
+            # Global lock order: fiscal period, ledger, then revaluation run.
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(fiscal_period_id),str(ledger_id)))
+            period_lock=cur.fetchone()
+            if (period_lock is None or period_lock[0]!="open"
+                or not period_lock[1]<=reversal_date<=period_lock[2]):
+                raise FXRevaluationReversalError("An open fiscal period covering the reversal date is required.")
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE",(str(ledger_id),))
+            ledger_lock=cur.fetchone()
+            if ledger_lock is None or ledger_lock[0]!="open":
+                raise FXRevaluationReversalError("An open ledger is required.")
+
             cur.execute(
                 """SELECT id,original_run_id,fiscal_period_id,reversal_date,reason,
                           reversal_journal_id
@@ -84,7 +97,7 @@ class FXRevaluationReversalService:
                    FROM sana_fx_revaluation_run r
                    JOIN sana_fiscal_period p ON p.id=%s AND p.ledger_id=r.ledger_id
                    WHERE r.id=%s AND r.ledger_id=%s
-                   FOR UPDATE OF r,p""",
+                   FOR UPDATE OF r""",
                 (str(fiscal_period_id), str(original_run_id), str(ledger_id)),
             )
             run = cur.fetchone()
@@ -109,7 +122,14 @@ class FXRevaluationReversalService:
                 (str(original_run_id),),
             )
             items = cur.fetchall()
-            if not items:
+            cur.execute(
+                """SELECT advance_id,outstanding_minor,carrying_base_minor,closing_base_minor
+                   FROM sana_customer_advance_fx_revaluation_item
+                   WHERE run_id=%s ORDER BY advance_id FOR UPDATE""",
+                (str(original_run_id),),
+            )
+            advance_items = cur.fetchall()
+            if not items and not advance_items:
                 raise FXRevaluationReversalError("The original revaluation run has no item snapshots.")
 
             for obligation_id, outstanding, old_carrying, new_carrying in items:
@@ -124,6 +144,23 @@ class FXRevaluationReversalService:
                     raise FXRevaluationReversalError(
                         "Revaluation reversal blocked: an affected open item has later settlement, "
                         "revaluation, or carrying-balance activity."
+                    )
+
+            for advance_id, outstanding, old_carrying, new_carrying in advance_items:
+                cur.execute("""SELECT a.amount_minor,a.open_base_carrying_minor,
+                                      COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application
+                                                WHERE advance_id=a.id),0)
+                                      - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal
+                                                  WHERE advance_id=a.id),0)
+                               FROM sana_customer_advance a
+                               WHERE a.id=%s AND a.ledger_id=%s FOR UPDATE""",
+                            (str(advance_id),str(ledger_id)))
+                current=cur.fetchone()
+                if (current is None or int(current[0])-int(current[2])!=int(outstanding)
+                    or current[1] is None or int(current[1])!=int(new_carrying)):
+                    raise FXRevaluationReversalError(
+                        "Revaluation reversal blocked: a customer advance has later allocation, "
+                        "reversal, revaluation, or carrying-balance activity."
                     )
 
             reversal_id = uuid4()

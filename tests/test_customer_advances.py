@@ -81,7 +81,7 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertEqual(insert[1], str(self.party))
         self.assertEqual(insert[2], str(cash_id))
         self.assertEqual(insert[3], str(journal_id))
-        self.assertEqual(insert[6], self.receipt.amount_minor)
+        self.assertEqual(insert[5], self.receipt.amount_minor)
         self.assertFalse(conn.committed)
 
     def test_missing_liability_mapping_fails_closed_before_cash_receipt(self):

@@ -52,6 +52,7 @@ class LegacyImportInspectorTests(unittest.TestCase):
         self.assertEqual(report.inventory.order_item_quantity, Decimal("5.5"))
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], before)
         self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 0)
+        self.assertTrue(conn.in_transaction)
         self.assertIn("portal_accounts", report.missing_tables)
         conn.close()
 
@@ -66,8 +67,10 @@ class LegacyImportInspectorTests(unittest.TestCase):
 
     def test_reports_foreign_key_violations(self):
         conn = source_db()
+        conn.commit()
         conn.execute("PRAGMA foreign_keys=OFF")
         conn.execute("INSERT INTO payments VALUES (2,999,10,'cleared')")
+        conn.commit()
         conn.execute("PRAGMA foreign_keys=ON")
         report = inspect_legacy_sqlite(conn)
         self.assertEqual(len(report.foreign_key_violations), 1)

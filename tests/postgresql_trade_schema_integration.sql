@@ -4,12 +4,15 @@ DO $$
 DECLARE
   v_business UUID := gen_random_uuid();
   v_party UUID;
+  v_supplier UUID;
   v_ledger UUID;
   v_product UUID;
   v_warehouse UUID;
   v_invoice UUID;
+  v_purchase_invoice UUID;
   v_blocked BOOLEAN := false;
   v_stock NUMERIC(20,3);
+  v_available NUMERIC(20,3);
 BEGIN
   INSERT INTO sana_business_instance
     (id,code,display_name,base_currency,timezone,default_language)
@@ -53,6 +56,29 @@ BEGIN
   IF v_stock <> 120.500 THEN
     RAISE EXCEPTION 'Stock movement ledger did not preserve expected quantity';
   END IF;
+  SELECT available_quantity INTO v_available FROM sana_available_stock
+   WHERE business_instance_id=v_business AND product_id=v_product
+     AND warehouse_id=v_warehouse AND unit_code='m';
+  IF v_available <> 120.500 THEN
+    RAISE EXCEPTION 'Available stock view did not match unreserved physical stock';
+  END IF;
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_stock_movement SET reason='illegal overwrite'
+     WHERE business_instance_id=v_business AND product_id=v_product;
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Stock movement update was not blocked';
+  END IF;
+
+  INSERT INTO sana_party
+    (business_instance_id,party_kind,display_name)
+  VALUES (v_business,'organization','CI supplier')
+  RETURNING id INTO v_supplier;
+  INSERT INTO sana_party_role (business_instance_id,party_id,role_code)
+  VALUES (v_business,v_supplier,'supplier');
 
   INSERT INTO sana_sales_invoice
     (business_instance_id,ledger_id,customer_party_id,invoice_number,status,issue_date,
@@ -77,6 +103,34 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'Posted sales invoice line mutation was not blocked';
+  END IF;
+
+  INSERT INTO sana_purchase_invoice
+    (business_instance_id,ledger_id,supplier_party_id,invoice_number,status,issue_date,
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor)
+  VALUES (v_business,v_ledger,v_supplier,'CI-PURCHASE-001','draft',CURRENT_DATE,
+          'IRR',50000,0,0,50000)
+  RETURNING id INTO v_purchase_invoice;
+
+  INSERT INTO sana_purchase_invoice_line
+    (business_instance_id,invoice_id,line_no,product_id,description_snapshot,quantity,
+     unit_code,unit_cost_minor,discount_minor,line_total_minor)
+  VALUES (v_business,v_purchase_invoice,1,v_product,'CI Fabric purchase',5,'m',10000,0,50000);
+
+  UPDATE sana_purchase_invoice SET status='posted',posted_at=now()
+   WHERE business_instance_id=v_business AND id=v_purchase_invoice;
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO sana_purchase_invoice_line
+      (business_instance_id,invoice_id,line_no,product_id,description_snapshot,quantity,
+       unit_code,unit_cost_minor,discount_minor,line_total_minor)
+    VALUES (v_business,v_purchase_invoice,2,v_product,'late line',1,'m',10000,0,10000);
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Adding a line to a posted purchase invoice was not blocked';
   END IF;
 END;
 $$;

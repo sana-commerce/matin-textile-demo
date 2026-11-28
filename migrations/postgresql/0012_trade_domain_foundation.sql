@@ -2,6 +2,9 @@
 -- This migration creates the canonical PostgreSQL model. It does NOT copy legacy SQLite rows.
 BEGIN;
 
+ALTER TABLE sana_ledger
+ ADD CONSTRAINT uq_sana_ledger_business_id UNIQUE (business_instance_id,id);
+
 CREATE TABLE IF NOT EXISTS sana_party_role (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     business_instance_id UUID NOT NULL REFERENCES sana_business_instance(id) ON DELETE RESTRICT,

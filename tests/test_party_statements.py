@@ -29,7 +29,7 @@ class PartyStatementAssemblyTests(unittest.TestCase):
         statement = _assemble(self.ledger, self.party, date(2026, 1, 5),
                               date(2026, 1, 8), events)
         self.assertEqual(statement.opening_balances, {"IRR": 1000})
-        self.assertEqual([e.event_id for e in statement.entries],
+        self.assertEqual([e.entry_id for e in statement.entries],
                          ["cash-1", "allocation-1", "reversal-1"])
         self.assertEqual([e.balance_minor for e in statement.entries],
                          [1000, 700, 800])

@@ -119,6 +119,7 @@ class CustomerAdvanceTests(unittest.TestCase):
     def test_base_currency_application_posts_liability_release_without_cash(self):
         advance_id, obligation_id, application_id = uuid4(), uuid4(), uuid4()
         conn = Connection([
+            ("open", date(2026, 3, 21), date(2027, 3, 20)),
             ("open", "IRR"),
             (advance_id, self.party, "IRR", 10000, "IRR"),
             (self.party, "receivable", "IRR", 8000, 0, "open", "IRR", 8000),

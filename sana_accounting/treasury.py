@@ -1,0 +1,195 @@
+"""Cheque custody and optional settlement allocation services.
+
+A received cheque enters business custody first. It is deliberately NOT linked
+to an invoice, supplier, factory, or other obligation at receipt time.
+All money values are integer minor units; every mutation is transactional.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable, Optional
+from uuid import UUID
+
+
+class TreasuryError(ValueError):
+    """A treasury operation violates a custody or allocation rule."""
+
+
+@dataclass(frozen=True)
+class ChequeReceipt:
+    ledger_id: UUID
+    cheque_number: str
+    amount_minor: int
+    currency: str
+    due_date: date
+    received_from_party_id: UUID
+    bank_name: Optional[str] = None
+    serial_number: Optional[str] = None
+    branch_name: Optional[str] = None
+    account_owner_name: Optional[str] = None
+    issue_date: Optional[date] = None
+    issuer_party_id: Optional[UUID] = None
+    custody_financial_account_id: Optional[UUID] = None
+    memo: Optional[str] = None
+
+
+class ChequeTreasuryService:
+    """Maintain cheque custody history and explicitly requested allocations."""
+
+    def __init__(self, connection_factory: Callable[[], object]):
+        self._connection_factory = connection_factory
+
+    def receive(self, receipt: ChequeReceipt, *, actor_user_id: Optional[UUID] = None) -> UUID:
+        if receipt.amount_minor <= 0 or type(receipt.amount_minor) is not int:
+            raise TreasuryError("Cheque amount must be a positive integer in minor units.")
+        if not receipt.cheque_number.strip() or len(receipt.currency) != 3:
+            raise TreasuryError("Cheque number and three-letter currency are required.")
+        if receipt.due_date is None:
+            raise TreasuryError("Cheque due date is required.")
+        conn = self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE",
+                        (str(receipt.ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[0] != "open":
+                raise TreasuryError("An open ledger is required to receive a cheque.")
+            if receipt.custody_financial_account_id:
+                cur.execute("""SELECT id FROM sana_financial_account
+                               WHERE id=%s AND ledger_id=%s AND account_kind='cheque_custody'
+                               AND is_active=true FOR UPDATE""",
+                            (str(receipt.custody_financial_account_id), str(receipt.ledger_id)))
+                if cur.fetchone() is None:
+                    raise TreasuryError("Custody account must be an active cheque-custody account in this ledger.")
+            cur.execute(
+                """INSERT INTO sana_cheque
+                   (ledger_id,cheque_number,serial_number,bank_name,branch_name,
+                    account_owner_name,issuer_party_id,received_from_party_id,
+                    amount_minor,currency,issue_date,due_date,current_holder_type,
+                    custody_financial_account_id,status,memo)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'business',%s,'in_custody',%s)
+                   RETURNING id""",
+                (str(receipt.ledger_id), receipt.cheque_number.strip(), receipt.serial_number,
+                 receipt.bank_name, receipt.branch_name, receipt.account_owner_name,
+                 str(receipt.issuer_party_id) if receipt.issuer_party_id else None,
+                 str(receipt.received_from_party_id), receipt.amount_minor,
+                 receipt.currency.upper(), receipt.issue_date, receipt.due_date,
+                 str(receipt.custody_financial_account_id) if receipt.custody_financial_account_id else None,
+                 receipt.memo))
+            cheque_id = UUID(str(cur.fetchone()[0]))
+            cur.execute(
+                """INSERT INTO sana_cheque_event
+                   (cheque_id,event_type,from_holder_type,to_holder_type,
+                    related_party_id,amount_minor,currency,notes,actor_user_id)
+                   VALUES (%s,'received',NULL,'business',%s,%s,%s,%s,%s)""",
+                (str(cheque_id), str(receipt.received_from_party_id),
+                 receipt.amount_minor, receipt.currency.upper(),
+                 receipt.memo, str(actor_user_id) if actor_user_id else None))
+            conn.commit()
+            return cheque_id
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def allocate(self, *, cheque_id: UUID, obligation_type: str,
+                 obligation_id: UUID, allocated_minor: int,
+                 created_by: Optional[UUID] = None) -> UUID:
+        """Optionally earmark all/part of a cheque after it has entered custody."""
+        if type(allocated_minor) is not int or allocated_minor <= 0:
+            raise TreasuryError("Allocation must be a positive integer in minor units.")
+        if not obligation_type or len(obligation_type) > 60:
+            raise TreasuryError("A valid obligation type is required.")
+        conn = self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT ledger_id,amount_minor,currency,status
+                           FROM sana_cheque WHERE id=%s FOR UPDATE""", (str(cheque_id),))
+            cheque = cur.fetchone()
+            if cheque is None:
+                raise TreasuryError("Cheque does not exist.")
+            ledger_id, amount_minor, currency, status = cheque
+            if status not in ("in_custody", "endorsed"):
+                raise TreasuryError("Only a cheque still held by the business can be allocated.")
+            cur.execute("""SELECT COALESCE(SUM(allocated_minor),0)
+                           FROM sana_cheque_allocation WHERE cheque_id=%s""", (str(cheque_id),))
+            already_allocated = int(cur.fetchone()[0])
+            if already_allocated + allocated_minor > int(amount_minor):
+                raise TreasuryError("Total allocations cannot exceed the cheque amount.")
+            cur.execute(
+                """INSERT INTO sana_cheque_allocation
+                   (ledger_id,cheque_id,obligation_type,obligation_id,
+                    allocated_minor,currency,created_by)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (str(ledger_id), str(cheque_id), obligation_type, str(obligation_id),
+                 allocated_minor, currency,
+                 str(created_by) if created_by else None))
+            allocation_id = UUID(str(cur.fetchone()[0]))
+            conn.commit()
+            return allocation_id
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def change_custody(self, *, cheque_id: UUID, new_holder_type: str,
+                       new_holder_party_id: Optional[UUID] = None,
+                       event_type: str = "custody_transfer",
+                       reference_no: Optional[str] = None,
+                       notes: Optional[str] = None,
+                       actor_user_id: Optional[UUID] = None) -> None:
+        """Record an endorsement/deposit/return or custody hand-off."""
+        allowed = {
+            "custody_transfer": ({"in_custody", "endorsed"}, {"business", "supplier", "customer", "employee", "other"}),
+            "endorsed": ({"in_custody", "endorsed"}, {"supplier", "customer", "employee", "other"}),
+            "deposited": ({"in_custody", "endorsed"}, {"bank"}),
+            "returned": ({"in_custody", "endorsed", "bounced"}, {"customer", "other"}),
+            "cleared": ({"deposited"}, {"bank"}),
+            "bounced": ({"deposited"}, {"bank"}),
+            "cancelled": ({"in_custody"}, {"business"}),
+        }
+        if event_type not in allowed or new_holder_type not in allowed[event_type][1]:
+            raise TreasuryError("Unsupported cheque custody transition.")
+        conn = self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT ledger_id,amount_minor,currency,status,current_holder_type,
+                                  current_holder_party_id
+                           FROM sana_cheque WHERE id=%s FOR UPDATE""", (str(cheque_id),))
+            cheque = cur.fetchone()
+            if cheque is None:
+                raise TreasuryError("Cheque does not exist.")
+            ledger_id, amount, currency, old_status, old_type, old_party = cheque
+            if old_status not in allowed[event_type][0]:
+                raise TreasuryError(f"Cannot apply {event_type} to a cheque in {old_status} state.")
+            new_status = {
+                "custody_transfer": "in_custody" if new_holder_type == "business" else "endorsed",
+                "endorsed": "endorsed", "deposited": "deposited",
+                "returned": "returned", "cleared": "cleared",
+                "bounced": "bounced", "cancelled": "cancelled",
+            }[event_type]
+            cur.execute("""UPDATE sana_cheque SET status=%s,current_holder_type=%s,
+                           current_holder_party_id=%s WHERE id=%s""",
+                        (new_status, new_holder_type,
+                         str(new_holder_party_id) if new_holder_party_id else None,
+                         str(cheque_id)))
+            cur.execute(
+                """INSERT INTO sana_cheque_event
+                   (cheque_id,event_type,from_holder_type,from_holder_party_id,
+                    to_holder_type,to_holder_party_id,amount_minor,currency,
+                    reference_no,notes,actor_user_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (str(cheque_id), event_type, old_type,
+                 str(old_party) if old_party else None, new_holder_type,
+                 str(new_holder_party_id) if new_holder_party_id else None,
+                 int(amount), currency, reference_no, notes,
+                 str(actor_user_id) if actor_user_id else None))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()

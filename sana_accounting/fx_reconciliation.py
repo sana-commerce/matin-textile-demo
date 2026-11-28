@@ -50,7 +50,7 @@ class FXControlReconciliationReport:
 def _normal_balance(direction: str, debit_minor: int, credit_minor: int) -> int:
     if direction == "receivable":
         return debit_minor - credit_minor
-    if direction == "payable":
+    if direction in ("payable", "customer_advance"):
         return credit_minor - debit_minor
     raise FXControlReconciliationError("Unknown obligation direction.")
 
@@ -78,12 +78,12 @@ def build_fx_control_reconciliation(
         raise FXControlReconciliationError("Ledger base currency must be a three-letter code.")
 
     obligations: dict[tuple[str, str], int] = {}
-    base_obligations = {"receivable": 0, "payable": 0}
+    base_obligations = {"receivable": 0, "payable": 0, "customer_advance": 0}
     missing_snapshots = 0
     for direction, currency, open_minor, open_base_minor, count in obligation_rows:
         direction = str(direction)
         currency = str(currency).strip().upper()
-        if direction not in ("receivable", "payable") or len(currency) != 3:
+        if direction not in ("receivable", "payable", "customer_advance") or len(currency) != 3:
             raise FXControlReconciliationError("Invalid obligation direction or currency.")
         key = (direction, currency)
         obligations[key] = obligations.get(key, 0) + int(open_minor)
@@ -93,7 +93,7 @@ def build_fx_control_reconciliation(
             base_obligations[direction] += int(open_base_minor)
 
     ledger_currency: dict[tuple[str, str], int] = {}
-    ledger_base = {"receivable": 0, "payable": 0}
+    ledger_base = {"receivable": 0, "payable": 0, "customer_advance": 0}
     for direction, currency, debit_minus_credit, base_debit_minus_credit in ledger_rows:
         direction = str(direction)
         currency = str(currency).strip().upper()
@@ -119,7 +119,7 @@ def build_fx_control_reconciliation(
             direction, base, base_obligations[direction], ledger_base[direction],
             ledger_base[direction] - base_obligations[direction],
         )
-        for direction in ("receivable", "payable")
+        for direction in ("receivable", "payable", "customer_advance")
     )
     missing = tuple(sorted(set(missing_mappings)))
     later = tuple(sorted(set(later_activity_blockers)))
@@ -140,6 +140,7 @@ class FXControlReconciliationService:
     REQUIRED_MAPPINGS = {
         "receivable": "accounts_receivable",
         "payable": "accounts_payable",
+        "customer_advance": "customer_advances",
     }
 
     def __init__(self, connection_factory: Callable[[], object]):
@@ -208,7 +209,29 @@ class FXControlReconciliationService:
                    GROUP BY direction,currency ORDER BY direction,currency""",
                 (str(ledger_id), as_of_date),
             )
-            obligation_rows = cur.fetchall()
+            obligation_rows = list(cur.fetchall())
+            # Customer advances are liability open items: receipts less applications plus reversals.
+            cur.execute(
+                """SELECT 'customer_advance',ca.currency,
+                          SUM(ca.amount_minor-COALESCE(app.applied_minor,0)+COALESCE(rev.reversed_minor,0)),
+                          SUM(ca.amount_base_minor-COALESCE(app.applied_base_minor,0)+COALESCE(rev.reversed_base_minor,0)),
+                          COUNT(*)
+                   FROM sana_customer_advance ca
+                   LEFT JOIN LATERAL (
+                     SELECT SUM(amount_minor) AS applied_minor,
+                            SUM(base_amount_minor) AS applied_base_minor
+                     FROM sana_customer_advance_application WHERE advance_id=ca.id
+                   ) app ON true
+                   LEFT JOIN LATERAL (
+                     SELECT SUM(amount_minor) AS reversed_minor,
+                            SUM(base_amount_minor) AS reversed_base_minor
+                     FROM sana_customer_advance_application_reversal WHERE advance_id=ca.id
+                   ) rev ON true
+                   WHERE ca.ledger_id=%s AND ca.effective_date<=%s
+                   GROUP BY ca.currency ORDER BY ca.currency""",
+                (str(ledger_id), as_of_date),
+            )
+            obligation_rows.extend(cur.fetchall())
 
             ledger_rows = []
             for direction, mapping_code in self.REQUIRED_MAPPINGS.items():
@@ -255,6 +278,17 @@ class FXControlReconciliationService:
             )
             if int(cur.fetchone()[0]):
                 blockers.append("fx_revaluation_after_cutoff")
+            cur.execute(
+                """SELECT
+                     (SELECT COUNT(*) FROM sana_customer_advance_application
+                       WHERE ledger_id=%s AND effective_date>%s)
+                     +
+                     (SELECT COUNT(*) FROM sana_customer_advance_application_reversal
+                       WHERE ledger_id=%s AND effective_date>%s)""",
+                (str(ledger_id),as_of_date,str(ledger_id),as_of_date),
+            )
+            if int(cur.fetchone()[0]):
+                blockers.append("customer_advance_activity_after_cutoff")
 
             report = build_fx_control_reconciliation(
                 ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
@@ -313,6 +347,10 @@ _LATER_ACTIVITY_LABELS = {
         "اجرای تسعیر پس از تاریخ مبنا",
         "اجرای تسعیر بعدی را بررسی کنید و از گزارش در تاریخ مبنای مناسب استفاده کنید.",
     ),
+    "customer_advance_activity_after_cutoff": (
+        "تخصیص یا برگشت پیش‌دریافت پس از تاریخ مبنا",
+        "گردش تخصیص/برگشت پیش‌دریافت را بررسی کنید؛ برای تطبیق تاریخی از تاریخ مبنای معتبر استفاده کنید.",
+    ),
 }
 
 
@@ -354,7 +392,9 @@ def build_fx_discrepancy_report(
                 "NATIVE_CURRENCY_CONTROL_MISMATCH", "currency_balance", "blocking",
                 check.direction, check.currency, check.open_item_minor,
                 check.control_account_minor, check.difference_minor,
-                f"مانده {check.currency} در حساب کنترلی با ریزاقلام {check.direction} برابر نیست.",
+                (f"مانده {check.currency} در حساب کنترلی با " +
+                 ("پیش‌دریافت‌های مشتری" if check.direction == "customer_advance" else f"ریزاقلام {check.direction}") +
+                 " برابر نیست."),
                 "اسناد ثبت‌شده، تخصیص‌های تسویه و حساب کنترلی متناظر را بررسی کنید؛ اختلاف را با سند تعدیلی بی‌پشتوانه نپوشانید.",
             ))
     for check in report.base_checks:
@@ -363,7 +403,9 @@ def build_fx_discrepancy_report(
                 "BASE_CARRYING_VALUE_MISMATCH", "base_currency_valuation", "blocking",
                 check.direction, check.base_currency, check.open_item_carrying_minor,
                 check.control_account_base_minor, check.difference_minor,
-                f"ارزش دفتری پایه {check.base_currency} برای {check.direction} با حساب کنترلی برابر نیست.",
+                f"ارزش دفتری پایه {check.base_currency} برای " +
+                ("پیش‌دریافت‌های مشتری" if check.direction == "customer_advance" else check.direction) +
+                " با حساب کنترلی برابر نیست.",
                 "تسعیرهای ثبت‌شده، برگشت‌ها و مانده مبنای اقلام باز را بررسی کنید.",
             ))
     discrepancies = tuple(items)

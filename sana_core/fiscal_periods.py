@@ -7,7 +7,7 @@ import hashlib
 import json
 
 import jdatetime
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from .db import session_scope
@@ -286,26 +286,61 @@ def _period_close_snapshot(db: Session, period: FiscalPeriod) -> tuple[dict, lis
         for row in journal_totals if int(row[2]) != int(row[3])
     ]
 
+    # A close snapshot must show cumulative balances, not only the current
+    # period's movement. Use local calendar boundaries and include every posted
+    # journal line for this organization up to the period end.
+    calendar = db.get(FiscalCalendar, period.calendar_id)
+    timezone_name = calendar.timezone_name if calendar else "UTC"
+    try:
+        close_zone = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise FiscalPeriodError(f"Unknown fiscal calendar timezone: {timezone_name}") from exc
+    period_start_at = datetime.combine(period.start_date, datetime.min.time(), tzinfo=close_zone)
+    period_end_exclusive = datetime.combine(
+        period.end_date + timedelta(days=1), datetime.min.time(), tzinfo=close_zone
+    )
+
     trial_rows = db.execute(
         select(
             LedgerAccount.code,
             LedgerAccount.title,
             JournalLine.currency,
-            func.coalesce(func.sum(JournalLine.debit_minor), 0),
-            func.coalesce(func.sum(JournalLine.credit_minor), 0),
+            func.coalesce(func.sum(case(
+                (JournalEntry.entry_date < period_start_at,
+                 JournalLine.debit_minor - JournalLine.credit_minor),
+                else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (JournalEntry.entry_date >= period_start_at, JournalLine.debit_minor),
+                else_=0,
+            )), 0),
+            func.coalesce(func.sum(case(
+                (JournalEntry.entry_date >= period_start_at, JournalLine.credit_minor),
+                else_=0,
+            )), 0),
+            func.coalesce(func.sum(JournalLine.debit_minor - JournalLine.credit_minor), 0),
         ).join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id).join(
             LedgerAccount, LedgerAccount.id == JournalLine.account_id
         ).where(
-            JournalEntry.fiscal_period_id == period.id,
+            JournalEntry.organization_id == period.organization_id,
             JournalEntry.status == "posted",
+            JournalEntry.entry_date < period_end_exclusive,
         ).group_by(
             LedgerAccount.code, LedgerAccount.title, JournalLine.currency
         ).order_by(LedgerAccount.code, JournalLine.currency)
     ).all()
     trial_balance = [
-        {"account_code": row[0], "account_title": row[1], "currency": row[2],
-         "debit_minor": int(row[3]), "credit_minor": int(row[4]),
-         "net_debit_minor": int(row[3]) - int(row[4])}
+        {
+            "account_code": row[0], "account_title": row[1], "currency": row[2],
+            # Preserve the original keys as current-period movement for callers.
+            "debit_minor": int(row[4]), "credit_minor": int(row[5]),
+            "net_debit_minor": int(row[4]) - int(row[5]),
+            "opening_net_minor": int(row[3]),
+            "period_debit_minor": int(row[4]),
+            "period_credit_minor": int(row[5]),
+            "period_net_minor": int(row[4]) - int(row[5]),
+            "closing_net_minor": int(row[6]),
+        }
         for row in trial_rows
     ]
     currency_totals: dict[str, dict[str, int]] = {}
@@ -319,8 +354,6 @@ def _period_close_snapshot(db: Session, period: FiscalPeriod) -> tuple[dict, lis
         if values["debit_minor"] != values["credit_minor"]
     ]
 
-    calendar = db.get(FiscalCalendar, period.calendar_id)
-    timezone_name = calendar.timezone_name if calendar else "UTC"
     open_bank_statements = []
     for statement in db.scalars(select(BankStatement).where(
         BankStatement.organization_id == period.organization_id,

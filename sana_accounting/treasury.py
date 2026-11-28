@@ -267,12 +267,14 @@ class ChequeTreasuryService:
         try:
             cur = conn.cursor()
             cur.execute("""SELECT ledger_id,amount_minor,currency,status,current_holder_type,
-                                  current_holder_party_id
+                                  current_holder_party_id,deposit_financial_account_id
                            FROM sana_cheque WHERE id=%s FOR UPDATE""", (str(cheque_id),))
             cheque = cur.fetchone()
             if cheque is None:
                 raise TreasuryError("Cheque does not exist.")
-            ledger_id, amount, currency, old_status, old_type, old_party = cheque
+            ledger_id, amount, currency, old_status, old_type, old_party, deposit_account_id = cheque
+            if event_type == "cleared" and deposit_account_id is None:
+                raise TreasuryError("Cheque has no recorded bank deposit account.")
             if event_type == "deposited":
                 if bank_financial_account_id is None:
                     raise TreasuryError("A bank financial account is required when depositing a cheque.")

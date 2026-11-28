@@ -331,7 +331,9 @@ SELECT b.business_instance_id,b.warehouse_id,b.product_id,b.variant_id,b.unit_co
            SUM(quantity) AS reserved_quantity
       FROM sana_stock_reservation WHERE status='active'
      GROUP BY business_instance_id,warehouse_id,product_id,variant_id,unit_code
-  ) r USING (business_instance_id,warehouse_id,product_id,variant_id,unit_code);
+  ) r ON r.business_instance_id=b.business_instance_id
+     AND r.warehouse_id=b.warehouse_id AND r.product_id=b.product_id
+     AND r.variant_id IS NOT DISTINCT FROM b.variant_id AND r.unit_code=b.unit_code;
 
 -- A posted invoice is immutable. Corrections are handled by void/reversal documents.
 CREATE OR REPLACE FUNCTION sana_reject_posted_invoice_mutation()

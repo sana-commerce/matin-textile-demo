@@ -125,7 +125,7 @@ class FXCustomerAdvanceService:
         try:
             cur=conn.cursor()
             base=self._lock_period_ledger(cur,ledger_id,fiscal_period_id,effective_date)
-            cur.execute("""SELECT party_id,currency,amount_minor,base_currency,amount_base_minor,
+            cur.execute("""SELECT party_id,currency,amount_minor,base_currency,amount_base_minor,open_base_carrying_minor,
                                   exchange_rate_id,exchange_rate,rounding_mode,
                                   currency_minor_unit_digits,base_currency_minor_unit_digits
                            FROM sana_customer_advance
@@ -134,7 +134,7 @@ class FXCustomerAdvanceService:
             advance=cur.fetchone()
             if advance is None:
                 raise FXCustomerAdvanceServiceError("Customer advance receipt was not found in this ledger.")
-            (party_id,currency,advance_native,advance_base_currency,advance_base,
+            (party_id,currency,advance_native,advance_base_currency,advance_base,advance_open_base,
              advance_rate_id,advance_rate,advance_rounding,advance_digits,base_digits)=advance
             party_id=UUID(str(party_id)); currency=str(currency).strip().upper()
             if currency==base or str(advance_base_currency).strip().upper()!=base:
@@ -219,15 +219,16 @@ class FXCustomerAdvanceService:
                 raise FXCustomerAdvanceServiceError("Only an open receivable can receive an advance application.")
             cur.execute("""SELECT
                 COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application WHERE advance_id=%s),0)
-                - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal WHERE advance_id=%s),0),
-                COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application WHERE advance_id=%s),0)
-                - COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application_reversal WHERE advance_id=%s),0)""",
-                (str(advance_id),str(advance_id),str(advance_id),str(advance_id)))
-            applied_native, released_base=cur.fetchone()
+                - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal WHERE advance_id=%s),0)""",
+                (str(advance_id),str(advance_id)))
+            applied_native=int(cur.fetchone()[0] or 0)
+            available_native=int(advance_native)-applied_native
+            if available_native<=0 or advance_open_base is None or int(advance_open_base)<=0:
+                raise FXCustomerAdvanceServiceError("No positive foreign-currency advance carrying balance remains.")
             calc=calculate_fx_advance_application(
-                advance_native_total_minor=int(advance_native),advance_base_total_minor=int(advance_base),
-                advance_native_applied_before_minor=int(applied_native or 0),
-                advance_base_released_before_minor=int(released_base or 0),
+                advance_native_total_minor=available_native,advance_base_total_minor=int(advance_open_base),
+                advance_native_applied_before_minor=0,
+                advance_base_released_before_minor=0,
                 receivable_native_open_minor=int(ob_native)-int(ob_settled),
                 receivable_base_open_minor=int(ob_open_base),application_native_minor=amount_minor,
                 advance_rounding_mode=advance_rounding,receivable_rounding_mode=ob_rounding)

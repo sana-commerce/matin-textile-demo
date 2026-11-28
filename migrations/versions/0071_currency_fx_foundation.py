@@ -187,7 +187,7 @@ def upgrade():
           RETURN NEW;
         END;
         $sana$;
-    """))
+    """)
     op.execute("""
         CREATE TRIGGER trg_org_financial_settings_guard
         BEFORE INSERT OR UPDATE OR DELETE ON organization_financial_settings
@@ -215,7 +215,7 @@ def upgrade():
           RETURN NEW;
         END;
         $sana$;
-    """))
+    """)
     op.execute("""
         CREATE TRIGGER trg_org_currency_base_protection
         BEFORE UPDATE OR DELETE ON organization_currencies

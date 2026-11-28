@@ -56,6 +56,13 @@ class FXSettlementTests(unittest.TestCase):
                 obligation_minor_digits=2, base_minor_digits=0, closing_base_rate="42000",
                 rounding="")
 
+    def test_revaluation_rejects_zero_base_value_after_rounding(self):
+        with self.assertRaises(FXSettlementError):
+            calculate_open_item_revaluation(direction="receivable", obligation_currency="USD",
+                base_currency="IRR", outstanding_minor=100, carrying_base_minor=1,
+                obligation_minor_digits=2, base_minor_digits=0,
+                closing_base_rate="0.0000001", rounding="half_up")
+
     def test_partial_allocation_cannot_exceed_outstanding(self):
         with self.assertRaises(FXSettlementError):
             calculate_realized_fx(direction="receivable", obligation_currency="USD",

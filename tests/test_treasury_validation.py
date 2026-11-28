@@ -77,7 +77,7 @@ class ChequeAllocationIdempotencyTests(unittest.TestCase):
             allocated_minor=600, idempotency_key="cheque-alloc-1", connection=conn,
         )
         self.assertEqual(result, allocation)
-        self.assertTrue(conn.committed)
+        self.assertFalse(conn.committed)  # caller owns the transaction
         self.assertFalse(any("INSERT INTO sana_cheque_allocation" in sql
                              for sql, _ in conn.fake_cursor.statements))
 
@@ -110,7 +110,7 @@ class ChequeAllocationIdempotencyTests(unittest.TestCase):
             allocated_minor=600, idempotency_key="cheque-alloc-2", connection=conn,
         )
         self.assertEqual(result, allocation)
-        self.assertTrue(conn.committed)
+        self.assertFalse(conn.committed)  # caller owns the transaction
         insert = next((params for sql, params in conn.fake_cursor.statements
                        if "INSERT INTO sana_cheque_allocation" in sql), None)
         self.assertEqual(insert[-1], "cheque-alloc-2")

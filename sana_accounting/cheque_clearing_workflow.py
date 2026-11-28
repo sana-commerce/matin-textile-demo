@@ -1,8 +1,8 @@
 """Atomic workflow for clearing a deposited customer cheque into a bank account.
 
 Cheque earmarks remain separate from cash settlement. Clearing records the
-actual bank receipt and optionally allocates it to a receivable in the same DB
-transaction. This initial workflow requires the full cheque amount to be allocated to receivables so the GL control balance and obligation subledger remain exactly aligned.
+actual bank receipt and allocates the full amount to a receivable in the same
+DB transaction. This initial workflow requires the full cheque amount to be allocated to receivables so the GL control balance and obligation subledger remain exactly aligned.
 """
 from __future__ import annotations
 

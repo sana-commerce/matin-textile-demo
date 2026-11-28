@@ -57,7 +57,7 @@ CREATE INDEX IF NOT EXISTS ix_sana_exchange_rate_source
 
 -- The configured base currency must match the business identity setting.
 CREATE OR REPLACE FUNCTION sana_validate_business_currency_base()
-RETURNS TRIGGER LANGUAGE plpgsql AS $
+RETURNS TRIGGER LANGUAGE plpgsql AS $func$
 DECLARE v_base CHAR(3);
 BEGIN
  SELECT base_currency INTO v_base FROM sana_business_instance
@@ -68,7 +68,7 @@ BEGIN
  END IF;
  RETURN NEW;
 END;
-$;
+$func$;
 DROP TRIGGER IF EXISTS trg_sana_business_currency_base ON sana_business_currency;
 CREATE TRIGGER trg_sana_business_currency_base
  BEFORE INSERT OR UPDATE OF business_instance_id,currency_code,is_base
@@ -77,7 +77,7 @@ CREATE TRIGGER trg_sana_business_currency_base
 
 -- An FX quote can only be recorded for currencies enabled by that business.
 CREATE OR REPLACE FUNCTION sana_validate_exchange_rate_currencies()
-RETURNS TRIGGER LANGUAGE plpgsql AS $
+RETURNS TRIGGER LANGUAGE plpgsql AS $func$
 BEGIN
  IF NOT EXISTS (
   SELECT 1 FROM sana_business_currency
@@ -92,7 +92,7 @@ BEGIN
  END IF;
  RETURN NEW;
 END;
-$;
+$func$;
 DROP TRIGGER IF EXISTS trg_sana_exchange_rate_currencies ON sana_exchange_rate;
 CREATE TRIGGER trg_sana_exchange_rate_currencies
  BEFORE INSERT OR UPDATE OF business_instance_id,base_currency,quote_currency

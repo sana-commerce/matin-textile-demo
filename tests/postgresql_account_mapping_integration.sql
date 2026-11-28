@@ -9,6 +9,7 @@ DECLARE
   v_ap UUID;
   v_revenue UUID;
   v_expense UUID;
+  v_advance UUID;
   v_blocked BOOLEAN;
 BEGIN
   INSERT INTO sana_business_instance
@@ -37,12 +38,27 @@ BEGIN
   INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance)
   VALUES (v_ledger,'5100','Operating Expense','expense','D')
   RETURNING id INTO v_expense;
+  INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance)
+  VALUES (v_ledger,'2200','Customer Advances','liability','C')
+  RETURNING id INTO v_advance;
 
   INSERT INTO sana_ledger_account_mapping (ledger_id,mapping_code,account_id)
   VALUES (v_ledger,'accounts_receivable',v_ar),
          (v_ledger,'accounts_payable',v_ap),
          (v_ledger,'sales_revenue',v_revenue),
-         (v_ledger,'purchase_expense',v_expense);
+         (v_ledger,'purchase_expense',v_expense),
+         (v_ledger,'customer_advances',v_advance);
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO sana_ledger_account_mapping (ledger_id,mapping_code,account_id)
+    VALUES (v_ledger,'customer_advances',v_ar);
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Asset account was accepted for customer advances liability mapping';
+  END IF;
 
   v_blocked := false;
   BEGIN

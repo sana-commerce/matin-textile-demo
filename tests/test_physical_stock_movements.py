@@ -65,15 +65,17 @@ class PhysicalStockMovementTests(unittest.TestCase):
         self.assertIsNone(repo.recorded)
 
     def test_rejects_outbound_that_would_make_stock_negative(self):
-        lock = ScriptCursor([("m", True)])
-        warehouse = ScriptCursor([(True,)])
-        conn = ScriptConnection([lock, warehouse])
+        lock = ScriptCursor([("m", True), (True,)])
+        conn = ScriptConnection([lock])
         negative = StockBalanceRecord(self.product, self.warehouse, None, "m",
                                       Decimal("-0.5"), Decimal(0), Decimal("-0.5"))
         repo = SafeInventoryRepository(negative)
-        with self.assertRaisesRegex(TradeRepositoryError, "rolled back"):
+        with self.assertRaisesRegex(TradeRepositoryError, "Insufficient physical stock"):
             repo.record_physical_movement(conn, self.context, **self._args("issue"))
         self.assertEqual(repo.recorded["movement_type"], "issue")
+        sql = [statement for statement, _ in lock.sql]
+        self.assertTrue(any(statement.startswith("ROLLBACK TO SAVEPOINT") for statement in sql))
+        self.assertTrue(any(statement.startswith("RELEASE SAVEPOINT") for statement in sql))
 
 
 if __name__ == "__main__":

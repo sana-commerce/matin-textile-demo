@@ -345,9 +345,6 @@ class FXCustomerAdvanceService:
                         (("fx_realized_gain",) if int(prior[6]) else ())+
                         (("fx_realized_loss",) if int(prior[7]) else ()),
                     connection=conn)
-                cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
-                               FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
-                digits=cur.fetchone()
                 ar_rate_text=format(Decimal(str(receivable_rate)),".12f")
                 lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),
                     base,amount_minor,int(prior[4]),int(prior[5]),format(Decimal(str(advance_rate)),".12f"),
@@ -407,10 +404,7 @@ class FXCustomerAdvanceService:
                         (str(ledger_id),))
             if type(journal_no) is not int or journal_no!=int(cur.fetchone()[0]):
                 raise FXCustomerAdvanceServiceError("Journal number is stale; retry with the next ledger number.")
-            # Use the original application's effective receivable carrying rate for the reversal line.
-            cur.execute("""SELECT currency_minor_unit_digits,base_currency_minor_unit_digits
-                           FROM sana_obligation WHERE id=%s""",(str(obligation_id),))
-            digits=cur.fetchone()
+            # Preserve the original receivable FX rate snapshot on the reversal line.
             ar_rate_text=format(Decimal(str(receivable_rate)),".12f")
             reversal_id=uuid4()
             lines=self._reversal_lines(mappings,UUID(str(party_id)),str(currency).strip(),base,

@@ -51,9 +51,10 @@ BEGIN
             RAISE EXCEPTION 'Posted journal content is immutable; use a reversal journal';
         END IF;
     END IF;
-    RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS sana_journal_immutable ON sana_journal;
 CREATE TRIGGER sana_journal_immutable BEFORE UPDATE OR DELETE ON sana_journal
@@ -69,9 +70,10 @@ BEGIN
     IF parent_status IN ('posted','reversed') THEN
         RAISE EXCEPTION 'Lines of posted/reversed journals are immutable';
     END IF;
-    RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
 END;
-$$;
+$;
 
 DROP TRIGGER IF EXISTS sana_journal_line_immutable ON sana_journal_line;
 CREATE TRIGGER sana_journal_line_immutable BEFORE INSERT OR UPDATE OR DELETE ON sana_journal_line

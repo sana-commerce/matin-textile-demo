@@ -21,6 +21,10 @@ from .fx_customer_advances import (
     FXCustomerAdvanceCalculationError, FXAdvanceApplicationAmounts,
     calculate_fx_advance_application, cumulative_reversal_component,
 )
+from .fx_customer_advance_service import (
+    FXCustomerAdvanceServiceError, FXCustomerAdvanceService,
+    PostedFXAdvanceApplication, PostedFXAdvanceReversal,
+)
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",

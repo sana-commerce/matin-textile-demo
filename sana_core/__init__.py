@@ -9,7 +9,7 @@ from .trade_repositories import (
     InventoryRepository, PartyRoleRepository, ProductRepository,
     ProductRecord, StockBalanceRecord, TradeRepositoryError,
 )
-from .invoice_workflows import (
+from .legacy_import import (LegacyImportBatch, LegacyImportError, LegacyImportRepository, LegacyRecordMapping)\nfrom .invoice_workflows import (
     InvoiceLineInput, InvoicePostingService, InvoiceWorkflowError, PostedInvoice,
 )
 
@@ -19,5 +19,5 @@ __all__ = [
     "LedgerRepository", "PartyRepository", "RepositoryError",
     "InventoryRepository", "PartyRoleRepository", "ProductRepository",
     "ProductRecord", "StockBalanceRecord", "TradeRepositoryError",
-    "InvoiceLineInput", "InvoicePostingService", "InvoiceWorkflowError", "PostedInvoice",
+    "InvoiceLineInput", "InvoicePostingService", "InvoiceWorkflowError", "PostedInvoice",\n    "LegacyImportBatch", "LegacyImportError", "LegacyImportRepository", "LegacyRecordMapping",
 ]

@@ -40,3 +40,25 @@ Migrationهای 0001 تا 0011 باید به ترتیب روی PostgreSQL اجر
 - هیچ migration در startup اجرا نمی‌شود.
 - اتصال PostgreSQL از `SANA_DATABASE_URL` یا `DATABASE_URL` می‌آید؛ در میزبانی TLS اجباری است؛ fallback به SQLite وجود ندارد.
 - قبل از استفادهٔ واقعی باید احراز هویت، مجوزدهی، RLS، rate limit، مدیریت secrets، backup/restore و آزمون‌های end-to-end تکمیل شوند.
+
+
+## Repositoryهای مشترک
+ماژول `sana_core.repositories` اکنون قراردادهای اولیهٔ دسترسی به داده را پیاده می‌کند:
+- `BusinessRepository`: خواندن مشخصات استقرار کسب‌وکار از روی context.
+- `AccessRepository`: الزام عضویت فعال و کنترل permission در همان transaction.
+- `LedgerRepository`: دریافت و فهرست دفترهای حسابداری فقط در محدودهٔ کسب‌وکار جاری.
+- `PartyRepository`: ایجاد، دریافت و جست‌وجوی اشخاص با فیلتر اجباری business scope.
+- `BusinessUnitRepository`: ایجاد و فهرست شعب، انبارها، کارخانه‌ها و واحدهای سازمانی.
+
+تمام متدها یک connection موجود را می‌گیرند؛ هیچ repository اتصال جدید نمی‌سازد، commit نمی‌کند و connection را نمی‌بندد. مالک تراکنش فقط `CoreDatabase.transaction` یا use-case فراخواننده است. بنابراین چند repository می‌توانند در یک واحد کار و تراکنش واحد استفاده شوند.
+
+نمونه:
+```python
+with CoreDatabase().transaction(context) as conn:
+    AccessRepository().require_permission(conn, context, "parties.create")
+    party_id = PartyRepository().create(
+        conn, context, party_kind="organization", display_name="نمونه"
+    )
+```
+
+Permission باید در جدول `sana_permission` تعریف و به نقش مربوطه متصل شده باشد؛ نبودن permission به معنی رد دسترسی است. ساخت کاربر، نقش پیش‌فرض یا دسترسی مدیر به‌صورت ضمنی انجام نمی‌شود.

@@ -85,6 +85,41 @@ BEGIN
     RAISE EXCEPTION 'Advance application must not create another cash transaction';
   END IF;
 
+  -- Reverse part of the application with a compensating journal; never edit the original.
+  INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
+      source_type,source_id,description,status,idempotency_key)
+  VALUES (v_ledger,v_period,3,'2026-11-29','accounting',
+      'customer_advance_application_reversal',v_reversal,'Reverse part of advance application',
+      'draft','it-app-reversal-journal')
+  RETURNING id INTO v_reversal_journal;
+  INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
+      debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
+  VALUES (v_reversal_journal,1,v_ar_gl,v_party,'IRR',2000,0,2000,0,1),
+         (v_reversal_journal,2,v_advance_gl,v_party,'IRR',0,2000,0,2000,1);
+  UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_reversal_journal;
+  INSERT INTO sana_customer_advance_application_reversal(id,ledger_id,application_id,
+      advance_id,obligation_id,party_id,journal_id,currency,amount_minor,base_amount_minor,
+      effective_date,reason,idempotency_key)
+  VALUES (v_reversal,v_ledger,v_app,v_advance,v_obligation,v_party,v_reversal_journal,
+      'IRR',2000,2000,'2026-11-29','Customer correction','it-app-reversal-1');
+
+  IF NOT EXISTS (SELECT 1 FROM sana_obligation
+      WHERE id=v_obligation AND settled_minor=4000 AND settled_base_minor=4000
+        AND open_base_carrying_minor=4000 AND status='partially_settled') THEN
+    RAISE EXCEPTION 'Advance application reversal did not restore receivable balance and carrying value';
+  END IF;
+  IF (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance)
+       - (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application)
+       + (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application_reversal) <> 6000 THEN
+    RAISE EXCEPTION 'Advance balance after reversal did not reconcile to 6000';
+  END IF;
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_customer_advance_application_reversal SET amount_minor=1 WHERE id=v_reversal;
+  EXCEPTION WHEN OTHERS THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'Advance application reversal row was mutable'; END IF;
+
   v_blocked := false;
   BEGIN
     UPDATE sana_customer_advance_application SET amount_minor=1 WHERE id=v_app;
@@ -95,7 +130,7 @@ BEGIN
   v_app2 := gen_random_uuid();
   INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
       source_type,source_id,description,status,idempotency_key)
-  VALUES (v_ledger,v_period,3,'2026-11-29','accounting','customer_advance_application',
+  VALUES (v_ledger,v_period,4,'2026-11-29','accounting','customer_advance_application',
       v_app2,'Attempt over-application','draft','it-app-over-journal')
   RETURNING id INTO v_app_journal2;
   INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,

@@ -14,6 +14,7 @@ from sana_accounting.cash import CashTransaction, CashTransactionService
 from sana_accounting.fx_settlement_service import FXSettlementService
 from sana_accounting.fx_revaluation_service import FXRevaluationService
 from sana_accounting.fx_reversals import FXSettlementReversalService
+from sana_accounting.fx_revaluation_reversals import FXRevaluationReversalService
 from sana_accounting.fx_reconciliation import FXControlReconciliationService
 from sana_accounting.period_close import FiscalPeriodCloseError, FiscalPeriodCloseService
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
@@ -152,6 +153,24 @@ def main() -> None:
         assert revaluation_replay.run_id == revaluation.run_id
         assert revaluation.total_unrealized_gain_minor == 50000
 
+        revaluation_reversal_service = FXRevaluationReversalService(lambda: None,journal_service)
+        revaluation_reversal = revaluation_reversal_service.reverse(
+            ledger_id=ledger, original_run_id=revaluation.run_id,
+            fiscal_period_id=period, reversal_date=date(2026,11,28),
+            reason="Integration correction of period-end valuation",
+            idempotency_key="fx-svc-revaluation-reversal-1", connection=conn,
+        )
+        assert not revaluation_reversal.already_reversed
+        assert revaluation_reversal.reversal_journal_id is not None
+        revaluation_reversal_replay = revaluation_reversal_service.reverse(
+            ledger_id=ledger, original_run_id=revaluation.run_id,
+            fiscal_period_id=period, reversal_date=date(2026,11,28),
+            reason="Integration correction of period-end valuation",
+            idempotency_key="fx-svc-revaluation-reversal-1", connection=conn,
+        )
+        assert revaluation_reversal_replay.already_reversed
+        assert revaluation_reversal_replay.reversal_id == revaluation_reversal.reversal_id
+
         reversal_service = FXSettlementReversalService(lambda: None,cash_service,journal_service)
         refund = CashTransaction(
             ledger_id=ledger,financial_account_id=financial,counter_account_id=clearing,
@@ -177,7 +196,7 @@ def main() -> None:
             cur.execute("""SELECT settled_minor,open_base_carrying_minor FROM sana_obligation WHERE id=%s""",
                         (str(obligation_id),))
             settled, open_base = cur.fetchone()
-            assert int(settled)==0 and int(open_base)==4250000, (settled,open_base)
+            assert int(settled)==0 and int(open_base)==4200000, (settled,open_base)
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

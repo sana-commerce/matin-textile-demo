@@ -35,7 +35,9 @@ class FiscalPeriodCloseResult:
 
 
 def _json_default(value):
-    if isinstance(value, (UUID, date, datetime)):
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (date, datetime)):
         return value.isoformat()
     raise TypeError(f"Unsupported value in close report: {type(value).__name__}")
 

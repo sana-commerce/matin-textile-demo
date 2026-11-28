@@ -124,7 +124,9 @@ DECLARE
  v_cash_ledger UUID; v_cash_direction CHAR(1); v_cash_currency CHAR(3);
  v_cash_amount NUMERIC(20,0); v_cash_status VARCHAR(16); v_cash_party UUID;
  v_cash_journal UUID; v_cash_journal_status VARCHAR(16);
+ v_cash_journal_source_type VARCHAR(60); v_cash_journal_source_id UUID;
  v_settlement_journal_ledger UUID; v_settlement_journal_status VARCHAR(16);
+ v_settlement_journal_source_type VARCHAR(60); v_settlement_journal_source_id UUID;
  v_cash_source_type VARCHAR(60); v_cash_source_id UUID;
  v_rate NUMERIC(30,12); v_base_sum NUMERIC(20,0);
 BEGIN
@@ -175,9 +177,10 @@ BEGIN
  IF v_cash_journal IS DISTINCT FROM NEW.cash_journal_id THEN
   RAISE EXCEPTION 'Cash journal link does not match cash transaction';
  END IF;
- SELECT status INTO v_cash_journal_status FROM sana_journal
+ SELECT status,source_type,source_id INTO v_cash_journal_status,v_cash_journal_source_type,v_cash_journal_source_id FROM sana_journal
   WHERE id=NEW.cash_journal_id AND ledger_id=NEW.ledger_id;
- IF v_cash_journal_status IS DISTINCT FROM 'posted' THEN
+ IF v_cash_journal_status IS DISTINCT FROM 'posted' OR v_cash_journal_source_type IS DISTINCT FROM 'cash_transaction'
+    OR v_cash_journal_source_id IS DISTINCT FROM NEW.cash_transaction_id THEN
   RAISE EXCEPTION 'Cash journal must already be posted';
  END IF;
  SELECT COALESCE(SUM(base_debit_minor+base_credit_minor),0)/2
@@ -185,9 +188,13 @@ BEGIN
  IF v_base_sum<>NEW.settlement_base_minor THEN
   RAISE EXCEPTION 'Cash journal base amount differs from FX settlement snapshot';
  END IF;
- SELECT ledger_id,status INTO v_settlement_journal_ledger,v_settlement_journal_status
+ SELECT ledger_id,status,source_type,source_id INTO v_settlement_journal_ledger,v_settlement_journal_status,
+        v_settlement_journal_source_type,v_settlement_journal_source_id
  FROM sana_journal WHERE id=NEW.settlement_journal_id;
- IF v_settlement_journal_ledger<>NEW.ledger_id OR v_settlement_journal_status<>'posted' THEN
+ IF v_settlement_journal_ledger IS DISTINCT FROM NEW.ledger_id
+    OR v_settlement_journal_status IS DISTINCT FROM 'posted'
+    OR v_settlement_journal_source_type IS DISTINCT FROM 'fx_settlement'
+    OR v_settlement_journal_source_id IS DISTINCT FROM NEW.id THEN
   RAISE EXCEPTION 'Settlement journal must be posted in the same ledger';
  END IF;
  IF NEW.obligation_currency<>v_ledger_base THEN

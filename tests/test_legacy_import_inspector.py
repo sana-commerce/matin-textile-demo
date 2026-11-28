@@ -42,6 +42,7 @@ class LegacyImportInspectorTests(unittest.TestCase):
     def test_dry_run_counts_and_reconciles_without_writing(self):
         conn = source_db()
         before = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+        conn.execute("BEGIN")
         report = inspect_legacy_sqlite(conn)
         self.assertTrue(report.ready_for_mapping_design)
         self.assertEqual(report.financial.invoice_count, 1)

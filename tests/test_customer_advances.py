@@ -53,7 +53,7 @@ class Cash:
 
 class CustomerAdvanceTests(unittest.TestCase):
     def setUp(self):
-        self.ledger, self.party, self.bank, self.period = uuid4(), uuid4(), uuid4(), uuid4()
+        self.ledger, self.party, self.bank, self.period, self.business = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
         self.receipt = CustomerAdvanceReceipt(
             ledger_id=self.ledger, party_id=self.party,
             financial_account_id=self.bank, fiscal_period_id=self.period,
@@ -65,7 +65,7 @@ class CustomerAdvanceTests(unittest.TestCase):
     def test_receipt_posts_to_mapped_liability_and_persists_party_subledger(self):
         advance_id, cash_id, journal_id = uuid4(), uuid4(), uuid4()
         conn = Connection([
-            ("open", "IRR", uuid4()), (uuid4(), True), None, (advance_id,),
+            ("open", "IRR", self.business), (self.business, True), None, (advance_id,),
         ])
         mapping, cash = Mapping(), Cash((cash_id, journal_id))
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, mapping)
@@ -85,7 +85,7 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertFalse(conn.committed)
 
     def test_missing_liability_mapping_fails_closed_before_cash_receipt(self):
-        conn = Connection([("open", "IRR", uuid4()), (uuid4(), True), None])
+        conn = Connection([("open", "IRR", self.business), (self.business, True), None])
         cash = Cash()
         service = CustomerAdvanceService(
             lambda: self.fail("caller connection required"), cash,
@@ -98,7 +98,7 @@ class CustomerAdvanceTests(unittest.TestCase):
     def test_idempotent_replay_does_not_create_second_cash_receipt(self):
         advance_id, cash_id = uuid4(), uuid4()
         prior = (advance_id, cash_id, uuid4(), self.party, 10000, "IRR", self.receipt.effective_date)
-        conn = Connection([("open", "IRR", uuid4()), (uuid4(), True), prior])
+        conn = Connection([("open", "IRR", self.business), (self.business, True), prior])
         cash = Cash()
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, Mapping())
         self.assertEqual(service.receive(self.receipt, connection=conn), (advance_id, cash_id))

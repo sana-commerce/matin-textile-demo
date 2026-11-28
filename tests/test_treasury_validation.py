@@ -2,7 +2,44 @@ import unittest
 from datetime import date
 from uuid import uuid4
 
-from sana_accounting.treasury import ChequeReceipt, TreasuryError
+from sana_accounting.treasury import ChequeReceipt, ChequeTreasuryService, TreasuryError
+
+
+class FakeCursor:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.current = None
+        self.statements = []
+
+    def execute(self, sql, params=None):
+        self.statements.append((sql, params))
+        self.current = self.responses.pop(0) if self.responses else None
+
+    def fetchone(self):
+        return self.current
+
+    def close(self):
+        pass
+
+
+class FakeConnection:
+    def __init__(self, responses):
+        self.fake_cursor = FakeCursor(responses)
+        self.committed = False
+        self.rolled_back = False
+        self.closed = False
+
+    def cursor(self):
+        return self.fake_cursor
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        self.closed = True
 
 
 class ChequeReceiptValidationTests(unittest.TestCase):
@@ -25,6 +62,81 @@ class ChequeReceiptValidationTests(unittest.TestCase):
         allowed = {"custody_transfer", "endorsed", "deposited", "returned", "cleared", "bounced", "cancelled"}
         self.assertNotIn("assigned_to_invoice", allowed)
 
+
+
+class ChequeAllocationIdempotencyTests(unittest.TestCase):
+    def test_replay_returns_same_allocation_even_after_cheque_leaves_custody(self):
+        ledger, cheque, obligation, allocation = uuid4(), uuid4(), uuid4(), uuid4()
+        conn = FakeConnection([
+            (ledger, 1000, "IRR", "deposited"),
+            (allocation, cheque, "receivable", obligation, 600, "IRR"),
+        ])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        result = service.allocate(
+            cheque_id=cheque, obligation_type="receivable", obligation_id=obligation,
+            allocated_minor=600, idempotency_key="cheque-alloc-1", connection=conn,
+        )
+        self.assertEqual(result, allocation)
+        self.assertTrue(conn.committed)
+        self.assertFalse(any("INSERT INTO sana_cheque_allocation" in sql
+                             for sql, _ in conn.fake_cursor.statements))
+
+    def test_replay_with_different_payload_is_rejected(self):
+        ledger, cheque, obligation = uuid4(), uuid4(), uuid4()
+        conn = FakeConnection([
+            (ledger, 1000, "IRR", "in_custody"),
+            (uuid4(), cheque, "receivable", obligation, 500, "IRR"),
+        ])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        with self.assertRaises(TreasuryError):
+            service.allocate(
+                cheque_id=cheque, obligation_type="receivable", obligation_id=obligation,
+                allocated_minor=600, idempotency_key="cheque-alloc-1", connection=conn,
+            )
+        self.assertFalse(conn.committed)
+
+    def test_new_allocation_validates_scope_and_persists_idempotency_key(self):
+        ledger, cheque, obligation, allocation = uuid4(), uuid4(), uuid4(), uuid4()
+        conn = FakeConnection([
+            (ledger, 1000, "IRR", "in_custody"),
+            None,
+            (ledger, "IRR", "receivable", "open"),
+            (0,),
+            (allocation,),
+        ])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        result = service.allocate(
+            cheque_id=cheque, obligation_type="receivable", obligation_id=obligation,
+            allocated_minor=600, idempotency_key="cheque-alloc-2", connection=conn,
+        )
+        self.assertEqual(result, allocation)
+        self.assertTrue(conn.committed)
+        insert = next((params for sql, params in conn.fake_cursor.statements
+                       if "INSERT INTO sana_cheque_allocation" in sql), None)
+        self.assertEqual(insert[-1], "cheque-alloc-2")
+
+    def test_invalid_idempotency_key_fails_before_database_access(self):
+        service = ChequeTreasuryService(lambda: self.fail("No connection should be opened"))
+        with self.assertRaises(TreasuryError):
+            service.allocate(
+                cheque_id=uuid4(), obligation_type="receivable", obligation_id=uuid4(),
+                allocated_minor=100, idempotency_key="",
+            )
+
+    def test_cross_ledger_obligation_is_rejected(self):
+        ledger, other_ledger, cheque, obligation = uuid4(), uuid4(), uuid4(), uuid4()
+        conn = FakeConnection([
+            (ledger, 1000, "IRR", "in_custody"),
+            None,
+            (other_ledger, "IRR", "receivable", "open"),
+        ])
+        service = ChequeTreasuryService(lambda: self.fail("Caller connection must be reused"))
+        with self.assertRaises(TreasuryError):
+            service.allocate(
+                cheque_id=cheque, obligation_type="receivable", obligation_id=obligation,
+                allocated_minor=600, idempotency_key="cheque-alloc-3", connection=conn,
+            )
+        self.assertFalse(conn.committed)
 
 if __name__ == "__main__":
     unittest.main()

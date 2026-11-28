@@ -5,6 +5,7 @@ from .cash import CashTransaction, CashTransactionError, CashTransactionService
 from .obligations import Obligation, ObligationError, ObligationService, SettlementService
 from .parties import Party, PartyError, PartyService
 from .invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
+from .reversals import SettlementReversalError, SettlementReversalService
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -13,4 +14,5 @@ __all__ = [
     "Obligation", "ObligationError", "ObligationService", "SettlementService",
     "Party", "PartyError", "PartyService",
     "InvoiceObligationAdapter", "InvoiceObligationSource",
+    "SettlementReversalError", "SettlementReversalService",
 ]

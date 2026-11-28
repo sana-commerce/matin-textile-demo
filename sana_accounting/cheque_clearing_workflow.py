@@ -2,7 +2,7 @@
 
 Cheque earmarks remain separate from cash settlement. Clearing records the
 actual bank receipt and optionally allocates it to a receivable in the same DB
-transaction; any unallocated remainder stays available as customer credit.
+transaction. This initial workflow requires the full cheque amount to be allocated to receivables so the GL control balance and obligation subledger remain exactly aligned.
 """
 from __future__ import annotations
 
@@ -23,8 +23,8 @@ class ChequeClearingWorkflow:
     """Atomically record bank clearing, settlement allocation and custody event.
 
     The caller must pass one shared connection and commit/rollback the complete
-    workflow. The cash receipt is for the full cleared cheque amount; allocation
-    to the receivable may be partial, leaving the rest unapplied.
+    workflow. The full cleared cheque amount must be allocated to receivable
+    obligations; partial allocation requires a separately mapped customer-advance account.
     """
 
     def __init__(self, cash: CashTransactionService,
@@ -84,8 +84,10 @@ class ChequeClearingWorkflow:
         if (deposited_bank_account is None
             or str(deposited_bank_account) != str(bank_financial_account_id)):
             raise ChequeClearingError("Clearing bank account must match the account recorded at deposit.")
-        if allocated_minor > amount_minor:
-            raise ChequeClearingError("Settlement allocation cannot exceed the cleared cheque amount.")
+        if allocated_minor != amount_minor:
+            raise ChequeClearingError(
+                "The cleared cheque must be fully allocated to receivables; partial allocation needs a customer-advance posting design."
+            )
 
         cur.execute(
             """SELECT ledger_id,currency,direction,status

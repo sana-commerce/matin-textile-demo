@@ -184,14 +184,14 @@ class CustomerAdvanceService:
                 raise CustomerAdvanceError("Only open receivables can receive an application.")
             if str(obligation[6]).strip().upper() != base or obligation[7] is None:
                 raise CustomerAdvanceError("Receivable has no valid base-currency carrying snapshot.")
-            cur.execute("""SELECT id,journal_id,advance_id,obligation_id,amount_minor
+            cur.execute("""SELECT id,journal_id,advance_id,obligation_id,amount_minor,effective_date
                            FROM sana_customer_advance_application
                            WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
                         (str(ledger_id), idempotency_key))
             prior = cur.fetchone()
             if prior:
-                expected = (str(advance_id), str(obligation_id), amount_minor)
-                actual = (str(prior[2]), str(prior[3]), int(prior[4]))
+                expected = (str(advance_id), str(obligation_id), amount_minor, effective_date)
+                actual = (str(prior[2]), str(prior[3]), int(prior[4]), prior[5])
                 if actual != expected:
                     raise CustomerAdvanceError("Application idempotency key was used for different data.")
                 if owns: conn.commit()

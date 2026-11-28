@@ -1,0 +1,131 @@
+"""Atomic cash/bank receipt and payment with double-entry journal posting."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable, Optional
+from uuid import UUID
+
+class CashTransactionError(ValueError):
+    """Cash/bank transaction violates a treasury or accounting rule."""
+
+@dataclass(frozen=True)
+class CashTransaction:
+    ledger_id: UUID
+    financial_account_id: UUID
+    counter_account_id: UUID
+    fiscal_period_id: UUID
+    direction: str
+    amount_minor: int
+    base_amount_minor: int
+    currency: str
+    effective_date: date
+    description: str
+    idempotency_key: str
+    source_module: str = "treasury"
+    source_type: Optional[str] = None
+    source_id: Optional[UUID] = None
+    counterparty_party_id: Optional[UUID] = None
+    created_by: Optional[UUID] = None
+    memo: Optional[str] = None
+
+class CashTransactionService:
+    """Create a confirmed cash transaction and posted GL journal atomically."""
+    def __init__(self, connection_factory: Callable[[], object]):
+        self._connection_factory = connection_factory
+
+    def record(self, item: CashTransaction) -> tuple[UUID, UUID]:
+        if item.direction not in ("I", "O"):
+            raise CashTransactionError("Direction must be I (receipt) or O (payment).")
+        for label, amount in (("amount", item.amount_minor), ("base amount", item.base_amount_minor)):
+            if type(amount) is not int or amount <= 0:
+                raise CashTransactionError(f"{label} must be a positive integer.")
+        if len(item.currency) != 3 or not item.description.strip():
+            raise CashTransactionError("Currency and description are required.")
+        if not item.idempotency_key or len(item.idempotency_key) > 120:
+            raise CashTransactionError("A stable idempotency key is required.")
+        conn = self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE", (str(item.ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[0] != "open":
+                raise CashTransactionError("An open ledger is required.")
+            cur.execute("""SELECT gl_account_id,currency,is_active FROM sana_financial_account
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(item.financial_account_id), str(item.ledger_id)))
+            financial = cur.fetchone()
+            if financial is None or not financial[2]:
+                raise CashTransactionError("An active financial account in this ledger is required.")
+            cash_gl_id, cash_currency = str(financial[0]), str(financial[1]).strip().upper()
+            if cash_currency != item.currency.upper():
+                raise CashTransactionError("Currency must match the financial account.")
+            cur.execute("""SELECT id FROM sana_account WHERE id=%s AND ledger_id=%s AND is_active=true""",
+                        (str(item.counter_account_id), str(item.ledger_id)))
+            if cur.fetchone() is None:
+                raise CashTransactionError("Counter-account must be active in this ledger.")
+            cur.execute("""SELECT id,journal_id FROM sana_cash_transaction
+                           WHERE ledger_id=%s AND idempotency_key=%s""",
+                        (str(item.ledger_id), item.idempotency_key))
+            existing = cur.fetchone()
+            if existing:
+                if existing[1] is None:
+                    raise CashTransactionError("Existing transaction has no journal; reconcile it manually.")
+                conn.commit()
+                return UUID(str(existing[0])), UUID(str(existing[1]))
+            cur.execute("""SELECT id FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s AND status='open'
+                           AND %s BETWEEN starts_on AND ends_on FOR UPDATE""",
+                        (str(item.fiscal_period_id), str(item.ledger_id), item.effective_date))
+            if cur.fetchone() is None:
+                raise CashTransactionError("An open fiscal period covering the date is required.")
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(item.ledger_id),))
+            journal_no = int(cur.fetchone()[0])
+            cur.execute("""INSERT INTO sana_cash_transaction
+                (ledger_id,financial_account_id,direction,amount_minor,currency,effective_date,
+                 counterparty_party_id,source_module,source_type,source_id,status,idempotency_key,memo,created_by)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'recorded',%s,%s,%s) RETURNING id""",
+                (str(item.ledger_id),str(item.financial_account_id),item.direction,item.amount_minor,
+                 item.currency.upper(),item.effective_date,
+                 str(item.counterparty_party_id) if item.counterparty_party_id else None,
+                 item.source_module,item.source_type,str(item.source_id) if item.source_id else None,
+                 item.idempotency_key,item.memo,str(item.created_by) if item.created_by else None))
+            transaction_id = UUID(str(cur.fetchone()[0]))
+            cur.execute("""INSERT INTO sana_journal
+                (ledger_id,fiscal_period_id,journal_no,journal_date,source_module,source_type,
+                 source_id,description,status,idempotency_key,created_by)
+                VALUES (%s,%s,%s,%s,'treasury','cash_transaction',%s,%s,'draft',%s,%s) RETURNING id""",
+                (str(item.ledger_id),str(item.fiscal_period_id),journal_no,item.effective_date,
+                 str(transaction_id),item.description,"cash:"+item.idempotency_key,
+                 str(item.created_by) if item.created_by else None))
+            journal_id = UUID(str(cur.fetchone()[0]))
+            if item.direction == "I":
+                lines = ((cash_gl_id,item.amount_minor,0,item.base_amount_minor,0,"Cash/bank receipt"),
+                         (str(item.counter_account_id),0,item.amount_minor,0,item.base_amount_minor,item.description))
+            else:
+                lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment"),
+                         (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description))
+            rate = str(item.base_amount_minor / item.amount_minor)
+            for n,(account_id,debit,credit,base_debit,base_credit,memo) in enumerate(lines,1):
+                cur.execute("""INSERT INTO sana_journal_line
+                    (journal_id,line_no,account_id,currency,debit_minor,credit_minor,
+                     base_debit_minor,base_credit_minor,exchange_rate,memo)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (str(journal_id),n,account_id,item.currency.upper(),debit,credit,
+                     base_debit,base_credit,rate,memo))
+            cur.execute("""UPDATE sana_journal SET status='posted',posted_by=%s,posted_at=now()
+                           WHERE id=%s AND status='draft'""",
+                        (str(item.created_by) if item.created_by else None,str(journal_id)))
+            if cur.rowcount != 1:
+                raise CashTransactionError("Journal could not be posted.")
+            cur.execute("""UPDATE sana_cash_transaction SET status='confirmed',journal_id=%s
+                           WHERE id=%s AND status='recorded'""",(str(journal_id),str(transaction_id)))
+            if cur.rowcount != 1:
+                raise CashTransactionError("Cash transaction could not be confirmed.")
+            conn.commit()
+            return transaction_id,journal_id
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()

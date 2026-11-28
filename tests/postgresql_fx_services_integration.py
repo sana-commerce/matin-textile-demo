@@ -299,7 +299,7 @@ def main() -> None:
                            FROM sana_fiscal_period_close_snapshot WHERE fiscal_period_id=%s""",
                         (str(period),))
             snapshot = cur.fetchone()
-            assert snapshot[0] is True and snapshot[1].strip() == closed.snapshot_sha256
+            assert snapshot[0] is True and snapshot[1].strip() == closed.close_snapshot_sha256
         conn.commit()
         print("SANA Python FX settlement, revaluation, reversal, reconciliation, fiscal close and idempotency services passed")
     except Exception:

@@ -416,6 +416,35 @@ def main() -> None:
                         (str(second_advance_id),))
             assert int(cur.fetchone()[0])==615_000
 
+        # A later allocation must make reversal of the older revaluation unsafe.
+        active_advance_revaluation = revaluation_service.revalue(
+            ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
+            closing_rate_ids={"USD":usd_rate},rounding_mode="ROUND_HALF_UP",
+            idempotency_key="fx-svc-revalue-before-next-allocation",connection=conn,
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            post_revalue_apply_no=int(cur.fetchone()[0])
+        post_revalue_application=fx_advance_service.apply_to_obligation(
+            ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
+            amount_minor=1000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=post_revalue_apply_no,idempotency_key="fx-advance-apply-after-revaluation",
+            connection=conn,
+        )
+        assert post_revalue_application.advance_base_released_minor==420000
+        try:
+            revaluation_reversal_service.reverse(
+                ledger_id=ledger,original_run_id=active_advance_revaluation.run_id,
+                fiscal_period_id=period,reversal_date=date(2026,11,28),
+                reason="Must be blocked after subsequent advance allocation",
+                idempotency_key="fx-svc-revalue-reversal-after-allocation",connection=conn,
+            )
+        except ValueError as exc:
+            assert "later allocation" in str(exc).lower()
+        else:
+            raise AssertionError("Revaluation reversal must be blocked after subsequent advance allocation")
+
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),
             connection=conn,

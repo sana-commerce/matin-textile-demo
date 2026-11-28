@@ -101,7 +101,8 @@ class ObligationService:
 
             if item.document_id:
                 cur.execute("""SELECT id,party_id,amount_minor,currency,issue_date,due_date,
-                                      base_currency,amount_base_minor,exchange_rate_id,exchange_rate,fx_rounding_mode
+                                      base_currency,amount_base_minor,exchange_rate_id,exchange_rate,fx_rounding_mode,
+                                      currency_minor_unit_digits,base_currency_minor_unit_digits
                                FROM sana_obligation
                                WHERE ledger_id=%s AND source_module=%s AND direction=%s
                                  AND document_type=%s AND document_id=%s FOR UPDATE""",

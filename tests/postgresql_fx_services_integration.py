@@ -237,6 +237,10 @@ def main() -> None:
         assert advance_application.advance_base_released_minor==2150000
         assert advance_application.receivable_base_settled_minor==2100000
         assert advance_application.realized_gain_minor==50000
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(advance_id),))
+            assert int(cur.fetchone()[0])==2_150_000
         advance_application_replay = fx_advance_service.apply_to_obligation(
             ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
             amount_minor=5000,fiscal_period_id=period,effective_date=date(2026,11,28),
@@ -257,6 +261,10 @@ def main() -> None:
         assert advance_reversal.advance_base_released_minor==860000
         assert advance_reversal.receivable_base_settled_minor==840000
         assert advance_reversal.realized_gain_minor==20000
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(advance_id),))
+            assert int(cur.fetchone()[0])==3_010_000
         advance_reversal_replay = fx_advance_service.reverse_application(
             ledger_id=ledger,application_id=advance_application.application_id,
             amount_minor=2000,fiscal_period_id=period,effective_date=date(2026,11,28),
@@ -277,6 +285,10 @@ def main() -> None:
         assert advance_reapplication.advance_base_released_minor==430000
         assert advance_reapplication.receivable_base_settled_minor==420000
         assert advance_reapplication.realized_gain_minor==10000
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(advance_id),))
+            assert int(cur.fetchone()[0])==2_580_000
 
         # A second receipt at a lower carrying rate realizes an FX loss on application.
         second_advance_id, _ = advance_service.receive(CustomerAdvanceReceipt(
@@ -301,6 +313,10 @@ def main() -> None:
         assert loss_application.advance_base_released_minor==410000
         assert loss_application.receivable_base_settled_minor==420000
         assert loss_application.realized_loss_minor==10000
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(second_advance_id),))
+            assert int(cur.fetchone()[0])==410_000
         try:
             fx_advance_service.reverse_application(
                 ledger_id=ledger,application_id=loss_application.application_id,
@@ -325,6 +341,10 @@ def main() -> None:
         assert loss_reversal.advance_base_released_minor==205000
         assert loss_reversal.receivable_base_settled_minor==210000
         assert loss_reversal.realized_loss_minor==5000
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(second_advance_id),))
+            assert int(cur.fetchone()[0])==615_000
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",

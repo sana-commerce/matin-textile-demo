@@ -10,6 +10,19 @@ class NoDatabaseConnection:
         raise AssertionError("Validation should fail before opening a cursor.")
 
 
+class RecordingCursor:
+    rowcount = 1
+    def execute(self, *_args):
+        pass
+    def close(self):
+        pass
+
+
+class RecordingConnection:
+    def cursor(self):
+        return RecordingCursor()
+
+
 class LegacyImportRepositoryValidationTests(unittest.TestCase):
     def setUp(self):
         self.repository = LegacyImportRepository()
@@ -40,6 +53,16 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
                     "missing_tables": [],
                 }
             )
+
+    def test_clean_core_report_allows_absent_optional_tables(self):
+        self.repository.mark_validated(
+            RecordingConnection(), self.context, batch_id=uuid4(),
+            validation_report={
+                "ready_for_mapping_design": True,
+                "warnings": [],
+                "missing_tables": ["portal_accounts", "portal_registration_otps"],
+            },
+        )
 
     def test_mapping_rejects_unsafe_entity_names(self):
         with self.assertRaises(LegacyImportError):

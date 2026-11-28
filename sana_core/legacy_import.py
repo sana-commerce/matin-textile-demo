@@ -123,7 +123,7 @@ class LegacyImportRepository:
             cur.execute(
                 """UPDATE sana_legacy_import_batch
                    SET status='approved',approved_by=%s,approved_at=now()
-                   WHERE business_instance_id=%s AND id=%s AND status='validated'""",
+                   WHERE business_instance_id=%s AND id=%s AND status IN ('validated','failed')""",
                 (str(context.actor_user_id), _scope(context), str(batch_id)),
             )
             if cur.rowcount != 1:

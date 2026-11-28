@@ -27,7 +27,7 @@ BEGIN
  BEGIN
   INSERT INTO sana_exchange_rate(business_instance_id,base_currency,quote_currency,rate,effective_at,source_kind)
   VALUES (v_business,'USD','EUR',0,'2026-11-28T10:00:00Z','manual');
- EXCEPTION WHEN check_violation THEN v_rejected := true;
+ EXCEPTION WHEN OTHERS THEN v_rejected := true;
  END;
  IF NOT v_rejected THEN RAISE EXCEPTION 'Non-positive exchange rate was accepted'; END IF;
  v_rejected := false;

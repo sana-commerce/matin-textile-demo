@@ -15,6 +15,7 @@ from sana_accounting.fx_settlement_service import FXSettlementService
 from sana_accounting.fx_revaluation_service import FXRevaluationService
 from sana_accounting.fx_reversals import FXSettlementReversalService
 from sana_accounting.fx_reconciliation import FXControlReconciliationService
+from sana_accounting.period_close import FiscalPeriodCloseService
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.obligations import ObligationService
 from sana_accounting.posting import JournalLine, JournalPostingService
@@ -186,8 +187,28 @@ def main() -> None:
         assert reconciliation.missing_base_snapshots == 0
         assert all(row.difference_minor == 0 for row in reconciliation.currency_checks)
         assert all(row.difference_minor == 0 for row in reconciliation.base_checks)
+
+        close_service = FiscalPeriodCloseService(lambda: None)
+        closed = close_service.close(
+            ledger_id=ledger, fiscal_period_id=period, connection=conn,
+        )
+        assert closed.closed and not closed.already_closed
+        assert closed.reconciliation_passed and len(closed.snapshot_sha256) == 64
+        replay_close = close_service.close(
+            ledger_id=ledger, fiscal_period_id=period, connection=conn,
+        )
+        assert replay_close.closed and replay_close.already_closed
+        assert replay_close.snapshot_sha256 == closed.snapshot_sha256
+        with conn.cursor() as cur:
+            cur.execute("SELECT status FROM sana_fiscal_period WHERE id=%s", (str(period),))
+            assert cur.fetchone()[0] == "closed"
+            cur.execute("""SELECT reconciliation_passed,report_sha256
+                           FROM sana_fiscal_period_close_snapshot WHERE fiscal_period_id=%s""",
+                        (str(period),))
+            snapshot = cur.fetchone()
+            assert snapshot[0] is True and snapshot[1].strip() == closed.snapshot_sha256
         conn.commit()
-        print("SANA Python FX settlement, revaluation, reversal, reconciliation and idempotency services passed")
+        print("SANA Python FX settlement, revaluation, reversal, reconciliation, fiscal close and idempotency services passed")
     except Exception:
         conn.rollback()
         raise

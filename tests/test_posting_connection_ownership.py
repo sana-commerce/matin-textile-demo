@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
-from sana_accounting.posting import JournalLine, JournalPostingService, PostingError
+from sana_accounting.posting import JournalLine, JournalPostingService, PostingError, validate_lines
 
 
 class ReplayCursor:
@@ -45,6 +45,26 @@ class ReplayConnection:
         self.rollbacks += 1
     def close(self):
         self.closes += 1
+
+
+class JournalExchangeRateValidationTests(unittest.TestCase):
+    def test_exchange_rates_must_be_positive_and_finite(self):
+        valid = [
+            JournalLine(uuid4(), "USD", debit_minor=100, base_debit_minor=4200,
+                        exchange_rate="42"),
+            JournalLine(uuid4(), "USD", credit_minor=100, base_credit_minor=4200,
+                        exchange_rate="42"),
+        ]
+        validate_lines(valid)
+        for invalid_rate in ("0", "-1", "NaN", "Infinity", "not-a-rate"):
+            lines = [
+                JournalLine(uuid4(), "USD", debit_minor=100, base_debit_minor=4200,
+                            exchange_rate=invalid_rate),
+                JournalLine(uuid4(), "USD", credit_minor=100, base_credit_minor=4200,
+                            exchange_rate="42"),
+            ]
+            with self.subTest(rate=invalid_rate), self.assertRaises(PostingError):
+                validate_lines(lines)
 
 
 class JournalConnectionOwnershipTests(unittest.TestCase):

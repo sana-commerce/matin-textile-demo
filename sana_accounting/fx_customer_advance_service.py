@@ -119,7 +119,7 @@ class FXCustomerAdvanceService:
                             journal_no: int, idempotency_key: str,
                             created_by: Optional[UUID] = None,
                             connection=None) -> PostedFXAdvanceApplication:
-        self._validate_request(amount_minor,idempotency_key,104)
+        self._validate_request(amount_minor,idempotency_key,103)
         owns=connection is None
         conn=connection if connection is not None else self._connection_factory()
         try:

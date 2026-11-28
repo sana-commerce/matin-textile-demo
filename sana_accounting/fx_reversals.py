@@ -84,6 +84,29 @@ class FXSettlementReversalService:
                         str(row[4]) if row[4] else None,int(row[5]),str(row[6]))
                 if actual!=expected:
                     raise FXReversalError("Idempotency key was already used for a different FX reversal.")
+                cur.execute("""SELECT financial_account_id,direction,amount_minor,currency,effective_date,
+                                      counterparty_party_id,idempotency_key,memo,source_type,source_id,journal_id
+                               FROM sana_cash_transaction WHERE id=%s""",(str(prior[4]),))
+                stored_cash=cur.fetchone()
+                expected_cash=(str(refund_transaction.financial_account_id),refund_transaction.direction,
+                    refund_transaction.amount_minor,refund_transaction.currency.upper(),
+                    refund_transaction.effective_date,
+                    str(refund_transaction.counterparty_party_id) if refund_transaction.counterparty_party_id else None,
+                    refund_transaction.idempotency_key,refund_transaction.memo,
+                    "fx_settlement_refund",str(prior[0]),str(prior[5]))
+                actual_cash=(str(stored_cash[0]),stored_cash[1],int(stored_cash[2]),
+                    str(stored_cash[3]).strip().upper(),stored_cash[4],
+                    str(stored_cash[5]) if stored_cash[5] else None,stored_cash[6],stored_cash[7],
+                    stored_cash[8],str(stored_cash[9]) if stored_cash[9] else None,
+                    str(stored_cash[10]) if stored_cash[10] else None) if stored_cash else None
+                if actual_cash!=expected_cash:
+                    raise FXReversalError("Idempotency key does not match the original refund cash snapshot.")
+                cur.execute("SELECT description,fiscal_period_id FROM sana_journal WHERE id=%s",
+                            (str(prior[5]),))
+                refund_header=cur.fetchone()
+                if (refund_header is None or refund_header[0]!=refund_transaction.description
+                    or str(refund_header[1])!=str(refund_transaction.fiscal_period_id)):
+                    raise FXReversalError("Idempotency key does not match the original refund journal period or description.")
                 if owns_connection:
                     conn.commit()
                 return PostedFXReversal(UUID(str(prior[0])),UUID(str(prior[4])),

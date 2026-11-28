@@ -4,6 +4,9 @@ BEGIN;
 ALTER TABLE sana_stock_reservation
   ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(120);
 
+ALTER TABLE sana_stock_reservation
+  ADD CONSTRAINT uq_sana_stock_reservation_business_id UNIQUE (business_instance_id,id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sana_stock_reservation_idempotency
   ON sana_stock_reservation(business_instance_id,idempotency_key)
   WHERE idempotency_key IS NOT NULL;

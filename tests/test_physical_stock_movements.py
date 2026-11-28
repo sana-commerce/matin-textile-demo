@@ -56,6 +56,17 @@ class PhysicalStockMovementTests(unittest.TestCase):
         self.assertIn("FOR UPDATE", lock.sql[0][0])
         self.assertEqual(repo.recorded["movement_type"], "receipt")
 
+    def test_rejects_consuming_stock_reserved_for_other_orders(self):
+        lock = ScriptCursor([("m", True), (True,)])
+        conn = ScriptConnection([lock])
+        fully_reserved = StockBalanceRecord(
+            self.product, self.warehouse, None, "m",
+            Decimal("10"), Decimal("10"), Decimal("-0.5"))
+        repo = SafeInventoryRepository(fully_reserved)
+        with self.assertRaisesRegex(TradeRepositoryError, "available stock"):
+            repo.record_physical_movement(conn, self.context, **self._args("issue"))
+        self.assertEqual(repo.recorded["movement_type"], "issue")
+
     def test_rejects_wrong_unit_before_writing(self):
         lock = ScriptCursor([("piece", True)])
         conn = ScriptConnection([lock])

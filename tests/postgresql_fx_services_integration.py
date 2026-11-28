@@ -210,8 +210,12 @@ def main() -> None:
                         (str(period),))
             assert int(cur.fetchone()[0]) == 0
 
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            unmatched_journal_no = int(cur.fetchone()[0])
         journal_service.post(
-            ledger_id=ledger, fiscal_period_id=period, journal_no=2,
+            ledger_id=ledger, fiscal_period_id=period, journal_no=unmatched_journal_no,
             journal_date=date(2026,11,2), source_module="sales", source_type="invoice",
             source_id=unmatched_invoice_id, description="Matching USD invoice control posting",
             lines=[

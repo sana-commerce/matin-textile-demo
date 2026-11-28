@@ -12,6 +12,7 @@ class AccountMappingError(ValueError):
 MAPPING_CLASSES = {
     "accounts_receivable": "asset",
     "accounts_payable": "liability",
+    "customer_advances": "liability",
     "sales_revenue": "income",
     "purchase_expense": "expense",
     "inventory_asset": "asset",

@@ -61,6 +61,10 @@ class CashTransactionService:
             if financial is None or not financial[2]:
                 raise CashTransactionError("An active financial account in this ledger is required.")
             cash_gl_id, cash_currency = str(financial[0]), str(financial[1]).strip().upper()
+            cur.execute("""SELECT id FROM sana_account WHERE id=%s AND ledger_id=%s AND is_active=true""",
+                        (cash_gl_id, str(item.ledger_id)))
+            if cur.fetchone() is None:
+                raise CashTransactionError("Financial account GL mapping must be active in the same ledger.")
             if cash_currency != item.currency.upper():
                 raise CashTransactionError("Currency must match the financial account.")
             cur.execute("""SELECT id FROM sana_account WHERE id=%s AND ledger_id=%s AND is_active=true""",

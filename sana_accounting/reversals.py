@@ -57,13 +57,14 @@ class SettlementReversalService:
             if row:
                 reversal_id = UUID(str(row[0]))
             else:
-                cur.execute("""SELECT id,original_allocation_id,obligation_id,amount_minor
+                cur.execute("""SELECT id,original_allocation_id,obligation_id,amount_minor,reason
                                FROM sana_settlement_reversal
                                WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
                             (str(ledger_id),idempotency_key))
                 prior = cur.fetchone()
                 if (prior is None or str(prior[1]) != str(allocation_id)
-                    or str(prior[2]) != str(allocation[0]) or int(prior[3]) != amount_minor):
+                    or str(prior[2]) != str(allocation[0]) or int(prior[3]) != amount_minor
+                    or str(prior[4]) != reason.strip()):
                     raise SettlementReversalError("Idempotency key was already used for a different reversal.")
                 reversal_id = UUID(str(prior[0]))
             conn.commit()

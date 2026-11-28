@@ -80,6 +80,17 @@ BEGIN
         RAISE EXCEPTION 'Cheque did not reach cleared state after matching bank receipt and receivable allocation';
     END IF;
 
+    v_rejected := false;
+    BEGIN
+        UPDATE sana_cheque SET deposit_financial_account_id=gen_random_uuid()
+         WHERE id=v_cheque;
+    EXCEPTION WHEN OTHERS THEN
+        v_rejected := true;
+    END;
+    IF NOT v_rejected THEN
+        RAISE EXCEPTION 'Recorded cheque deposit bank account was mutable';
+    END IF;
+
     INSERT INTO sana_cheque(id,ledger_id,cheque_number,received_from_party_id,
         amount_minor,currency,due_date,current_holder_type,status,receipt_idempotency_key)
     VALUES (v_second_cheque,v_ledger,'CHQ-IT-2',v_party,500,'IRR','2026-12-20','business','in_custody','it-cheque-receipt-2');

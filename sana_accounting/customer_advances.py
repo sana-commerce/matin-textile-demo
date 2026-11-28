@@ -154,6 +154,15 @@ class CustomerAdvanceService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
+            # Match JournalPostingService lock order: fiscal period, then ledger.
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(fiscal_period_id),str(ledger_id)))
+            period = cur.fetchone()
+            if period is None or period[0] != "open":
+                raise CustomerAdvanceError("An open fiscal period in this ledger is required.")
+            if not (period[1] <= effective_date <= period[2]):
+                raise CustomerAdvanceError("Application date is outside the selected fiscal period.")
             cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE",
                         (str(ledger_id),))
             ledger = cur.fetchone()

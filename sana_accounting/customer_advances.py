@@ -111,12 +111,12 @@ class CustomerAdvanceService:
             cash_id, journal_id = self._cash.record(cash_item, connection=conn)
             cur.execute("""INSERT INTO sana_customer_advance
                 (ledger_id,party_id,cash_transaction_id,receipt_journal_id,currency,
-                 amount_minor,remaining_minor,base_currency,amount_base_minor,
+                 amount_minor,base_currency,amount_base_minor,
                  effective_date,idempotency_key,created_by)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 RETURNING id""",
                 (str(item.ledger_id),str(item.party_id),str(cash_id),str(journal_id),
-                 item.currency.upper(),item.amount_minor,item.amount_minor,
+                 item.currency.upper(),item.amount_minor,
                  str(ledger[1]).strip().upper(),item.base_amount_minor,item.effective_date,
                  item.idempotency_key,str(item.created_by) if item.created_by else None))
             row = cur.fetchone()
@@ -139,10 +139,10 @@ class CustomerAdvanceService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
-            cur.execute("""SELECT COALESCE(SUM(remaining_minor),0)
+            cur.execute("""SELECT COALESCE(SUM(amount_minor),0)
                            FROM sana_customer_advance
                            WHERE ledger_id=%s AND party_id=%s AND currency=%s
-                             AND remaining_minor>0""",
+                             """,
                         (str(ledger_id),str(party_id),currency.upper()))
             value = int(cur.fetchone()[0])
             if owns:

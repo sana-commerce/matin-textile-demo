@@ -118,12 +118,13 @@ class SettlementService:
 
     def allocate_cash(self, *, ledger_id: UUID, cash_transaction_id: UUID,
                       obligation_id: UUID, allocated_minor: int,
-                      idempotency_key: str, created_by: Optional[UUID] = None) -> UUID:
+                      idempotency_key: str, created_by: Optional[UUID] = None, connection=None) -> UUID:
         if type(allocated_minor) is not int or allocated_minor <= 0:
             raise ObligationError("Allocation must be a positive integer.")
         if not idempotency_key or len(idempotency_key)>120:
             raise ObligationError("A stable idempotency key is required.")
-        conn=self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur=conn.cursor()
             cur.execute("""SELECT id,cash_transaction_id,obligation_id,allocated_minor FROM sana_settlement_allocation
@@ -135,7 +136,8 @@ class SettlementService:
                     or str(existing[2]) != str(obligation_id)
                     or int(existing[3]) != allocated_minor):
                     raise ObligationError("Idempotency key was already used for a different settlement allocation.")
-                conn.commit()
+                if owns_connection:
+                    conn.commit()
                 return UUID(str(existing[0]))
             cur.execute("""SELECT id FROM sana_obligation
                            WHERE id=%s AND ledger_id=%s FOR UPDATE""",
@@ -156,10 +158,13 @@ class SettlementService:
             if row is None:
                 raise ObligationError("Cash transaction or obligation was not found in this ledger.")
             allocation_id=UUID(str(row[0]))
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return allocation_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()

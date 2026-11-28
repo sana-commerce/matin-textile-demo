@@ -215,7 +215,8 @@ class FXControlReconciliationService:
                 account_id = mappings[mapping_code]
                 cur.execute(
                     """SELECT jl.currency,
-                              COALESCE(SUM(jl.debit_minor-jl.credit_minor),0),
+                              COALESCE(SUM(CASE WHEN j.source_type IS DISTINCT FROM 'fx_revaluation'
+                                               THEN jl.debit_minor-jl.credit_minor ELSE 0 END),0),
                               COALESCE(SUM(jl.base_debit_minor-jl.base_credit_minor),0)
                        FROM sana_journal_line jl
                        JOIN sana_journal j ON j.id=jl.journal_id

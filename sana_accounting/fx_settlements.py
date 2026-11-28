@@ -124,6 +124,8 @@ def calculate_open_item_revaluation(*, direction, obligation_currency, base_curr
         raise FXSettlementError("Closing exchange rate must be positive.")
     closing_base = _to_base_minor(outstanding_minor, obligation_minor_digits,
                                   base_minor_digits, rate, rounding)
+    if closing_base <= 0:
+        raise FXSettlementError("Closing base-currency valuation must remain positive after rounding.")
     signed_gain = (closing_base - carrying_base_minor if direction == "receivable"
                    else carrying_base_minor - closing_base)
     return OpenItemRevaluation(obligation_currency, base_currency, outstanding_minor,

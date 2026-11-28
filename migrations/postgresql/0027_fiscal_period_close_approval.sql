@@ -40,7 +40,10 @@ CREATE INDEX IF NOT EXISTS ix_sana_period_close_event_request
     ON sana_fiscal_period_close_event(request_id,event_at);
 
 CREATE OR REPLACE FUNCTION sana_validate_period_close_request_transition()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE
+    v_snapshot_ledger UUID;
+    v_snapshot_period UUID;
 BEGIN
     IF (NEW.id,NEW.ledger_id,NEW.fiscal_period_id,NEW.requested_by,NEW.requested_at,
         NEW.request_reason,NEW.reconciliation_report,NEW.report_sha256,NEW.idempotency_key)
@@ -55,8 +58,22 @@ BEGIN
     IF NEW.decided_by IS NULL OR NEW.decided_at IS NULL THEN
         RAISE EXCEPTION 'A close request decision requires actor and timestamp';
     END IF;
+    IF NEW.decided_by IS NOT DISTINCT FROM NEW.requested_by THEN
+        RAISE EXCEPTION 'Requester cannot approve or reject their own close request';
+    END IF;
     IF NEW.status='approved' AND NEW.close_snapshot_id IS NULL THEN
         RAISE EXCEPTION 'An approved close request must reference close evidence';
+    END IF;
+    IF NEW.status<>'approved' AND NEW.close_snapshot_id IS NOT NULL THEN
+        RAISE EXCEPTION 'Only an approved request may reference close evidence';
+    END IF;
+    IF NEW.status='approved' THEN
+        SELECT ledger_id,fiscal_period_id INTO v_snapshot_ledger,v_snapshot_period
+        FROM sana_fiscal_period_close_snapshot WHERE id=NEW.close_snapshot_id;
+        IF NOT FOUND OR v_snapshot_ledger IS DISTINCT FROM NEW.ledger_id
+           OR v_snapshot_period IS DISTINCT FROM NEW.fiscal_period_id THEN
+            RAISE EXCEPTION 'Close evidence must match the approved ledger and fiscal period';
+        END IF;
     END IF;
     RETURN NEW;
 END;

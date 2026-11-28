@@ -105,14 +105,25 @@ BEGIN
     VALUES (NEW.business_instance_id,NEW.id,OLD.status,NEW.status,actor,
             jsonb_build_object('last_error',NEW.last_error));
   END IF;
-  NEW.updated_at := now();
   RETURN NEW;
 END;
 $$;
 DROP TRIGGER IF EXISTS sana_legacy_import_batch_event_capture ON sana_legacy_import_batch;
 CREATE TRIGGER sana_legacy_import_batch_event_capture
-  BEFORE INSERT OR UPDATE OF status ON sana_legacy_import_batch
+  AFTER INSERT OR UPDATE OF status ON sana_legacy_import_batch
   FOR EACH ROW EXECUTE FUNCTION sana_capture_legacy_import_event();
+
+CREATE OR REPLACE FUNCTION sana_touch_legacy_import_batch()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS sana_legacy_import_batch_touch ON sana_legacy_import_batch;
+CREATE TRIGGER sana_legacy_import_batch_touch
+  BEFORE UPDATE ON sana_legacy_import_batch
+  FOR EACH ROW EXECUTE FUNCTION sana_touch_legacy_import_batch();
 
 CREATE OR REPLACE FUNCTION sana_reject_legacy_import_audit_mutation()
 RETURNS trigger LANGUAGE plpgsql AS $$

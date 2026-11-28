@@ -1,0 +1,234 @@
+"""Atomic sales/purchase invoice posting into trade and accounting ledgers.
+
+All writes (invoice, immutable line snapshots, obligation and journal) use the
+caller's CoreDatabase transaction connection. This module never commits/closes.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Optional, Sequence
+from uuid import UUID
+
+from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
+from sana_accounting.posting import JournalLine, JournalPostingService
+from .context import BusinessContext
+
+
+class InvoiceWorkflowError(ValueError):
+    """Invoice validation or posting failed."""
+
+
+@dataclass(frozen=True)
+class InvoiceLineInput:
+    product_id: UUID
+    description: str
+    quantity: Decimal | str | int
+    unit_code: str
+    unit_price_minor: int
+    line_discount_minor: int = 0
+    variant_id: Optional[UUID] = None
+
+
+@dataclass(frozen=True)
+class PostedInvoice:
+    invoice_id: UUID
+    obligation_id: UUID
+    journal_id: UUID
+    invoice_number: str
+    total_minor: int
+    currency: str
+    source_module: str
+
+
+def _minor(value: int, field: str, *, allow_zero: bool = True) -> int:
+    if type(value) is not int or value < (0 if allow_zero else 1):
+        raise InvoiceWorkflowError(f"{field} must be a valid integer minor-unit amount.")
+    return value
+
+
+def _normalize_lines(lines: Sequence[InvoiceLineInput]):
+    if not lines:
+        raise InvoiceWorkflowError("An invoice must contain at least one line.")
+    normalized = []
+    gross_total = 0
+    discount_total = 0
+    for index, line in enumerate(lines, start=1):
+        try:
+            quantity = Decimal(str(line.quantity))
+        except (InvalidOperation, ValueError):
+            raise InvoiceWorkflowError(f"Line {index}: invalid quantity.") from None
+        if not quantity.is_finite() or quantity <= 0 or quantity.as_tuple().exponent < -3:
+            raise InvoiceWorkflowError(f"Line {index}: quantity must be positive with at most three decimals.")
+        price = _minor(line.unit_price_minor, f"Line {index} unit price")
+        discount = _minor(line.line_discount_minor, f"Line {index} discount")
+        unit = line.unit_code.strip() if isinstance(line.unit_code, str) else ""
+        description = line.description.strip() if isinstance(line.description, str) else ""
+        if not unit or len(unit) > 16 or not description:
+            raise InvoiceWorkflowError(f"Line {index}: description and unit are required.")
+        gross = int((quantity * price).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        if discount > gross:
+            raise InvoiceWorkflowError(f"Line {index}: discount exceeds the gross line amount.")
+        net = gross - discount
+        gross_total += gross
+        discount_total += discount
+        normalized.append((line, quantity, gross, discount, net, description, unit))
+    return normalized, gross_total, discount_total
+
+
+class InvoicePostingService:
+    MODULES = {
+        "sales": {
+            "header": "sana_sales_invoice", "line": "sana_sales_invoice_line",
+            "party_column": "customer_party_id", "price_column": "unit_price_minor",
+            "direction": "receivable",
+        },
+        "purchases": {
+            "header": "sana_purchase_invoice", "line": "sana_purchase_invoice_line",
+            "party_column": "supplier_party_id", "price_column": "unit_cost_minor",
+            "direction": "payable",
+        },
+    }
+
+    def __init__(self, obligation_adapter: InvoiceObligationAdapter,
+                 journal_service: JournalPostingService):
+        self._obligations = obligation_adapter
+        self._journals = journal_service
+
+    def create_and_post(self, connection, context: BusinessContext, *,
+                        source_module: str, ledger_id: UUID, counterparty_party_id: UUID,
+                        invoice_number: str, issue_date: date, currency: str,
+                        subtotal_minor: int, discount_minor: int, tax_minor: int,
+                        total_minor: int, lines: Sequence[InvoiceLineInput],
+                        fiscal_period_id: UUID, journal_no: int,
+                        journal_lines: Sequence[JournalLine], idempotency_key: str,
+                        due_date: Optional[date] = None, notes: Optional[str] = None,
+                        created_by: Optional[UUID] = None) -> PostedInvoice:
+        config = self.MODULES.get(source_module)
+        if config is None:
+            raise InvoiceWorkflowError("Source module must be sales or purchases.")
+        number = invoice_number.strip() if isinstance(invoice_number, str) else ""
+        currency_code = currency.strip().upper() if isinstance(currency, str) else ""
+        if not number or len(number) > 100 or len(currency_code) != 3:
+            raise InvoiceWorkflowError("A valid invoice number and three-letter currency are required.")
+        if not isinstance(issue_date, date) or (due_date is not None and due_date < issue_date):
+            raise InvoiceWorkflowError("Invoice dates are invalid.")
+        if not idempotency_key or len(idempotency_key) > 120:
+            raise InvoiceWorkflowError("A stable idempotency key is required.")
+        subtotal = _minor(subtotal_minor, "Subtotal", allow_zero=False)
+        discount = _minor(discount_minor, "Discount")
+        tax = _minor(tax_minor, "Tax")
+        total = _minor(total_minor, "Total", allow_zero=False)
+        normalized, gross_sum, line_discounts = _normalize_lines(lines)
+        if gross_sum != subtotal:
+            raise InvoiceWorkflowError("Invoice subtotal must equal the sum of gross line amounts.")
+        if discount + line_discounts > subtotal:
+            raise InvoiceWorkflowError("Combined invoice and line discounts exceed subtotal.")
+        if total != subtotal - discount - line_discounts + tax:
+            raise InvoiceWorkflowError("Invoice total does not reconcile to subtotal, discounts and tax.")
+        if len(journal_lines) < 2:
+            raise InvoiceWorkflowError("A balanced accounting journal is required to post an invoice.")
+
+        scope = str(context.business_instance_id)
+        cur = connection.cursor()
+        try:
+            cur.execute(
+                "SELECT business_instance_id,status FROM sana_ledger WHERE id=%s FOR UPDATE",
+                (str(ledger_id),),
+            )
+            ledger = cur.fetchone()
+            if ledger is None or str(ledger[0]) != scope or ledger[1] != "open":
+                raise InvoiceWorkflowError("An open ledger in the current business instance is required.")
+
+            # Idempotent replay: verify the existing posted invoice and return its linked accounting records.
+            cur.execute(
+                f"""SELECT id,invoice_number,{config['party_column']},issue_date,due_date,
+                           currency,subtotal_minor,discount_minor,tax_minor,total_minor,status
+                    FROM {config['header']}
+                    WHERE business_instance_id=%s AND invoice_number=%s FOR UPDATE""",
+                (scope, number),
+            )
+            existing = cur.fetchone()
+            if existing:
+                expected = (number, str(counterparty_party_id), issue_date, due_date,
+                            currency_code, subtotal, discount, tax, total, "posted")
+                actual = (existing[1], str(existing[2]), existing[3], existing[4],
+                          str(existing[5]).strip().upper(), int(existing[6]), int(existing[7]),
+                          int(existing[8]), int(existing[9]), existing[10])
+                if actual != expected:
+                    raise InvoiceWorkflowError("Invoice number already exists with a different snapshot.")
+                invoice_id = UUID(str(existing[0]))
+                cur.execute(
+                    """SELECT id FROM sana_obligation WHERE ledger_id=%s AND source_module=%s
+                       AND direction=%s AND document_type='invoice' AND document_id=%s""",
+                    (str(ledger_id), source_module, config["direction"], str(invoice_id)),
+                )
+                obligation_row = cur.fetchone()
+                cur.execute(
+                    """SELECT id FROM sana_journal WHERE ledger_id=%s AND source_module=%s
+                       AND source_type='invoice' AND source_id=%s AND status='posted'""",
+                    (str(ledger_id), source_module, str(invoice_id)),
+                )
+                journal_row = cur.fetchone()
+                if obligation_row is None or journal_row is None:
+                    raise InvoiceWorkflowError("Existing invoice is missing its accounting links; reconcile before retry.")
+                return PostedInvoice(invoice_id, UUID(str(obligation_row[0])),
+                                     UUID(str(journal_row[0])), number, total,
+                                     currency_code, source_module)
+
+            cur.execute(
+                f"""INSERT INTO {config['header']}
+                    (business_instance_id,ledger_id,{config['party_column']},invoice_number,
+                     status,issue_date,due_date,currency,subtotal_minor,discount_minor,
+                     tax_minor,total_minor,notes,created_by)
+                    VALUES (%s,%s,%s,%s,'draft',%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    RETURNING id""",
+                (scope, str(ledger_id), str(counterparty_party_id), number, issue_date,
+                 due_date, currency_code, subtotal, discount, tax, total, notes,
+                 str(created_by) if created_by else None),
+            )
+            invoice_id = UUID(str(cur.fetchone()[0]))
+
+            for line_no, (line, quantity, gross, line_discount, net, description, unit) in enumerate(normalized, 1):
+                cur.execute(
+                    f"""INSERT INTO {config['line']}
+                        (business_instance_id,invoice_id,line_no,product_id,variant_id,
+                         description_snapshot,quantity,unit_code,{config['price_column']},
+                         discount_minor,line_total_minor)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (scope, str(invoice_id), line_no, str(line.product_id),
+                     str(line.variant_id) if line.variant_id else None, description,
+                     quantity, unit, line.unit_price_minor, line_discount, net),
+                )
+
+            cur.execute(
+                f"""UPDATE {config['header']} SET status='posted',posted_at=now()
+                    WHERE business_instance_id=%s AND id=%s AND status='draft'""",
+                (scope, str(invoice_id)),
+            )
+            if cur.rowcount != 1:
+                raise InvoiceWorkflowError("Invoice could not transition to posted.")
+
+            obligation = self._obligations.create_from_invoice(
+                InvoiceObligationSource(
+                    ledger_id=ledger_id, party_id=counterparty_party_id,
+                    source_module=source_module, source_id=invoice_id,
+                    invoice_number=number, status="posted", issue_date=issue_date,
+                    currency=currency_code, total_minor=total, due_date=due_date,
+                    description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
+                ),
+                connection=connection,
+            )
+            journal = self._journals.post(
+                ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                journal_no=journal_no, journal_date=issue_date,
+                source_module=source_module, source_type="invoice", source_id=invoice_id,
+                description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
+                lines=journal_lines, idempotency_key=idempotency_key,
+                created_by=created_by, connection=connection,
+            )
+            return PostedInvoice(invoice_id, obligation, journal, number, total,
+                                 currency_code, source_module)
+        finally:
+            cur.close()

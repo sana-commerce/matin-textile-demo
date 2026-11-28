@@ -10,6 +10,9 @@ DECLARE
   v_warehouse UUID;
   v_invoice UUID;
   v_purchase_invoice UUID;
+  v_fx_invoice UUID;
+  v_unconfigured_fx_invoice UUID;
+  v_fx_rate UUID;
   v_blocked BOOLEAN := false;
   v_stock NUMERIC(20,3);
   v_available NUMERIC(20,3);
@@ -20,7 +23,15 @@ BEGIN
           'CI Trade Domain','IRR','Asia/Tehran','fa');
 
   INSERT INTO sana_business_currency(business_instance_id,currency_code,is_enabled,is_base)
-  VALUES (v_business,'IRR',true,true);
+  VALUES (v_business,'IRR',true,true),(v_business,'USD',true,false);
+
+  INSERT INTO sana_exchange_rate(
+    business_instance_id,base_currency,quote_currency,rate,effective_at,
+    source_kind,status,approved_at
+  ) VALUES (
+    v_business,'USD','IRR',42000,CURRENT_DATE::timestamptz,
+    'manual','approved',now()
+  ) RETURNING id INTO v_fx_rate;
 
   INSERT INTO sana_party
     (business_instance_id,party_kind,display_name)
@@ -168,6 +179,39 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'Adding a line to a posted purchase invoice was not blocked';
+  END IF;
+
+  -- A foreign-currency invoice is posted only with a complete approved FX snapshot.
+  INSERT INTO sana_sales_invoice
+    (business_instance_id,ledger_id,customer_party_id,invoice_number,status,issue_date,
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor,base_currency,
+     currency_minor_unit_digits,base_currency_minor_unit_digits,exchange_rate_id,
+     exchange_rate,fx_rounding_mode,base_subtotal_minor,base_discount_minor,
+     base_tax_minor,base_total_minor)
+  VALUES (v_business,v_ledger,v_party,'CI-SALES-USD-001','draft',CURRENT_DATE,
+          'USD',10000,0,0,10000,'IRR',2,0,v_fx_rate,42000,'ROUND_HALF_UP',
+          4200000,0,0,4200000)
+  RETURNING id INTO v_fx_invoice;
+
+  UPDATE sana_sales_invoice SET status='posted',posted_at=now()
+   WHERE business_instance_id=v_business AND id=v_fx_invoice;
+
+  INSERT INTO sana_sales_invoice
+    (business_instance_id,ledger_id,customer_party_id,invoice_number,status,issue_date,
+     currency,subtotal_minor,discount_minor,tax_minor,total_minor)
+  VALUES (v_business,v_ledger,v_party,'CI-SALES-USD-NO-FX','draft',CURRENT_DATE,
+          'USD',10000,0,0,10000)
+  RETURNING id INTO v_unconfigured_fx_invoice;
+
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_sales_invoice SET status='posted',posted_at=now()
+     WHERE business_instance_id=v_business AND id=v_unconfigured_fx_invoice;
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Foreign-currency invoice posted without an approved FX snapshot';
   END IF;
 END;
 $$;

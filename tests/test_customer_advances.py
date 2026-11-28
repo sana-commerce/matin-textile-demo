@@ -104,6 +104,17 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertEqual(service.receive(self.receipt, connection=conn), (advance_id, cash_id))
         self.assertIsNone(cash.item)
 
+    def test_application_requires_journal_service(self):
+        service = CustomerAdvanceService(lambda: self.fail("must fail before opening a connection"),
+                                         Cash(), Mapping())
+        with self.assertRaises(CustomerAdvanceError):
+            service.apply_to_obligation(
+                ledger_id=self.ledger, advance_id=uuid4(), obligation_id=uuid4(),
+                amount_minor=1, fiscal_period_id=self.period,
+                effective_date=self.receipt.effective_date, journal_no=1,
+                idempotency_key="apply-one",
+            )
+
     def test_idempotency_key_reserves_prefix_space_for_cash_record(self):
         long_item = CustomerAdvanceReceipt(
             ledger_id=self.ledger, party_id=self.party, financial_account_id=self.bank,

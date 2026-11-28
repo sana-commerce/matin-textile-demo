@@ -15,7 +15,7 @@ from sana_accounting.fx_settlement_service import FXSettlementService
 from sana_accounting.fx_revaluation_service import FXRevaluationService
 from sana_accounting.fx_reversals import FXSettlementReversalService
 from sana_accounting.fx_reconciliation import FXControlReconciliationService
-from sana_accounting.period_close import FiscalPeriodCloseService
+from sana_accounting.period_close import FiscalPeriodCloseError, FiscalPeriodCloseService
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.obligations import ObligationService
 from sana_accounting.posting import JournalLine, JournalPostingService
@@ -189,6 +189,38 @@ def main() -> None:
         assert all(row.difference_minor == 0 for row in reconciliation.base_checks)
 
         close_service = FiscalPeriodCloseService(lambda: None)
+        # A subledger item without its GL control posting must block close.
+        unmatched_invoice_id = uuid4()
+        adapter.create_from_invoice(InvoiceObligationSource(
+            ledger_id=ledger, party_id=party, source_module="sales", source_id=unmatched_invoice_id,
+            invoice_number="FX-SVC-INV-2", status="posted", issue_date=date(2026,11,2),
+            currency="USD", total_minor=1000, base_currency="IRR", base_total_minor=420000,
+            currency_minor_unit_digits=2, base_currency_minor_unit_digits=0,
+            exchange_rate_id=usd_rate, exchange_rate="42000", fx_rounding_mode="ROUND_HALF_UP",
+        ), connection=conn)
+        try:
+            close_service.close(ledger_id=ledger, fiscal_period_id=period, connection=conn)
+            raise AssertionError("Close must be blocked while an open item is missing its GL posting.")
+        except FiscalPeriodCloseError as exc:
+            assert "reconciliation" in str(exc).lower()
+        with conn.cursor() as cur:
+            cur.execute("SELECT status FROM sana_fiscal_period WHERE id=%s", (str(period),))
+            assert cur.fetchone()[0] == "open"
+            cur.execute("SELECT COUNT(*) FROM sana_fiscal_period_close_snapshot WHERE fiscal_period_id=%s",
+                        (str(period),))
+            assert int(cur.fetchone()[0]) == 0
+
+        journal_service.post(
+            ledger_id=ledger, fiscal_period_id=period, journal_no=2,
+            journal_date=date(2026,11,2), source_module="sales", source_type="invoice",
+            source_id=unmatched_invoice_id, description="Matching USD invoice control posting",
+            lines=[
+                JournalLine(account_id=ar, currency="USD", debit_minor=1000,
+                            base_debit_minor=420000, exchange_rate="42000"),
+                JournalLine(account_id=gain, currency="USD", credit_minor=1000,
+                            base_credit_minor=420000, exchange_rate="42000"),
+            ], idempotency_key="fx-svc-invoice-journal-2", connection=conn,
+        )
         closed = close_service.close(
             ledger_id=ledger, fiscal_period_id=period, connection=conn,
         )

@@ -8,7 +8,9 @@ ALTER TABLE sana_ledger_account_mapping
   CHECK (mapping_code IN (
     'accounts_receivable','accounts_payable','sales_revenue','purchase_expense',
     'inventory_asset','cost_of_goods_sold','sales_discount','purchase_discount',
-    'output_tax_payable','input_tax_receivable','customer_advances'
+    'output_tax_payable','input_tax_receivable',
+    'fx_settlement_clearing','fx_realized_gain','fx_realized_loss',
+    'fx_unrealized_gain','fx_unrealized_loss','customer_advances'
   ));
 CREATE OR REPLACE FUNCTION sana_validate_ledger_account_mapping()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -35,6 +37,11 @@ BEGIN
     WHEN 'purchase_discount' THEN 'income'
     WHEN 'output_tax_payable' THEN 'liability'
     WHEN 'input_tax_receivable' THEN 'asset'
+    WHEN 'fx_settlement_clearing' THEN 'asset'
+    WHEN 'fx_realized_gain' THEN 'income'
+    WHEN 'fx_realized_loss' THEN 'expense'
+    WHEN 'fx_unrealized_gain' THEN 'income'
+    WHEN 'fx_unrealized_loss' THEN 'expense'
     WHEN 'customer_advances' THEN 'liability'
   END;
   v_requires_control := NEW.mapping_code IN ('accounts_receivable','accounts_payable');

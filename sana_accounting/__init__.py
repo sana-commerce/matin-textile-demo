@@ -12,6 +12,10 @@ from .statements import PartyStatement, PartyStatementError, PartyStatementServi
 from .database import DatabaseConfigurationError, connection_factory, connect_postgres
 from .account_mappings import AccountMappingError, LedgerAccountMappingService
 from .invoice_journal_builder import InvoiceAmounts, InvoiceJournalBuilder, InvoiceJournalBuildError
+from .fx_settlements import FXSettlementError, RealizedFXResult, OpenItemRevaluation
+from .fx_settlement_service import FXSettlementService, FXSettlementServiceError, PostedFXSettlement
+from .fx_revaluation_service import FXRevaluationService, FXRevaluationError, FXRevaluationResult
+from .fx_reversals import FXSettlementReversalService, FXReversalError, PostedFXReversal
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -25,4 +29,8 @@ __all__ = [
     "DatabaseConfigurationError", "connection_factory", "connect_postgres",
     "AccountMappingError", "LedgerAccountMappingService",
     "InvoiceAmounts", "InvoiceJournalBuilder", "InvoiceJournalBuildError",
+    "FXSettlementError", "RealizedFXResult", "OpenItemRevaluation",
+    "FXSettlementService", "FXSettlementServiceError", "PostedFXSettlement",
+    "FXRevaluationService", "FXRevaluationError", "FXRevaluationResult",
+    "FXSettlementReversalService", "FXReversalError", "PostedFXReversal",
 ]

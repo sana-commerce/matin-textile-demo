@@ -147,6 +147,14 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
                 period_type="monthly", status="open", version=1,
             )
             db.add(period)
+            prior_period = FiscalPeriod(
+                organization_id=organization.id, calendar_id=calendar.id,
+                period_code="2025-12", name="2025-12", title="December 2025",
+                start_date=datetime(2025, 12, 1).date(), end_date=datetime(2025, 12, 31).date(),
+                period_type="monthly", status="closed", version=1, close_version=1,
+            )
+            db.add(prior_period)
+            db.flush()
             cash = LedgerAccount(
                 organization_id=organization.id, code="1000", title="Cash",
                 account_type="asset", currency="USD",
@@ -162,7 +170,7 @@ class FiscalPeriodSnapshotTests(unittest.TestCase):
             db.add_all([cash, equity, revenue])
             db.flush()
             opening = JournalEntry(
-                organization_id=organization.id, fiscal_period_id=period.id,
+                organization_id=organization.id, fiscal_period_id=prior_period.id,
                 entry_no="OPENING-001", entry_date=datetime(2025, 12, 31, 12, tzinfo=timezone.utc),
                 description="Opening balances", status="posted",
             )

@@ -1,5 +1,5 @@
 DO $$
-DECLARE v_business UUID := gen_random_uuid(); v_rejected BOOLEAN;
+DECLARE v_business UUID := gen_random_uuid(); v_rejected BOOLEAN; v_rate UUID;
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM sana_currency WHERE code='IRR' AND minor_unit_digits=0 AND currency_kind='iso4217') THEN
   RAISE EXCEPTION 'IRR currency metadata is missing';
@@ -22,7 +22,8 @@ BEGIN
  END;
  IF NOT v_rejected THEN RAISE EXCEPTION 'Multiple base currencies were accepted'; END IF;
  INSERT INTO sana_exchange_rate(business_instance_id,base_currency,quote_currency,rate,effective_at,source_kind,status,approved_at)
- VALUES (v_business,'USD','IRR',42000,'2026-11-28T10:00:00Z','manual','approved',now());
+ VALUES (v_business,'USD','IRR',42000,'2026-11-28T10:00:00Z','manual','approved',now())
+ RETURNING id INTO v_rate;
  v_rejected := false;
  BEGIN
   INSERT INTO sana_exchange_rate(business_instance_id,base_currency,quote_currency,rate,effective_at,source_kind)
@@ -51,6 +52,18 @@ BEGIN
  EXCEPTION WHEN OTHERS THEN v_rejected := true;
  END;
  IF NOT v_rejected THEN RAISE EXCEPTION 'A currency other than the configured business base was marked as base'; END IF;
+ v_rejected := false;
+ BEGIN
+  UPDATE sana_exchange_rate SET rate=43000 WHERE id=v_rate;
+ EXCEPTION WHEN OTHERS THEN v_rejected := true;
+ END;
+ IF NOT v_rejected THEN RAISE EXCEPTION 'An approved exchange rate was mutable'; END IF;
+ v_rejected := false;
+ BEGIN
+  UPDATE sana_currency SET minor_unit_digits=3 WHERE code='USD';
+ EXCEPTION WHEN OTHERS THEN v_rejected := true;
+ END;
+ IF NOT v_rejected THEN RAISE EXCEPTION 'Currency precision metadata was mutable'; END IF;
  RAISE NOTICE 'SANA currency foundation integration tests passed';
 END;
 $$;

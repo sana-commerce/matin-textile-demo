@@ -25,6 +25,9 @@ DECLARE
     cash_direction CHAR(1);
     cash_status VARCHAR(16);
     cash_currency CHAR(3);
+    cash_source_module VARCHAR(60);
+    cash_source_type VARCHAR(60);
+    cash_source_id UUID;
     obligation_currency CHAR(3);
     obligation_party UUID;
     original_direction CHAR(1);
@@ -35,8 +38,8 @@ BEGIN
       FROM sana_settlement_reversal WHERE id=NEW.reversal_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Settlement reversal does not exist'; END IF;
 
-    SELECT ledger_id,amount_minor,direction,status,currency,counterparty_party_id
-      INTO cash_ledger,cash_amount,cash_direction,cash_status,cash_currency,obligation_party
+    SELECT ledger_id,amount_minor,direction,status,currency,counterparty_party_id,source_module,source_type,source_id
+      INTO cash_ledger,cash_amount,cash_direction,cash_status,cash_currency,obligation_party,cash_source_module,cash_source_type,cash_source_id
       FROM sana_cash_transaction WHERE id=NEW.cash_transaction_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Refund cash transaction does not exist'; END IF;
 
@@ -55,6 +58,10 @@ BEGIN
     END IF;
     IF cash_status <> 'confirmed' OR cash_amount <> reversal_amount THEN
         RAISE EXCEPTION 'Refund must be a confirmed cash movement for exactly the reversed amount';
+    END IF;
+    IF cash_source_module <> 'accounting' OR cash_source_type <> 'settlement_refund'
+       OR cash_source_id <> NEW.reversal_id THEN
+        RAISE EXCEPTION 'Refund transaction source must identify this settlement reversal';
     END IF;
     IF cash_currency <> obligation_currency THEN
         RAISE EXCEPTION 'Refund currency must match the obligation currency';

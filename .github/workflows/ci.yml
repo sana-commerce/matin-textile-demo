@@ -59,6 +59,11 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_cheque_clearing_integration.sql
+      - name: Run PostgreSQL supplier payment integration tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_supplier_payment_integration.sql
       - name: Run PostgreSQL trade domain behavior tests
         env:
           PGPASSWORD: sana_test_password

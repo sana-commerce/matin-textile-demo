@@ -59,11 +59,12 @@ BEGIN
     END IF;
     NEW.exchange_rate := 1;
     NEW.rounding_mode := COALESCE(NEW.rounding_mode,'ROUND_HALF_UP');
+    NEW.currency_minor_unit_digits := v_base_digits;
     NEW.base_currency_minor_unit_digits := v_base_digits;
     RETURN NEW;
   END IF;
 
-  IF NEW.exchange_rate_id IS NULL OR NEW.rounding_mode NOT IN
+  IF NEW.exchange_rate_id IS NULL OR NEW.rounding_mode IS NULL OR NEW.rounding_mode NOT IN
       ('ROUND_HALF_UP','ROUND_HALF_EVEN','ROUND_DOWN') THEN
     RAISE EXCEPTION 'Foreign-currency advance requires an approved rate ID and explicit rounding mode';
   END IF;

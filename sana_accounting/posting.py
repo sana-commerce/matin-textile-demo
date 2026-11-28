@@ -6,7 +6,7 @@ commit/rollback and never accepts floating-point monetary values.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Callable, Optional, Sequence
 from uuid import UUID
 

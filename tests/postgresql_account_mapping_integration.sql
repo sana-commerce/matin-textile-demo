@@ -76,15 +76,16 @@ BEGIN
     RAISE EXCEPTION 'Mapped control account could be deactivated without remapping';
   END IF;
 
-  UPDATE sana_ledger_account_mapping
-     SET account_id=v_expense
-   WHERE ledger_id=v_ledger AND mapping_code='sales_revenue';
-  -- A mapping update is allowed to proceed only if the new account has the required class.
-  -- The prior statement is expected to fail (expense is not income), so the exception is tested below.
-  RAISE EXCEPTION 'Expected invalid remapping to be rejected';
-EXCEPTION WHEN OTHERS THEN
-  IF SQLERRM = 'Expected invalid remapping to be rejected' THEN
-    RAISE;
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_ledger_account_mapping
+       SET account_id=v_expense
+     WHERE ledger_id=v_ledger AND mapping_code='sales_revenue';
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Invalid mapping replacement was accepted';
   END IF;
 END;
 $$;

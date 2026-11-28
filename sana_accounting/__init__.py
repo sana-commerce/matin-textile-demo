@@ -3,10 +3,12 @@ from .posting import JournalLine, JournalPostingService, PostingError
 from .treasury import ChequeReceipt, ChequeTreasuryService, TreasuryError
 from .cash import CashTransaction, CashTransactionError, CashTransactionService
 from .obligations import Obligation, ObligationError, ObligationService, SettlementService
+from .parties import Party, PartyError, PartyService
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
     "ChequeReceipt", "ChequeTreasuryService", "TreasuryError",
     "CashTransaction", "CashTransactionError", "CashTransactionService",
     "Obligation", "ObligationError", "ObligationService", "SettlementService",
+    "Party", "PartyError", "PartyService",
 ]

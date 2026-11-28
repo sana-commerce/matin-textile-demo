@@ -1,0 +1,273 @@
+"""Read-only reconciliation of foreign-currency open items to GL control accounts.
+
+The service deliberately refuses historical reconstruction when later activity
+has already changed the current open-item balances. It never posts adjustments.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable, Iterable, Optional
+from uuid import UUID
+
+
+class FXControlReconciliationError(ValueError):
+    """The requested ledger/period cannot be reconciled safely."""
+
+
+@dataclass(frozen=True)
+class CurrencyBalanceCheck:
+    direction: str
+    currency: str
+    open_item_minor: int
+    control_account_minor: int
+    difference_minor: int
+
+
+@dataclass(frozen=True)
+class BaseBalanceCheck:
+    direction: str
+    base_currency: str
+    open_item_carrying_minor: int
+    control_account_base_minor: int
+    difference_minor: int
+
+
+@dataclass(frozen=True)
+class FXControlReconciliationReport:
+    ledger_id: UUID
+    fiscal_period_id: UUID
+    as_of_date: date
+    base_currency: str
+    currency_checks: tuple[CurrencyBalanceCheck, ...]
+    base_checks: tuple[BaseBalanceCheck, ...]
+    missing_mappings: tuple[str, ...]
+    missing_base_snapshots: int
+    later_activity_blockers: tuple[str, ...]
+    passed: bool
+
+
+def _normal_balance(direction: str, debit_minor: int, credit_minor: int) -> int:
+    if direction == "receivable":
+        return debit_minor - credit_minor
+    if direction == "payable":
+        return credit_minor - debit_minor
+    raise FXControlReconciliationError("Unknown obligation direction.")
+
+
+def build_fx_control_reconciliation(
+    *,
+    ledger_id: UUID,
+    fiscal_period_id: UUID,
+    as_of_date: date,
+    base_currency: str,
+    obligation_rows: Iterable[tuple[str, str, int, Optional[int], int]],
+    ledger_rows: Iterable[tuple[str, str, int, int]],
+    missing_mappings: Iterable[str] = (),
+    later_activity_blockers: Iterable[str] = (),
+) -> FXControlReconciliationReport:
+    """Build a deterministic report from grouped subledger and GL query rows.
+
+    obligation_rows: (direction, currency, open_minor, open_base_minor, count)
+    ledger_rows: (direction, currency, debit_minus_credit_minor, base_debit_minus_credit_minor)
+    """
+    if not isinstance(as_of_date, date):
+        raise FXControlReconciliationError("A valid reconciliation date is required.")
+    base = str(base_currency).strip().upper()
+    if len(base) != 3:
+        raise FXControlReconciliationError("Ledger base currency must be a three-letter code.")
+
+    obligations: dict[tuple[str, str], int] = {}
+    base_obligations = {"receivable": 0, "payable": 0}
+    missing_snapshots = 0
+    for direction, currency, open_minor, open_base_minor, count in obligation_rows:
+        direction = str(direction)
+        currency = str(currency).strip().upper()
+        if direction not in ("receivable", "payable") or len(currency) != 3:
+            raise FXControlReconciliationError("Invalid obligation direction or currency.")
+        key = (direction, currency)
+        obligations[key] = obligations.get(key, 0) + int(open_minor)
+        if open_base_minor is None:
+            missing_snapshots += int(count)
+        else:
+            base_obligations[direction] += int(open_base_minor)
+
+    ledger_currency: dict[tuple[str, str], int] = {}
+    ledger_base = {"receivable": 0, "payable": 0}
+    for direction, currency, debit_minus_credit, base_debit_minus_credit in ledger_rows:
+        direction = str(direction)
+        currency = str(currency).strip().upper()
+        if direction not in ("receivable", "payable") or len(currency) != 3:
+            raise FXControlReconciliationError("Invalid control-account direction or currency.")
+        signed = int(debit_minus_credit)
+        normalized = signed if direction == "receivable" else -signed
+        key = (direction, currency)
+        ledger_currency[key] = ledger_currency.get(key, 0) + normalized
+        base_signed = int(base_debit_minus_credit)
+        ledger_base[direction] += base_signed if direction == "receivable" else -base_signed
+
+    currency_checks = []
+    for direction, currency in sorted(set(obligations) | set(ledger_currency)):
+        open_minor = obligations.get((direction, currency), 0)
+        gl_minor = ledger_currency.get((direction, currency), 0)
+        currency_checks.append(CurrencyBalanceCheck(
+            direction, currency, open_minor, gl_minor, gl_minor - open_minor,
+        ))
+
+    base_checks = tuple(
+        BaseBalanceCheck(
+            direction, base, base_obligations[direction], ledger_base[direction],
+            ledger_base[direction] - base_obligations[direction],
+        )
+        for direction in ("receivable", "payable")
+    )
+    missing = tuple(sorted(set(missing_mappings)))
+    later = tuple(sorted(set(later_activity_blockers)))
+    passed = (
+        not missing and missing_snapshots == 0 and not later
+        and all(row.difference_minor == 0 for row in currency_checks)
+        and all(row.difference_minor == 0 for row in base_checks)
+    )
+    return FXControlReconciliationReport(
+        ledger_id, fiscal_period_id, as_of_date, base, tuple(currency_checks),
+        base_checks, missing, missing_snapshots, later, passed,
+    )
+
+
+class FXControlReconciliationService:
+    """Compare open obligations with mapped AR/AP accounts without posting."""
+
+    REQUIRED_MAPPINGS = {
+        "receivable": "accounts_receivable",
+        "payable": "accounts_payable",
+    }
+
+    def __init__(self, connection_factory: Callable[[], object]):
+        self._connection_factory = connection_factory
+
+    def reconcile(self, *, ledger_id: UUID, fiscal_period_id: UUID,
+                  as_of_date: date, connection=None) -> FXControlReconciliationReport:
+        if not isinstance(as_of_date, date):
+            raise FXControlReconciliationError("A valid reconciliation date is required.")
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT base_currency,status FROM sana_ledger WHERE id=%s",
+                (str(ledger_id),),
+            )
+            ledger = cur.fetchone()
+            if ledger is None or ledger[1] != "open":
+                raise FXControlReconciliationError("An open ledger is required.")
+            base_currency = str(ledger[0]).strip().upper()
+
+            cur.execute(
+                """SELECT ledger_id,starts_on,ends_on,status
+                   FROM sana_fiscal_period WHERE id=%s""",
+                (str(fiscal_period_id),),
+            )
+            period = cur.fetchone()
+            if (period is None or str(period[0]) != str(ledger_id)
+                    or period[1] > as_of_date or period[2] < as_of_date
+                    or period[3] != "open"):
+                raise FXControlReconciliationError(
+                    "An open fiscal period belonging to the ledger and covering the date is required."
+                )
+
+            cur.execute(
+                """SELECT mapping_code,account_id FROM sana_ledger_account_mapping
+                   WHERE ledger_id=%s AND mapping_code=ANY(%s)""",
+                (str(ledger_id), list(self.REQUIRED_MAPPINGS.values())),
+            )
+            mappings = {row[0]: str(row[1]) for row in cur.fetchall()}
+            missing_mappings = [
+                code for code in self.REQUIRED_MAPPINGS.values() if code not in mappings
+            ]
+            if missing_mappings:
+                report = build_fx_control_reconciliation(
+                    ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                    as_of_date=as_of_date, base_currency=base_currency,
+                    obligation_rows=(), ledger_rows=(), missing_mappings=missing_mappings,
+                )
+                if owns_connection:
+                    conn.commit()
+                return report
+
+            account_ids = [mappings[code] for code in self.REQUIRED_MAPPINGS.values()]
+            cur.execute(
+                """SELECT direction,currency,
+                          COALESCE(SUM(amount_minor-settled_minor),0),
+                          CASE WHEN COUNT(*) FILTER (WHERE open_base_carrying_minor IS NULL)>0
+                               THEN NULL ELSE COALESCE(SUM(open_base_carrying_minor),0) END,
+                          COUNT(*)
+                   FROM sana_obligation
+                   WHERE ledger_id=%s AND issue_date<=%s
+                     AND status IN ('open','partially_settled')
+                     AND amount_minor>settled_minor
+                   GROUP BY direction,currency ORDER BY direction,currency""",
+                (str(ledger_id), as_of_date),
+            )
+            obligation_rows = cur.fetchall()
+
+            ledger_rows = []
+            for direction, mapping_code in self.REQUIRED_MAPPINGS.items():
+                account_id = mappings[mapping_code]
+                cur.execute(
+                    """SELECT jl.currency,
+                              COALESCE(SUM(jl.debit_minor-jl.credit_minor),0),
+                              COALESCE(SUM(jl.base_debit_minor-jl.base_credit_minor),0)
+                       FROM sana_journal_line jl
+                       JOIN sana_journal j ON j.id=jl.journal_id
+                       WHERE j.ledger_id=%s AND j.status='posted'
+                         AND j.journal_date<=%s AND jl.account_id=%s
+                       GROUP BY jl.currency ORDER BY jl.currency""",
+                    (str(ledger_id), as_of_date, account_id),
+                )
+                ledger_rows.extend(
+                    (direction, row[0].strip(), int(row[1]), int(row[2]))
+                    for row in cur.fetchall()
+                )
+
+            blockers = []
+            cur.execute(
+                """SELECT COUNT(*) FROM sana_journal j
+                   JOIN sana_journal_line jl ON jl.journal_id=j.id
+                   WHERE j.ledger_id=%s AND j.status='posted'
+                     AND j.journal_date>%s AND jl.account_id=ANY(%s)""",
+                (str(ledger_id), as_of_date, account_ids),
+            )
+            if int(cur.fetchone()[0]):
+                blockers.append("posted_control_account_activity_after_cutoff")
+            cur.execute(
+                """SELECT COUNT(*) FROM sana_settlement_allocation sa
+                   JOIN sana_cash_transaction ct ON ct.id=sa.cash_transaction_id
+                   WHERE sa.ledger_id=%s AND ct.effective_date>%s""",
+                (str(ledger_id), as_of_date),
+            )
+            if int(cur.fetchone()[0]):
+                blockers.append("settlement_activity_after_cutoff")
+            cur.execute(
+                """SELECT COUNT(*) FROM sana_fx_revaluation_run
+                   WHERE ledger_id=%s AND as_of_date>%s""",
+                (str(ledger_id), as_of_date),
+            )
+            if int(cur.fetchone()[0]):
+                blockers.append("fx_revaluation_after_cutoff")
+
+            report = build_fx_control_reconciliation(
+                ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                as_of_date=as_of_date, base_currency=base_currency,
+                obligation_rows=obligation_rows, ledger_rows=ledger_rows,
+                later_activity_blockers=blockers,
+            )
+            if owns_connection:
+                conn.commit()
+            return report
+        except Exception:
+            if owns_connection:
+                conn.rollback()
+            raise
+        finally:
+            if owns_connection:
+                conn.close()

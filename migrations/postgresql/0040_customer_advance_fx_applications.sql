@@ -214,6 +214,7 @@ BEGIN
       AND account_id=v_ar_account AND party_id=NEW.party_id AND currency=NEW.currency
       AND credit_minor=NEW.amount_minor AND debit_minor=0
       AND base_credit_minor=NEW.receivable_base_settled_minor AND base_debit_minor=0
+      AND exchange_rate=NEW.receivable_exchange_rate
   ) THEN
     RAISE EXCEPTION 'FX advance application journal primary lines do not match the subledger snapshot';
   END IF;
@@ -250,6 +251,7 @@ DECLARE
   v_app_ledger UUID; v_app_advance UUID; v_app_obligation UUID; v_app_party UUID;
   v_app_currency CHAR(3); v_app_amount NUMERIC(20,0); v_app_effective_date DATE;
   v_app_advance_base NUMERIC(20,0); v_app_ar_base NUMERIC(20,0);
+  v_app_advance_rate NUMERIC(30,12); v_app_receivable_rate NUMERIC(30,12);
   v_app_gain NUMERIC(20,0); v_app_loss NUMERIC(20,0);
   v_advance_rounding VARCHAR(24); v_receivable_rounding VARCHAR(24); v_native_reversed NUMERIC(20,0);
   v_advance_base_reversed NUMERIC(20,0); v_ar_base_reversed NUMERIC(20,0);
@@ -272,9 +274,11 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'FX advance reversal receipt is missing'; END IF;
   SELECT ledger_id,advance_id,obligation_id,party_id,currency,amount_minor,
          advance_base_released_minor,receivable_base_settled_minor,
-         realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode,effective_date
+         realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode,
+         advance_exchange_rate,receivable_exchange_rate,effective_date
     INTO v_app_ledger,v_app_advance,v_app_obligation,v_app_party,v_app_currency,v_app_amount,
-         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding,v_receivable_rounding,v_app_effective_date
+         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding,v_receivable_rounding,
+         v_app_advance_rate,v_app_receivable_rate,v_app_effective_date
     FROM sana_customer_advance_fx_application WHERE id=NEW.application_id FOR UPDATE;
   IF NOT FOUND OR v_app_ledger<>NEW.ledger_id OR v_app_advance<>NEW.advance_id
      OR v_app_obligation<>NEW.obligation_id OR v_app_party<>NEW.party_id
@@ -354,11 +358,13 @@ BEGIN
       AND account_id=v_ar_account AND party_id=NEW.party_id AND currency=NEW.currency
       AND debit_minor=NEW.amount_minor AND credit_minor=0
       AND base_debit_minor=NEW.receivable_base_settled_minor AND base_credit_minor=0
+      AND exchange_rate=v_app_receivable_rate
   ) OR NOT EXISTS (
     SELECT 1 FROM sana_journal_line WHERE journal_id=NEW.journal_id
       AND account_id=v_advance_account AND party_id=NEW.party_id AND currency=NEW.currency
       AND credit_minor=NEW.amount_minor AND debit_minor=0
       AND base_credit_minor=NEW.advance_base_released_minor AND base_debit_minor=0
+      AND exchange_rate=v_app_advance_rate
   ) THEN
     RAISE EXCEPTION 'FX advance reversal primary journal lines do not match its subledger snapshot';
   END IF;

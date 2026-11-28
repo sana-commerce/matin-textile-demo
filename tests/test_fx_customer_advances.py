@@ -54,6 +54,33 @@ class FXCustomerAdvanceCalculationTests(unittest.TestCase):
             first.receivable_base_settled_minor + second.receivable_base_settled_minor
             + third.receivable_base_settled_minor, 10)
 
+    def test_application_uses_revalued_current_open_advance_carrying_balance(self):
+        result = calculate_fx_advance_application(
+            advance_native_total_minor=7000,
+            advance_base_total_minor=3_150_000,
+            advance_native_applied_before_minor=0,
+            advance_base_released_before_minor=0,
+            receivable_native_open_minor=7000,
+            receivable_base_open_minor=3_080_000,
+            application_native_minor=3000,
+            advance_rounding_mode="ROUND_HALF_UP",
+            receivable_rounding_mode="ROUND_HALF_UP",
+        )
+        self.assertEqual(result.advance_base_released_minor, 1_350_000)
+        self.assertEqual(result.receivable_base_settled_minor, 1_320_000)
+        final = calculate_fx_advance_application(
+            advance_native_total_minor=4000,
+            advance_base_total_minor=1_800_000,
+            advance_native_applied_before_minor=0,
+            advance_base_released_before_minor=0,
+            receivable_native_open_minor=4000,
+            receivable_base_open_minor=1_760_000,
+            application_native_minor=4000,
+            advance_rounding_mode="ROUND_HALF_UP",
+            receivable_rounding_mode="ROUND_HALF_UP",
+        )
+        self.assertEqual(final.advance_base_released_minor, 1_800_000)
+
     def test_partial_reversal_cumulative_rounding_restores_exact_components(self):
         adv = [cumulative_reversal_component(
             original_component_minor=10, original_native_minor=3,

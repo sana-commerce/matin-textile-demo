@@ -97,7 +97,8 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
 
     def test_replay_of_already_cleared_cheque_requires_matching_bank_receipt(self):
         conn = self.connection(status="cleared")
-        conn.fake_cursor.rows.append((uuid4(),))
+        conn.fake_cursor.rows.append((self.cash.ids[0],))
+        conn.fake_cursor.rows.append((uuid4(), self.cash.ids[0], self.obligation, 7500))
         self.run_clear(conn)
         self.assertIsNone(self.treasury.kwargs)
         self.assertEqual(self.cash.item.source_id, self.cheque)

@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import psycopg
 
 from sana_accounting.cash import CashTransaction, CashTransactionService
+from sana_accounting.account_mappings import LedgerAccountMappingService
+from sana_accounting.customer_advances import CustomerAdvanceReceipt, CustomerAdvanceService
+from sana_accounting.fx_customer_advance_service import FXCustomerAdvanceService
 from sana_accounting.fx_settlement_service import FXSettlementService
 from sana_accounting.fx_revaluation_service import FXRevaluationService
 from sana_accounting.fx_reversals import FXSettlementReversalService
@@ -35,8 +38,8 @@ def main() -> None:
     )
     try:
         business, ledger, period, party = uuid4(), uuid4(), uuid4(), uuid4()
-        cash_gl, clearing, ar, ap, advance_liability, gain, loss, unrealized_gain, unrealized_loss = [uuid4() for _ in range(9)]
-        financial, invoice_id = uuid4(), uuid4()
+        cash_gl, advance_cash_gl, clearing, ar, ap, advance_liability, gain, loss, unrealized_gain, unrealized_loss = [uuid4() for _ in range(10)]
+        financial, advance_financial, invoice_id = uuid4(), uuid4(), uuid4()
         with conn.cursor() as cur:
             cur.execute("""INSERT INTO sana_business_instance(id,code,display_name,base_currency)
                            VALUES (%s,%s,%s,'IRR')""",
@@ -53,6 +56,7 @@ def main() -> None:
                         (str(period),str(ledger)))
             accounts = [
                 (cash_gl,"1000","EUR Bank","asset","D",False),
+                (advance_cash_gl,"1010","USD Advance Bank","asset","D",False),
                 (clearing,"1190","FX Clearing","asset","D",False),
                 (ar,"1200","Accounts Receivable","asset","D",True),
                 (ap,"2100","Accounts Payable","liability","C",True),
@@ -77,8 +81,10 @@ def main() -> None:
                                VALUES (%s,%s,%s)""",(str(ledger),code,str(account_id)))
             cur.execute("""INSERT INTO sana_financial_account
                            (id,ledger_id,code,title,account_kind,gl_account_id,currency)
-                           VALUES (%s,%s,'EUR-BANK','EUR Bank','bank',%s,'EUR')""",
-                        (str(financial),str(ledger),str(cash_gl)))
+                           VALUES (%s,%s,'EUR-BANK','EUR Bank','bank',%s,'EUR'),
+                                  (%s,%s,'USD-ADVANCE-BANK','USD Advance Bank','bank',%s,'USD')""",
+                        (str(financial),str(ledger),str(cash_gl),
+                         str(advance_financial),str(ledger),str(advance_cash_gl)))
             cur.execute("""INSERT INTO sana_party(id,business_instance_id,party_kind,display_name)
                            VALUES (%s,%s,'organization','FX service customer')""",
                         (str(party),str(business)))
@@ -202,6 +208,69 @@ def main() -> None:
                         (str(obligation_id),))
             settled, open_base = cur.fetchone()
             assert int(settled)==0 and int(open_base)==4200000, (settled,open_base)
+
+        mapping_service = LedgerAccountMappingService(lambda: None)
+        advance_service = CustomerAdvanceService(lambda: None,cash_service,mapping_service,journal_service)
+        advance_id, advance_cash_id = advance_service.receive(CustomerAdvanceReceipt(
+            ledger_id=ledger,party_id=party,financial_account_id=advance_financial,
+            fiscal_period_id=period,amount_minor=10000,base_amount_minor=4300000,
+            currency="USD",effective_date=date(2026,11,28),
+            idempotency_key="fx-advance-receipt-1",description="USD customer advance",
+            exchange_rate_id=closing_rate,rounding_mode="ROUND_HALF_UP",
+        ),connection=conn)
+        fx_advance_service = FXCustomerAdvanceService(lambda: None,mapping_service,journal_service)
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            advance_apply_no = int(cur.fetchone()[0])
+        advance_application = fx_advance_service.apply_to_obligation(
+            ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
+            amount_minor=5000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=advance_apply_no,idempotency_key="fx-advance-apply-1",connection=conn,
+        )
+        assert advance_application.advance_base_released_minor==2150000
+        assert advance_application.receivable_base_settled_minor==2100000
+        assert advance_application.realized_gain_minor==50000
+        advance_application_replay = fx_advance_service.apply_to_obligation(
+            ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
+            amount_minor=5000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=advance_apply_no,idempotency_key="fx-advance-apply-1",connection=conn,
+        )
+        assert advance_application_replay.application_id==advance_application.application_id
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            advance_reverse_no = int(cur.fetchone()[0])
+        advance_reversal = fx_advance_service.reverse_application(
+            ledger_id=ledger,application_id=advance_application.application_id,
+            amount_minor=2000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=advance_reverse_no,reason="Partial correction of advance allocation",
+            idempotency_key="fx-advance-reverse-1",connection=conn,
+        )
+        assert advance_reversal.advance_base_released_minor==860000
+        assert advance_reversal.receivable_base_settled_minor==840000
+        assert advance_reversal.realized_gain_minor==20000
+        advance_reversal_replay = fx_advance_service.reverse_application(
+            ledger_id=ledger,application_id=advance_application.application_id,
+            amount_minor=2000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=advance_reverse_no,reason="Partial correction of advance allocation",
+            idempotency_key="fx-advance-reverse-1",connection=conn,
+        )
+        assert advance_reversal_replay.reversal_id==advance_reversal.reversal_id
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger),))
+            advance_reapply_no = int(cur.fetchone()[0])
+        advance_reapplication = fx_advance_service.apply_to_obligation(
+            ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
+            amount_minor=1000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            journal_no=advance_reapply_no,idempotency_key="fx-advance-reapply-1",connection=conn,
+        )
+        assert advance_reapplication.advance_base_released_minor==430000
+        assert advance_reapplication.receivable_base_settled_minor==420000
+        assert advance_reapplication.realized_gain_minor==10000
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

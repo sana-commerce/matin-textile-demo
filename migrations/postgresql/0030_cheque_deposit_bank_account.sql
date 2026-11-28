@@ -51,7 +51,7 @@ FOR EACH ROW EXECUTE FUNCTION sana_validate_cheque_deposit_bank_account();
 -- A cheque cannot be marked cleared unless the actual bank receipt and at
 -- least one receivable allocation already exist in this same transaction.
 CREATE OR REPLACE FUNCTION sana_require_accounted_cheque_clearing()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE cleared_cash_id UUID;
 BEGIN
     IF OLD.status IS DISTINCT FROM 'cleared' AND NEW.status='cleared' THEN

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .context import BusinessContext
 from .repositories import RepositoryError, _scope
@@ -234,25 +234,31 @@ class InventoryRepository:
                 if variant is None or not variant[1] or str(variant[0]) != str(product_id):
                     raise TradeRepositoryError("Variant must be active and belong to the selected product.")
 
-            movement_id = self.record_movement(
-                connection, context, product_id=product_id, warehouse_id=warehouse_id,
-                movement_type=movement_type, quantity=quantity, unit_code=unit_code,
-                source_module=source_module, idempotency_key=idempotency_key,
-                variant_id=variant_id, source_type=source_type, source_id=source_id,
-                source_line_id=source_line_id, reason=reason, created_by=created_by,
-            )
-            if movement_type in {"issue", "transfer_out", "adjustment_out",
-                                 "supplier_return", "production_out"}:
-                balance = self.get_balance(
-                    connection, context, product_id=product_id,
-                    warehouse_id=warehouse_id, unit_code=unit_code,
-                    variant_id=variant_id,
+            savepoint = "sana_stock_" + uuid4().hex
+            cur.execute(f"SAVEPOINT {savepoint}")
+            try:
+                movement_id = self.record_movement(
+                    connection, context, product_id=product_id, warehouse_id=warehouse_id,
+                    movement_type=movement_type, quantity=quantity, unit_code=unit_code,
+                    source_module=source_module, idempotency_key=idempotency_key,
+                    variant_id=variant_id, source_type=source_type, source_id=source_id,
+                    source_line_id=source_line_id, reason=reason, created_by=created_by,
                 )
-                if balance.on_hand_quantity < 0:
-                    raise TradeRepositoryError(
-                        "Insufficient physical stock; transaction must be rolled back."
+                if movement_type in {"issue", "transfer_out", "adjustment_out",
+                                     "supplier_return", "production_out"}:
+                    balance = self.get_balance(
+                        connection, context, product_id=product_id,
+                        warehouse_id=warehouse_id, unit_code=unit_code,
+                        variant_id=variant_id,
                     )
-            return movement_id
+                    if balance.on_hand_quantity < 0:
+                        raise TradeRepositoryError("Insufficient physical stock.")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                return movement_id
+            except Exception:
+                cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise
         finally:
             cur.close()
 

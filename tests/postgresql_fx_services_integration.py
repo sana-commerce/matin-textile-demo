@@ -17,7 +17,7 @@ from sana_accounting.fx_reversals import FXSettlementReversalService
 from sana_accounting.fx_reconciliation import FXControlReconciliationService
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.obligations import ObligationService
-from sana_accounting.posting import JournalPostingService
+from sana_accounting.posting import JournalLine, JournalPostingService
 
 
 def main() -> None:
@@ -106,6 +106,17 @@ def main() -> None:
 
         cash_service = CashTransactionService(lambda: None)
         journal_service = JournalPostingService(lambda: None)
+        journal_service.post(
+            ledger_id=ledger, fiscal_period_id=period, journal_no=1,
+            journal_date=date(2026,11,1), source_module="sales", source_type="invoice",
+            source_id=invoice_id, description="Original USD invoice posting",
+            lines=[
+                JournalLine(account_id=ar, currency="USD", debit_minor=10000,
+                            base_debit_minor=4200000, exchange_rate="42000"),
+                JournalLine(account_id=gain, currency="USD", credit_minor=10000,
+                            base_credit_minor=4200000, exchange_rate="42000"),
+            ], idempotency_key="fx-svc-invoice-journal-1", connection=conn,
+        )
         fx_service = FXSettlementService(lambda: None,cash_service,journal_service)
         payment = CashTransaction(
             ledger_id=ledger,financial_account_id=financial,counter_account_id=clearing,

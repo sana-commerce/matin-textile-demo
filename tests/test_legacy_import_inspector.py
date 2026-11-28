@@ -1,0 +1,88 @@
+import sqlite3
+import unittest
+from decimal import Decimal
+
+from sana_core.legacy_import_inspector import inspect_legacy_sqlite
+
+
+def source_db():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript("""
+      CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id));
+      CREATE TABLE rolls(id INTEGER PRIMARY KEY, length_m REAL NOT NULL, status TEXT NOT NULL);
+      CREATE TABLE order_items(
+        id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id),
+        product_id INTEGER REFERENCES products(id), roll_id INTEGER REFERENCES rolls(id),
+        quantity_m REAL NOT NULL, total INTEGER NOT NULL
+      );
+      CREATE TABLE invoices(
+        id INTEGER PRIMARY KEY, order_id INTEGER UNIQUE REFERENCES orders(id),
+        total INTEGER NOT NULL
+      );
+      CREATE TABLE payments(
+        id INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id),
+        amount INTEGER NOT NULL, status TEXT NOT NULL
+      );
+      INSERT INTO customers VALUES (1,'Customer');
+      INSERT INTO products VALUES (1,'Fabric');
+      INSERT INTO orders VALUES (1,1);
+      INSERT INTO rolls VALUES (1,25.5,'available');
+      INSERT INTO order_items VALUES (1,1,1,1,5.5,100);
+      INSERT INTO invoices VALUES (1,1,100);
+      INSERT INTO payments VALUES (1,1,40,'cleared');
+    """)
+    return conn
+
+
+class LegacyImportInspectorTests(unittest.TestCase):
+    def test_dry_run_counts_and_reconciles_without_writing(self):
+        conn = source_db()
+        before = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+        report = inspect_legacy_sqlite(conn)
+        self.assertTrue(report.ready_for_mapping_design)
+        self.assertEqual(report.financial.invoice_count, 1)
+        self.assertEqual(report.financial.invoice_total_minor, 100)
+        self.assertEqual(report.financial.payment_total_minor, 40)
+        self.assertEqual(report.inventory.roll_count, 1)
+        self.assertEqual(report.inventory.total_length, Decimal("25.5"))
+        self.assertEqual(report.inventory.order_item_quantity, Decimal("5.5"))
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], before)
+        self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 0)
+        self.assertIn("portal_accounts", report.missing_tables)
+        conn.close()
+
+    def test_detects_invoice_and_order_item_mismatch(self):
+        conn = source_db()
+        conn.execute("UPDATE invoices SET total=120")
+        report = inspect_legacy_sqlite(conn)
+        self.assertEqual(report.financial.invoice_order_mismatch_count, 1)
+        self.assertFalse(report.ready_for_mapping_design)
+        self.assertTrue(any("do not reconcile" in warning for warning in report.warnings))
+        conn.close()
+
+    def test_reports_foreign_key_violations(self):
+        conn = source_db()
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("INSERT INTO payments VALUES (2,999,10,'cleared')")
+        conn.execute("PRAGMA foreign_keys=ON")
+        report = inspect_legacy_sqlite(conn)
+        self.assertEqual(len(report.foreign_key_violations), 1)
+        self.assertFalse(report.ready_for_mapping_design)
+        conn.close()
+
+    def test_table_fingerprints_are_repeatable(self):
+        conn = source_db()
+        first = inspect_legacy_sqlite(conn)
+        second = inspect_legacy_sqlite(conn)
+        first_hash = {x.table: x.sha256 for x in first.tables}
+        second_hash = {x.table: x.sha256 for x in second.tables}
+        self.assertEqual(first_hash, second_hash)
+        conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

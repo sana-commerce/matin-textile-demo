@@ -160,7 +160,8 @@ class FXCustomerAdvanceService:
                 raise FXCustomerAdvanceServiceError("Receivable base carrying snapshot is missing or mismatched.")
             if not ob_rate_id or ob_rate is None or ob_rounding not in ("ROUND_HALF_UP","ROUND_HALF_EVEN","ROUND_DOWN"):
                 raise FXCustomerAdvanceServiceError("Receivable FX provenance is incomplete; application is blocked.")
-            if ob_digits is None or ob_base_digits is None or int(ob_base_digits)!=int(base_digits):
+            if (ob_digits is None or ob_base_digits is None
+                or int(ob_digits)!=int(advance_digits) or int(ob_base_digits)!=int(base_digits)):
                 raise FXCustomerAdvanceServiceError("Receivable currency precision snapshot is missing or inconsistent.")
 
             cur.execute("""SELECT id,journal_id,advance_id,obligation_id,amount_minor,

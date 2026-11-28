@@ -1,4 +1,4 @@
--- PostgreSQL integration tests for controlled legacy import batches and mappings.
+-- PostgreSQL integration tests for controlled legacy import batches and canonical mappings.
 BEGIN;
 DO $$
 DECLARE
@@ -12,7 +12,6 @@ BEGIN
     (id,code,display_name,base_currency,timezone,default_language)
   VALUES (v_business,'ci-import-'||replace(gen_random_uuid()::text,'-',''),
           'CI Legacy Import','IRR','Asia/Tehran','fa');
-
   INSERT INTO sana_user_identity(display_name,status)
   VALUES ('CI Import Operator','active') RETURNING id INTO v_actor;
   PERFORM set_config('sana.business_instance_id',v_business::text,true);
@@ -39,10 +38,10 @@ BEGIN
    WHERE business_instance_id=v_business AND id=v_batch;
 
   INSERT INTO sana_legacy_record_map
-    (business_instance_id,batch_id,source_table,source_primary_key,target_table,
-     target_id,source_payload_sha256)
-  VALUES (v_business,v_batch,'customers','17','sana_party',v_target,
-          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    (business_instance_id,batch_id,source_system,source_entity,source_record_id,
+     target_entity,target_record_id,source_checksum,import_status)
+  VALUES (v_business,v_batch,'matin_sqlite','customers','17','sana_party',v_target,
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','imported');
 
   IF (SELECT COUNT(*) FROM sana_legacy_record_map
       WHERE business_instance_id=v_business AND batch_id=v_batch) <> 1 THEN
@@ -82,10 +81,10 @@ BEGIN
   v_blocked := false;
   BEGIN
     INSERT INTO sana_legacy_record_map
-      (business_instance_id,batch_id,source_table,source_primary_key,target_table,
-       target_id,source_payload_sha256)
-    VALUES (v_business,v_batch,'customers','17','sana_party',gen_random_uuid(),
-            'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc');
+      (business_instance_id,batch_id,source_system,source_entity,source_record_id,
+       target_entity,target_record_id,source_checksum,import_status)
+    VALUES (v_business,v_batch,'matin_sqlite','customers','17','sana_party',gen_random_uuid(),
+            'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc','imported');
   EXCEPTION WHEN OTHERS THEN
     v_blocked := true;
   END;

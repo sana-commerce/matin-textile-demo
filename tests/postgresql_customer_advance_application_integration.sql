@@ -34,12 +34,13 @@ BEGIN
   INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
       source_type,description,status,idempotency_key)
   VALUES (v_ledger,v_period,1,'2026-11-29','treasury','cash_transaction',
-      'Advance receipt','posted','it-app-receipt-journal')
+      'Advance receipt','draft','it-app-receipt-journal')
   RETURNING id INTO v_receipt_journal;
   INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
       debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
   VALUES (v_receipt_journal,1,v_cash_gl,NULL,'IRR',10000,0,10000,0,1),
          (v_receipt_journal,2,v_advance_gl,v_party,'IRR',0,10000,0,10000,1);
+  UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_receipt_journal;
   INSERT INTO sana_cash_transaction(ledger_id,financial_account_id,direction,amount_minor,
       currency,effective_date,counterparty_party_id,source_module,source_type,status,journal_id,idempotency_key)
   VALUES (v_ledger,v_financial,'I',10000,'IRR','2026-11-29',v_party,'accounting',
@@ -61,12 +62,13 @@ BEGIN
   INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
       source_type,source_id,description,status,idempotency_key)
   VALUES (v_ledger,v_period,2,'2026-11-29','accounting','customer_advance_application',
-      v_app,'Apply customer advance','posted','it-app-journal')
+      v_app,'Apply customer advance','draft','it-app-journal')
   RETURNING id INTO v_app_journal;
   INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
       debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
   VALUES (v_app_journal,1,v_advance_gl,v_party,'IRR',6000,0,6000,0,1),
          (v_app_journal,2,v_ar_gl,v_party,'IRR',0,6000,0,6000,1);
+  UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_app_journal;
 
   INSERT INTO sana_customer_advance_application(id,ledger_id,advance_id,obligation_id,
       party_id,journal_id,currency,amount_minor,base_amount_minor,effective_date,idempotency_key)

@@ -56,10 +56,17 @@ def _validate_counterparty_journal(source_module: str, party_id: UUID,
                                  currency: str, total_minor: int,
                                  base_total_minor: int, exchange_rate: str,
                                  journal_lines: Sequence[JournalLine]) -> None:
-    if any(line.currency.strip().upper() != currency for line in journal_lines):
+    if any(not isinstance(line.currency, str) or line.currency.strip().upper() != currency
+           for line in journal_lines):
         raise InvoiceWorkflowError("Every invoice journal line must use the invoice transaction currency.")
-    if any(Decimal(str(line.exchange_rate)) != Decimal(exchange_rate) for line in journal_lines):
-        raise InvoiceWorkflowError("Every invoice journal line must use the approved invoice FX rate snapshot.")
+    expected_rate = Decimal(exchange_rate)
+    for line in journal_lines:
+        try:
+            line_rate = Decimal(str(line.exchange_rate))
+        except (InvalidOperation, ValueError, TypeError):
+            raise InvoiceWorkflowError("Every invoice journal line must carry a valid FX rate.") from None
+        if not line_rate.is_finite() or line_rate <= 0 or line_rate != expected_rate:
+            raise InvoiceWorkflowError("Every invoice journal line must use the approved invoice FX rate snapshot.")
     party_lines = [line for line in journal_lines
                    if line.party_id == party_id and line.currency.upper() == currency]
     party_debit = sum(line.debit_minor for line in party_lines)

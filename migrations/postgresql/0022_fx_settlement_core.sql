@@ -270,4 +270,51 @@ BEGIN
 END;
 $$;
 
+
+CREATE OR REPLACE FUNCTION sana_require_fx_settlement_for_foreign_items()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_obligation_currency CHAR(3); v_base_currency CHAR(3);
+BEGIN
+ SELECT o.currency,l.base_currency INTO v_obligation_currency,v_base_currency
+ FROM sana_obligation o JOIN sana_ledger l ON l.id=o.ledger_id
+ WHERE o.id=NEW.obligation_id AND o.ledger_id=NEW.ledger_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Settlement obligation does not belong to ledger'; END IF;
+ IF v_obligation_currency<>v_base_currency THEN
+  RAISE EXCEPTION 'Foreign-currency obligations must use the FX settlement service';
+ END IF;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS aaa_sana_require_fx_settlement ON sana_settlement_allocation;
+CREATE TRIGGER aaa_sana_require_fx_settlement
+ BEFORE INSERT ON sana_settlement_allocation
+ FOR EACH ROW EXECUTE FUNCTION sana_require_fx_settlement_for_foreign_items();
+
+CREATE OR REPLACE FUNCTION sana_apply_base_currency_settlement_snapshot()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_base CHAR(3); v_open NUMERIC(20,0);
+BEGIN
+ SELECT l.base_currency,o.open_base_carrying_minor INTO v_base,v_open
+ FROM sana_obligation o JOIN sana_ledger l ON l.id=o.ledger_id
+ WHERE o.id=NEW.obligation_id AND o.ledger_id=NEW.ledger_id FOR UPDATE OF o;
+ IF v_base IS NULL OR v_open IS NULL THEN
+  RAISE EXCEPTION 'Base-currency obligation carrying snapshot is missing';
+ END IF;
+ IF NEW.currency<>v_base OR NEW.allocated_minor>v_open THEN
+  RAISE EXCEPTION 'Base-currency settlement exceeds carrying balance';
+ END IF;
+ PERFORM set_config('sana.fx_settlement','on',true);
+ UPDATE sana_obligation
+ SET settled_base_minor=settled_base_minor+NEW.allocated_minor,
+     open_base_carrying_minor=open_base_carrying_minor-NEW.allocated_minor,
+     updated_at=now()
+ WHERE id=NEW.obligation_id;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS zzz_sana_base_currency_settlement_snapshot ON sana_settlement_allocation;
+CREATE TRIGGER zzz_sana_base_currency_settlement_snapshot
+ AFTER INSERT ON sana_settlement_allocation
+ FOR EACH ROW EXECUTE FUNCTION sana_apply_base_currency_settlement_snapshot();
+
 COMMIT;

@@ -171,6 +171,7 @@ class ChequeTreasuryService:
                 "returned": "returned", "cleared": "cleared",
                 "bounced": "bounced", "cancelled": "cancelled",
             }[event_type]
+            cur.execute("SELECT set_config('sana.treasury_transition','on',true)")
             cur.execute("""UPDATE sana_cheque SET status=%s,current_holder_type=%s,
                            current_holder_party_id=%s WHERE id=%s""",
                         (new_status, new_holder_type,

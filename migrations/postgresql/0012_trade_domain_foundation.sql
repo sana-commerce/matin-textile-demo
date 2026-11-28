@@ -401,14 +401,19 @@ CREATE TRIGGER sana_purchase_invoice_line_immutable BEFORE INSERT OR UPDATE OR D
 
 CREATE OR REPLACE FUNCTION sana_validate_invoice_party_role()
 RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE required_role VARCHAR(16);
+DECLARE required_role VARCHAR(16); counterparty_id UUID;
 BEGIN
-  required_role := CASE WHEN TG_TABLE_NAME='sana_sales_invoice' THEN 'customer' ELSE 'supplier' END;
+  IF TG_TABLE_NAME='sana_sales_invoice' THEN
+    required_role := 'customer';
+    counterparty_id := NEW.customer_party_id;
+  ELSE
+    required_role := 'supplier';
+    counterparty_id := NEW.supplier_party_id;
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM sana_party_role r
      WHERE r.business_instance_id=NEW.business_instance_id
-       AND r.party_id=CASE WHEN TG_TABLE_NAME='sana_sales_invoice'
-                           THEN NEW.customer_party_id ELSE NEW.supplier_party_id END
+       AND r.party_id=counterparty_id
        AND r.role_code=required_role AND r.is_active=true
   ) THEN
     RAISE EXCEPTION 'Invoice counterparty must have an active % role', required_role;

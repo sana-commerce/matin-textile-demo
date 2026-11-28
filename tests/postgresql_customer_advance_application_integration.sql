@@ -127,11 +127,28 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'Advance application row was mutable'; END IF;
 
+  -- The reversal restores 2,000 of advance capacity; a new 3,000 application is allowed.
   v_app2 := gen_random_uuid();
   INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
       source_type,source_id,description,status,idempotency_key)
   VALUES (v_ledger,v_period,4,'2026-11-29','accounting','customer_advance_application',
-      v_app2,'Attempt over-application','draft','it-app-over-journal')
+      v_app2,'Apply restored customer advance','draft','it-app-restored-journal')
+  RETURNING id INTO v_app_journal2;
+  INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
+      debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
+  VALUES (v_app_journal2,1,v_advance_gl,v_party,'IRR',3000,0,3000,0,1),
+         (v_app_journal2,2,v_ar_gl,v_party,'IRR',0,3000,0,3000,1);
+  UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_app_journal2;
+  INSERT INTO sana_customer_advance_application(id,ledger_id,advance_id,obligation_id,
+      party_id,journal_id,currency,amount_minor,base_amount_minor,effective_date,idempotency_key)
+  VALUES (v_app2,v_ledger,v_advance,v_obligation,v_party,v_app_journal2,'IRR',
+      3000,3000,'2026-11-29','it-app-restored');
+
+  v_app3 := gen_random_uuid();
+  INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
+      source_type,source_id,description,status,idempotency_key)
+  VALUES (v_ledger,v_period,5,'2026-11-29','accounting','customer_advance_application',
+      v_app3,'Attempt over-application','draft','it-app-over-journal')
   RETURNING id INTO v_app_journal2;
   INSERT INTO sana_journal_line(journal_id,line_no,account_id,party_id,currency,
       debit_minor,credit_minor,base_debit_minor,base_credit_minor,exchange_rate)
@@ -143,7 +160,7 @@ BEGIN
   BEGIN
     INSERT INTO sana_customer_advance_application(id,ledger_id,advance_id,obligation_id,
         party_id,journal_id,currency,amount_minor,base_amount_minor,effective_date,idempotency_key)
-    VALUES (v_app2,v_ledger,v_advance,v_obligation,v_party,v_app_journal2,'IRR',
+    VALUES (v_app3,v_ledger,v_advance,v_obligation,v_party,v_app_journal2,'IRR',
         5000,5000,'2026-11-29','it-app-over');
   EXCEPTION WHEN OTHERS THEN v_blocked := true;
   END;

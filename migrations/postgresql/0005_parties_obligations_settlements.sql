@@ -46,6 +46,14 @@ CREATE INDEX IF NOT EXISTS ix_sana_obligation_party_due
     ON sana_obligation(ledger_id, party_id, direction, due_date, status);
 CREATE INDEX IF NOT EXISTS ix_sana_obligation_document
     ON sana_obligation(document_type, document_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sana_obligation_source
+    ON sana_obligation(ledger_id, direction, document_type, document_id)
+    WHERE document_id IS NOT NULL;
+
+ALTER TABLE sana_settlement_allocation ADD COLUMN idempotency_key VARCHAR(120);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sana_settlement_idempotency
+    ON sana_settlement_allocation(ledger_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 
 -- Existing party identifiers become referentially meaningful for new data.
 ALTER TABLE sana_cash_transaction

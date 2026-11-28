@@ -6,6 +6,7 @@ commit/rollback and never accepts floating-point monetary values.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional, Sequence
 from uuid import UUID
 
@@ -84,10 +85,45 @@ class JournalPostingService:
                 raise PostingError("Ledger is missing or not open.")
             if not (period[1] <= journal_date <= period[2]):
                 raise PostingError("Journal date is outside the selected fiscal period.")
-            cur.execute("SELECT id FROM sana_journal WHERE ledger_id=%s AND idempotency_key=%s",
+            cur.execute("""SELECT id,fiscal_period_id,journal_no,journal_date,source_module,
+                                  source_type,source_id,description,status
+                           FROM sana_journal WHERE ledger_id=%s AND idempotency_key=%s""",
                         (str(ledger_id), idempotency_key))
             existing = cur.fetchone()
             if existing:
+                expected_header = (
+                    str(fiscal_period_id), journal_no, journal_date, source_module,
+                    source_type, str(source_id) if source_id else None, description, "posted",
+                )
+                actual_header = (
+                    str(existing[1]), int(existing[2]), existing[3], existing[4],
+                    existing[5], str(existing[6]) if existing[6] else None,
+                    existing[7], existing[8],
+                )
+                if actual_header != expected_header:
+                    raise PostingError("Idempotency key was already used for a different journal header.")
+                cur.execute("""SELECT account_id,party_id,organization_unit_id,currency,
+                                      debit_minor,credit_minor,base_debit_minor,base_credit_minor,
+                                      exchange_rate,memo
+                               FROM sana_journal_line WHERE journal_id=%s ORDER BY line_no""",
+                            (str(existing[0]),))
+                actual_lines = cur.fetchall()
+                expected_lines = sorted((
+                    str(line.account_id),
+                    str(line.party_id) if line.party_id else None,
+                    str(line.organization_unit_id) if line.organization_unit_id else None,
+                    line.currency.upper(), line.debit_minor, line.credit_minor,
+                    line.base_debit_minor, line.base_credit_minor,
+                    Decimal(str(line.exchange_rate)), line.memo,
+                ) for line in lines)
+                normalized_actual = sorted((
+                    str(row[0]), str(row[1]) if row[1] else None,
+                    str(row[2]) if row[2] else None, str(row[3]).strip().upper(),
+                    int(row[4]), int(row[5]), int(row[6]), int(row[7]),
+                    Decimal(str(row[8])), row[9],
+                ) for row in actual_lines)
+                if normalized_actual != expected_lines:
+                    raise PostingError("Idempotency key was already used for different journal lines.")
                 if owns_connection:
                     conn.commit()
                 return UUID(str(existing[0]))

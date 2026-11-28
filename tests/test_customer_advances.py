@@ -77,6 +77,7 @@ class CustomerAdvanceTests(unittest.TestCase):
     def test_receipt_posts_to_mapped_liability_and_persists_party_subledger(self):
         advance_id, cash_id, journal_id = uuid4(), uuid4(), uuid4()
         conn = Connection([
+            ("open", date(2026, 3, 21), date(2027, 3, 20)),
             ("open", "IRR", self.business), (self.business, True), None, (advance_id,),
         ])
         mapping, cash = Mapping(), Cash((cash_id, journal_id))
@@ -107,6 +108,7 @@ class CustomerAdvanceTests(unittest.TestCase):
             description="USD customer advance", exchange_rate_id=rate_id,
         )
         conn = Connection([
+            ("open", date(2026, 3, 21), date(2027, 3, 20)),
             ("open", "IRR", self.business),
             (2, 0, True, "42"),
             (self.business, True),
@@ -134,7 +136,8 @@ class CustomerAdvanceTests(unittest.TestCase):
             effective_date=date(2026, 11, 29), idempotency_key="advance:usd-bad",
             description="USD customer advance", exchange_rate_id=uuid4(),
         )
-        conn = Connection([("open", "IRR", self.business), (2, 0, True, None)])
+        conn = Connection([("open", date(2026, 3, 21), date(2027, 3, 20)),
+            ("open", "IRR", self.business), (2, 0, True, None)])
         cash = Cash()
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
                                          cash, Mapping())
@@ -143,7 +146,8 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertIsNone(cash.item)
 
     def test_missing_liability_mapping_fails_closed_before_cash_receipt(self):
-        conn = Connection([("open", "IRR", self.business), (self.business, True), None])
+        conn = Connection([("open", date(2026, 3, 21), date(2027, 3, 20)),
+            ("open", "IRR", self.business), (self.business, True), None])
         cash = Cash()
         service = CustomerAdvanceService(
             lambda: self.fail("caller connection required"), cash,
@@ -157,7 +161,8 @@ class CustomerAdvanceTests(unittest.TestCase):
         advance_id, cash_id = uuid4(), uuid4()
         prior = (advance_id, cash_id, uuid4(), self.party, 10000, "IRR", self.receipt.effective_date,
                  None, "1", "ROUND_HALF_UP")
-        conn = Connection([("open", "IRR", self.business), (self.business, True), prior])
+        conn = Connection([("open", date(2026, 3, 21), date(2027, 3, 20)),
+            ("open", "IRR", self.business), (self.business, True), prior])
         cash = Cash()
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, Mapping())
         self.assertEqual(service.receive(self.receipt, connection=conn), (advance_id, cash_id))

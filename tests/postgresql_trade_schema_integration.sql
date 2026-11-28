@@ -71,11 +71,15 @@ BEGIN
        WHERE business_instance_id=v_business AND event_type='created') <> 1 THEN
     RAISE EXCEPTION 'Reservation creation event was not captured';
   END IF;
-  UPDATE sana_stock_reservation SET status='released',updated_at=now()
+  UPDATE sana_stock_reservation SET status='released',status_reason='order cancelled',updated_at=now()
    WHERE business_instance_id=v_business AND product_id=v_product;
   IF (SELECT COUNT(*) FROM sana_stock_reservation_event
        WHERE business_instance_id=v_business AND event_type='released') <> 1 THEN
     RAISE EXCEPTION 'Reservation release event was not captured';
+  END IF;
+  IF (SELECT reason FROM sana_stock_reservation_event
+       WHERE business_instance_id=v_business AND event_type='released') <> 'order cancelled' THEN
+    RAISE EXCEPTION 'Reservation release reason was not captured';
   END IF;
   v_blocked := false;
   BEGIN

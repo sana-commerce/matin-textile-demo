@@ -13,6 +13,9 @@ from uuid import UUID
 
 from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from sana_accounting.posting import JournalLine, JournalPostingService
+from sana_accounting.invoice_journal_builder import (
+    InvoiceAmounts, InvoiceJournalBuilder, InvoiceJournalBuildError,
+)
 from .context import BusinessContext
 
 
@@ -106,9 +109,11 @@ class InvoicePostingService:
     }
 
     def __init__(self, obligation_adapter: InvoiceObligationAdapter,
-                 journal_service: JournalPostingService):
+                 journal_service: JournalPostingService,
+                 journal_builder: Optional[InvoiceJournalBuilder] = None):
         self._obligations = obligation_adapter
         self._journals = journal_service
+        self._journal_builder = journal_builder
 
     def create_and_post(self, connection, context: BusinessContext, *,
                         source_module: str, ledger_id: UUID, counterparty_party_id: UUID,
@@ -116,7 +121,9 @@ class InvoicePostingService:
                         subtotal_minor: int, discount_minor: int, tax_minor: int,
                         total_minor: int, lines: Sequence[InvoiceLineInput],
                         fiscal_period_id: UUID, journal_no: int,
-                        journal_lines: Sequence[JournalLine], idempotency_key: str,
+                        journal_lines: Optional[Sequence[JournalLine]] = None,
+                        idempotency_key: str,
+                        purchase_cost_mapping: Optional[str] = None,
                         due_date: Optional[date] = None, notes: Optional[str] = None,
                         created_by: Optional[UUID] = None) -> PostedInvoice:
         config = self.MODULES.get(source_module)
@@ -141,21 +148,41 @@ class InvoicePostingService:
             raise InvoiceWorkflowError("Combined invoice and line discounts exceed subtotal.")
         if total != subtotal - discount - line_discounts + tax:
             raise InvoiceWorkflowError("Invoice total does not reconcile to subtotal, discounts and tax.")
-        if len(journal_lines) < 2:
+        if journal_lines is not None and len(journal_lines) < 2:
             raise InvoiceWorkflowError("A balanced accounting journal is required to post an invoice.")
-        _validate_counterparty_journal(source_module, counterparty_party_id,
-                                       currency_code, total, journal_lines)
+        if journal_lines is None and self._journal_builder is None:
+            raise InvoiceWorkflowError("Provide journal lines or configure an invoice journal builder.")
 
         scope = str(context.business_instance_id)
         cur = connection.cursor()
         try:
             cur.execute(
-                "SELECT business_instance_id,status FROM sana_ledger WHERE id=%s FOR UPDATE",
+                "SELECT business_instance_id,status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE",
                 (str(ledger_id),),
             )
             ledger = cur.fetchone()
             if ledger is None or str(ledger[0]) != scope or ledger[1] != "open":
                 raise InvoiceWorkflowError("An open ledger in the current business instance is required.")
+
+            if journal_lines is None:
+                try:
+                    journal_lines = self._journal_builder.build(
+                        connection=connection, ledger_id=ledger_id,
+                        counterparty_party_id=counterparty_party_id,
+                        currency=currency_code, base_currency=str(ledger[2]).strip(),
+                        source_module=source_module,
+                        amounts=InvoiceAmounts(
+                            subtotal_minor=subtotal,
+                            line_discount_minor=line_discounts,
+                            invoice_discount_minor=discount,
+                            tax_minor=tax, total_minor=total,
+                        ),
+                        purchase_cost_mapping=purchase_cost_mapping,
+                    )
+                except InvoiceJournalBuildError as exc:
+                    raise InvoiceWorkflowError(str(exc)) from exc
+            _validate_counterparty_journal(source_module, counterparty_party_id,
+                                           currency_code, total, journal_lines)
 
             # Idempotent replay: verify the existing posted invoice and return its linked accounting records.
             cur.execute(

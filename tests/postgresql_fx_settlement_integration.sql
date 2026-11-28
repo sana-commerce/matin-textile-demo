@@ -7,6 +7,8 @@ DECLARE
  v_obligation UUID; v_fx_id UUID:=gen_random_uuid(); v_cash_id UUID:=gen_random_uuid();
  v_cash_journal UUID:=gen_random_uuid(); v_settle_journal UUID:=gen_random_uuid();
  v_reval_run UUID:=gen_random_uuid(); v_reval_journal UUID:=gen_random_uuid();
+ v_reversal_id UUID:=gen_random_uuid(); v_refund_cash UUID:=gen_random_uuid();
+ v_refund_journal UUID:=gen_random_uuid(); v_reversal_journal UUID:=gen_random_uuid();
  v_settled NUMERIC(20,0); v_open_base NUMERIC(20,0); v_rejected BOOLEAN;
 BEGIN
  INSERT INTO sana_business_instance(id,code,display_name,base_currency)
@@ -128,6 +130,50 @@ BEGIN
  SELECT open_base_carrying_minor INTO v_open_base FROM sana_obligation WHERE id=v_obligation;
  IF v_open_base<>2150000 THEN
   RAISE EXCEPTION 'Period-end revaluation did not advance the open carrying value';
+ END IF;
+
+ -- Reverse the FX settlement and refund the customer at the original payment rate.
+ INSERT INTO sana_journal(id,ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
+     source_type,source_id,description,status,idempotency_key)
+ VALUES(v_refund_journal,v_ledger,v_period,4,'2026-11-28','treasury','cash_transaction',
+     v_refund_cash,'EUR customer refund','draft','fx-it-refund-cash-journal');
+ INSERT INTO sana_journal_line(journal_id,line_no,account_id,currency,debit_minor,credit_minor,
+     base_debit_minor,base_credit_minor,exchange_rate)
+ VALUES(v_refund_journal,1,v_clearing,'EUR',4500,0,2070000,0,46000),
+       (v_refund_journal,2,v_cash_account,'EUR',0,4500,0,2070000,46000);
+ UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_refund_journal;
+ INSERT INTO sana_cash_transaction(id,ledger_id,financial_account_id,direction,amount_minor,
+     currency,effective_date,counterparty_party_id,source_module,source_type,source_id,status,
+     journal_id,idempotency_key)
+ VALUES(v_refund_cash,v_ledger,v_financial,'O',4500,'EUR','2026-11-28',v_party,'accounting',
+     'fx_settlement_refund',v_reversal_id,'confirmed',v_refund_journal,'fx-it-refund');
+
+ INSERT INTO sana_journal(id,ledger_id,fiscal_period_id,journal_no,journal_date,source_module,
+     source_type,source_id,description,status,idempotency_key)
+ VALUES(v_reversal_journal,v_ledger,v_period,5,'2026-11-28','accounting','fx_settlement_reversal',
+     v_reversal_id,'Reverse FX settlement','draft','fx-it-reversal-journal');
+ INSERT INTO sana_journal_line(journal_id,line_no,account_id,currency,debit_minor,credit_minor,
+     base_debit_minor,base_credit_minor,exchange_rate,party_id)
+ VALUES(v_reversal_journal,1,v_ar,'USD',5000,0,2100000,0,42000,v_party),
+       (v_reversal_journal,2,v_clearing,'EUR',0,4500,0,2070000,46000,NULL),
+       (v_reversal_journal,3,v_loss,'IRR',0,30000,0,30000,1,NULL);
+ UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_reversal_journal;
+
+ INSERT INTO sana_fx_settlement_reversal(id,ledger_id,original_fx_settlement_id,obligation_id,
+     refund_cash_transaction_id,refund_cash_journal_id,reversal_journal_id,
+     obligation_amount_minor,original_settlement_amount_minor,original_settlement_base_minor,
+     carrying_base_minor,reversed_realized_gain_minor,reversed_realized_loss_minor,
+     refund_currency,refund_amount_minor,refund_base_minor,refund_exchange_rate_id,
+     refund_exchange_rate,rounding_mode,reason,effective_date,idempotency_key)
+ VALUES(v_reversal_id,v_ledger,v_fx_id,v_obligation,v_refund_cash,v_refund_journal,
+     v_reversal_journal,5000,4500,2070000,2100000,0,30000,'EUR',4500,2070000,
+     v_eur_rate,46000,'ROUND_HALF_UP','Refund and reverse original receipt',
+     '2026-11-28','fx-it-reversal');
+
+ SELECT settled_minor,open_base_carrying_minor INTO v_settled,v_open_base
+ FROM sana_obligation WHERE id=v_obligation;
+ IF v_settled<>0 OR v_open_base<>4250000 THEN
+  RAISE EXCEPTION 'FX reversal did not restore the original obligation and carrying value';
  END IF;
 
  v_rejected:=false;

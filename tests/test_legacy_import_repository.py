@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from sana_core.context import BusinessContext
 from sana_core.legacy_import import LegacyImportError, LegacyImportRepository
+from sana_core.legacy_import_reader import LegacySourceRecord
 
 
 class NoDatabaseConnection:
@@ -21,6 +22,29 @@ class RecordingCursor:
 class RecordingConnection:
     def cursor(self):
         return RecordingCursor()
+
+
+class ExistingMappingCursor:
+    def __init__(self, stored_hash):
+        self.stored_hash = stored_hash
+        self.query = ""
+    def execute(self, query, _params=None):
+        self.query = query
+    def fetchone(self):
+        if "SELECT status,source_system_code" in self.query:
+            return ("running", "matin_sqlite")
+        if "SELECT id,target_entity,target_record_id,source_checksum" in self.query:
+            return (uuid4(), "sana_party", uuid4(), self.stored_hash)
+        raise AssertionError("Unexpected query.")
+    def close(self):
+        pass
+
+
+class ExistingMappingConnection:
+    def __init__(self, stored_hash):
+        self.stored_hash = stored_hash
+    def cursor(self):
+        return ExistingMappingCursor(self.stored_hash)
 
 
 class LegacyImportRepositoryValidationTests(unittest.TestCase):
@@ -71,6 +95,26 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
                 source_table="customers; DROP TABLE users", source_primary_key="1",
                 target_table="sana_party", target_id=uuid4(),
                 source_payload_sha256="a" * 64,
+            )
+
+    def test_import_retry_reuses_existing_mapping_without_calling_mapper(self):
+        digest = "a" * 64
+        record = LegacySourceRecord("customers", "12", {"id": 12}, digest)
+        mapping, created = self.repository.import_record(
+            ExistingMappingConnection(digest), self.context,
+            batch_id=uuid4(), source_record=record,
+            mapper=lambda *_args: self.fail("Mapper must not run for an existing mapping."),
+        )
+        self.assertFalse(created)
+        self.assertEqual(mapping.source_payload_sha256, digest)
+
+    def test_import_retry_rejects_changed_source_payload(self):
+        record = LegacySourceRecord("customers", "12", {"id": 12}, "a" * 64)
+        with self.assertRaises(LegacyImportError):
+            self.repository.import_record(
+                ExistingMappingConnection("b" * 64), self.context,
+                batch_id=uuid4(), source_record=record,
+                mapper=lambda *_args: ("sana_party", uuid4()),
             )
 
     def test_approval_requires_authenticated_actor(self):

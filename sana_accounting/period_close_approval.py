@@ -148,9 +148,11 @@ class FiscalPeriodCloseApprovalService:
         conn=connection if connection is not None else self._connection_factory()
         try:
             cur=conn.cursor()
+            # Read identifiers without a row lock, then lock period before request.
+            # This matches the period-first lock order used by posting/request creation.
             cur.execute(
                 """SELECT ledger_id,fiscal_period_id,requested_by,status
-                   FROM sana_fiscal_period_close_request WHERE id=%s FOR UPDATE""",
+                   FROM sana_fiscal_period_close_request WHERE id=%s""",
                 (str(request_id),),
             )
             req=cur.fetchone()
@@ -164,8 +166,47 @@ class FiscalPeriodCloseApprovalService:
                 )
                 row=cur.fetchone()
                 if owns: conn.commit()
-                return FiscalPeriodCloseDecisionResult(request_id,"approved",UUID(str(row[1])) if row and row[1] else None,str(row[0]) if row else None)
-            if status!="pending": raise FiscalPeriodCloseApprovalError("Only pending close requests can be approved.")
+                return FiscalPeriodCloseDecisionResult(
+                    request_id,"approved",UUID(str(row[1])) if row and row[1] else None,
+                    str(row[0]) if row else None,
+                )
+            if status!="pending":
+                raise FiscalPeriodCloseApprovalError("Only pending close requests can be approved.")
+            if not decision_reason or not decision_reason.strip():
+                raise FiscalPeriodCloseApprovalError("An approval reason is required.")
+            cur.execute(
+                """SELECT status FROM sana_fiscal_period
+                   WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                (str(period_id),str(ledger_id)),
+            )
+            period_state=cur.fetchone()
+            if period_state is None or period_state[0] != "open":
+                raise FiscalPeriodCloseApprovalError(
+                    "The requested fiscal period is no longer open; this request cannot approve a prior close."
+                )
+            cur.execute(
+                """SELECT ledger_id,fiscal_period_id,requested_by,status
+                   FROM sana_fiscal_period_close_request WHERE id=%s FOR UPDATE""",
+                (str(request_id),),
+            )
+            req=cur.fetchone()
+            if req is None:
+                raise FiscalPeriodCloseApprovalError("Close request was not found.")
+            ledger_id,period_id,requester,status=req
+            if status=="approved":
+                cur.execute(
+                    """SELECT s.report_sha256,r.decided_by FROM sana_fiscal_period_close_request r
+                       JOIN sana_fiscal_period_close_snapshot s ON s.id=r.close_snapshot_id
+                       WHERE r.id=%s""",(str(request_id),)
+                )
+                row=cur.fetchone()
+                if owns: conn.commit()
+                return FiscalPeriodCloseDecisionResult(
+                    request_id,"approved",UUID(str(row[1])) if row and row[1] else None,
+                    str(row[0]) if row else None,
+                )
+            if status!="pending":
+                raise FiscalPeriodCloseApprovalError("Only pending close requests can be approved.")
             if requester is not None and str(requester)==str(approver_id):
                 raise FiscalPeriodCloseApprovalError("Requester and approver must be different users.")
             if not decision_reason or not decision_reason.strip():

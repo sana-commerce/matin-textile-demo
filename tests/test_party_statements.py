@@ -47,6 +47,25 @@ class PartyStatementAssemblyTests(unittest.TestCase):
         self.assertEqual([e.balance_minor for e in statement.entries], [-900, -500])
         self.assertEqual(statement.closing_balances, {"IRR": -500})
 
+
+    def test_unallocated_advances_change_balance_but_memo_cash_does_not(self):
+        events = [
+            _Event("customer-advance", date(2026, 4, 1), "1", "cash_movement",
+                   "Unallocated receipt", "IRR", 500, -500),
+            _Event("supplier-advance", date(2026, 4, 2), "1", "cash_movement",
+                   "Unallocated payment", "IRR", 200, 200),
+            _Event("allocated-receipt", date(2026, 4, 3), "1", "cash_movement",
+                   "Receipt allocated to invoice", "IRR", 300, 0, informational=True),
+            _Event("refund", date(2026, 4, 4), "1", "cash_movement",
+                   "Refund paired with reversal", "IRR", 100, 0, informational=True),
+        ]
+        statement = _assemble(self.ledger, self.party, None, None, events)
+        self.assertEqual([e.balance_minor for e in statement.entries],
+                         [-500, -300, -300, -300])
+        self.assertEqual(statement.closing_balances, {"IRR": -300})
+        self.assertTrue(statement.entries[2].informational)
+        self.assertTrue(statement.entries[3].informational)
+
     def test_rejects_inverted_date_range(self):
         with self.assertRaises(PartyStatementError):
             _assemble(self.ledger, self.party, date(2026, 3, 2),

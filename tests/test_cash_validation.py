@@ -34,6 +34,18 @@ class CashTransactionValidationTests(unittest.TestCase):
         with self.assertRaises(CashTransactionError):
             service.record(self.item(idempotency_key=""))
 
+    def test_receipt_counter_account_splits_must_equal_full_receipt(self):
+        service = CashTransactionService(lambda: self.fail("DB must not be opened"))
+        item = self.item(counter_account_splits=((uuid4(), 9000, 9000, uuid4()),))
+        with self.assertRaises(CashTransactionError):
+            service.record(item)
+
+    def test_counter_account_splits_are_receipt_only(self):
+        service = CashTransactionService(lambda: self.fail("DB must not be opened"))
+        item = self.item(direction="O", counter_account_splits=((uuid4(), 12500, 12500, None),))
+        with self.assertRaises(CashTransactionError):
+            service.record(item)
+
     def test_explicit_exchange_rate_must_be_positive_and_finite(self):
         service = CashTransactionService(lambda: self.fail("DB must not be opened"))
         for rate in ("0", "-1", "NaN", "Infinity", 1.25):

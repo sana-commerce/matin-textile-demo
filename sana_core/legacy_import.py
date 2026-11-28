@@ -139,6 +139,46 @@ class LegacyImportRepository:
         finally:
             cur.close()
 
+    def lookup_mapping(self, connection, context: BusinessContext, *,
+                       batch_id: UUID, source_table: str, source_primary_key: str,
+                       source_payload_sha256: str) -> LegacyRecordMapping | None:
+        source_name = source_table.strip() if isinstance(source_table, str) else ""
+        source_key = str(source_primary_key).strip()
+        digest = source_payload_sha256.strip().lower() if isinstance(source_payload_sha256, str) else ""
+        if not self._CODE.fullmatch(source_name) or not source_key or len(source_key) > 160:
+            raise LegacyImportError("A valid source entity and record ID are required.")
+        if not self._SHA256.fullmatch(digest):
+            raise LegacyImportError("A valid source payload SHA-256 is required.")
+        cur = self._cursor(connection)
+        try:
+            cur.execute(
+                """SELECT status,source_system_code FROM sana_legacy_import_batch
+                   WHERE business_instance_id=%s AND id=%s FOR UPDATE""",
+                (_scope(context), str(batch_id)),
+            )
+            batch = cur.fetchone()
+            if batch is None or batch[0] != "running":
+                raise LegacyImportError("Mappings can only be read while a batch is running.")
+            cur.execute(
+                """SELECT id,target_entity,target_record_id,source_checksum
+                   FROM sana_legacy_record_map
+                   WHERE business_instance_id=%s AND source_system=%s
+                     AND source_entity=%s AND source_record_id=%s""",
+                (_scope(context), batch[1], source_name, source_key),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            stored_digest = row[3].strip() if row[3] else None
+            if stored_digest != digest:
+                raise LegacyImportError("Legacy source record changed since its earlier import.")
+            return LegacyRecordMapping(
+                UUID(str(row[0])), source_name, source_key, row[1],
+                UUID(str(row[2])), stored_digest,
+            )
+        finally:
+            cur.close()
+
     def record_mapping(self, connection, context: BusinessContext, *,
                        batch_id: UUID, source_table: str, source_primary_key: str,
                        target_table: str, target_id: UUID,

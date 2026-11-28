@@ -48,12 +48,14 @@ def main():
             OrganizationCurrency(organization_id=organization_id, currency_code="IRR"),
             OrganizationCurrency(organization_id=organization_id, currency_code="USD"),
         ])
+        db.flush()
         db.add(OrganizationFinancialSettings(
             organization_id=organization_id,
             base_currency_code="IRR",
             rounding_mode="ROUND_HALF_UP",
             updated_by=creator_id,
         ))
+        db.flush()
         rate = ExchangeRate(
             organization_id=organization_id,
             base_currency_code="USD",

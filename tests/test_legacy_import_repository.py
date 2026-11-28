@@ -1,3 +1,5 @@
+import hashlib
+import json
 import unittest
 from uuid import uuid4
 
@@ -47,6 +49,12 @@ class ExistingMappingConnection:
         self.status = status
     def cursor(self):
         return ExistingMappingCursor(self.stored_hash, self.status)
+
+
+def payload_hash(payload):
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class LegacyImportRepositoryValidationTests(unittest.TestCase):
@@ -100,7 +108,7 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
             )
 
     def test_import_retry_reuses_existing_mapping_without_calling_mapper(self):
-        digest = "a" * 64
+        digest = payload_hash({"id": 12})
         record = LegacySourceRecord("customers", "12", {"id": 12}, digest)
         mapping, created = self.repository.import_record(
             ExistingMappingConnection(digest), self.context,
@@ -111,16 +119,18 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
         self.assertEqual(mapping.source_payload_sha256, digest)
 
     def test_import_retry_rejects_staged_or_rejected_mapping(self):
-        record = LegacySourceRecord("customers", "12", {"id": 12}, "a" * 64)
+        digest = payload_hash({"id": 12})
+        record = LegacySourceRecord("customers", "12", {"id": 12}, digest)
         with self.assertRaises(LegacyImportError):
             self.repository.import_record(
-                ExistingMappingConnection("a" * 64, status="staged"), self.context,
+                ExistingMappingConnection(digest, status="staged"), self.context,
                 batch_id=uuid4(), source_record=record,
                 mapper=lambda *_args: ("sana_party", uuid4()),
             )
 
     def test_import_retry_rejects_changed_source_payload(self):
-        record = LegacySourceRecord("customers", "12", {"id": 12}, "a" * 64)
+        digest = payload_hash({"id": 12})
+        record = LegacySourceRecord("customers", "12", {"id": 12}, digest)
         with self.assertRaises(LegacyImportError):
             self.repository.import_record(
                 ExistingMappingConnection("b" * 64), self.context,

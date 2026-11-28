@@ -1,0 +1,174 @@
+"""Exercise the Python FX services against the PostgreSQL CI database."""
+from __future__ import annotations
+import os
+from datetime import date
+from uuid import uuid4
+
+import psycopg
+
+from sana_accounting.cash import CashTransaction, CashTransactionService
+from sana_accounting.fx_settlement_service import FXSettlementService
+from sana_accounting.fx_revaluation_service import FXRevaluationService
+from sana_accounting.fx_reversals import FXSettlementReversalService
+from sana_accounting.invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
+from sana_accounting.obligations import ObligationService
+from sana_accounting.posting import JournalPostingService
+
+
+def main() -> None:
+    conn = psycopg.connect(
+        host=os.getenv("PGHOST", "127.0.0.1"),
+        port=int(os.getenv("PGPORT", "5432")),
+        dbname=os.getenv("PGDATABASE", "sana_test"),
+        user=os.getenv("PGUSER", "sana"),
+        password=os.getenv("PGPASSWORD", "sana_test_password"),
+    )
+    try:
+        business, ledger, period, party = uuid4(), uuid4(), uuid4(), uuid4()
+        cash_gl, clearing, ar, ap, gain, loss, unrealized_gain, unrealized_loss = [uuid4() for _ in range(8)]
+        financial, invoice_id = uuid4(), uuid4()
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO sana_business_instance(id,code,display_name,base_currency)
+                           VALUES (%s,%s,%s,'IRR')""",
+                        (str(business), "FX-SVC-"+business.hex[:10], "FX service integration"))
+            cur.execute("""INSERT INTO sana_business_currency
+                           (business_instance_id,currency_code,is_enabled,is_base)
+                           VALUES (%s,'IRR',true,true),(%s,'USD',true,false),(%s,'EUR',true,false)""",
+                        (str(business),str(business),str(business)))
+            cur.execute("""INSERT INTO sana_ledger(id,business_instance_id,code,name,base_currency,fiscal_year_label)
+                           VALUES (%s,%s,'FX-SVC','FX service ledger','IRR','2026')""",
+                        (str(ledger),str(business)))
+            cur.execute("""INSERT INTO sana_fiscal_period(id,ledger_id,code,starts_on,ends_on)
+                           VALUES (%s,%s,'FX-SVC-2026','2026-01-01','2026-12-31')""",
+                        (str(period),str(ledger)))
+            accounts = [
+                (cash_gl,"1000","EUR Bank","asset","D",False),
+                (clearing,"1190","FX Clearing","asset","D",False),
+                (ar,"1200","Accounts Receivable","asset","D",True),
+                (ap,"2100","Accounts Payable","liability","C",True),
+                (gain,"7100","Realized FX Gain","income","C",False),
+                (loss,"8100","Realized FX Loss","expense","D",False),
+                (unrealized_gain,"7200","Unrealized FX Gain","income","C",False),
+                (unrealized_loss,"8200","Unrealized FX Loss","expense","D",False),
+            ]
+            for account_id, code, name, klass, normal, control in accounts:
+                cur.execute("""INSERT INTO sana_account(id,ledger_id,code,name,account_class,normal_balance,is_control)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                            (str(account_id),str(ledger),code,name,klass,normal,control))
+            mappings = [
+                ("fx_settlement_clearing",clearing),("accounts_receivable",ar),
+                ("accounts_payable",ap),("fx_realized_gain",gain),("fx_realized_loss",loss),
+                ("fx_unrealized_gain",unrealized_gain),("fx_unrealized_loss",unrealized_loss),
+            ]
+            for code, account_id in mappings:
+                cur.execute("""INSERT INTO sana_ledger_account_mapping(ledger_id,mapping_code,account_id)
+                               VALUES (%s,%s,%s)""",(str(ledger),code,str(account_id)))
+            cur.execute("""INSERT INTO sana_financial_account
+                           (id,ledger_id,code,title,account_kind,gl_account_id,currency)
+                           VALUES (%s,%s,'EUR-BANK','EUR Bank','bank',%s,'EUR')""",
+                        (str(financial),str(ledger),str(cash_gl)))
+            cur.execute("""INSERT INTO sana_party(id,business_instance_id,party_kind,display_name)
+                           VALUES (%s,%s,'organization','FX service customer')""",
+                        (str(party),str(business)))
+            cur.execute("""INSERT INTO sana_exchange_rate
+                           (business_instance_id,base_currency,quote_currency,rate,effective_at,
+                            source_kind,status,approved_at)
+                           VALUES (%s,'USD','IRR',42000,'2026-11-01T00:00:00Z','manual','approved',now())
+                           RETURNING id""",(str(business),))
+            usd_rate = cur.fetchone()[0]
+            cur.execute("""INSERT INTO sana_exchange_rate
+                           (business_instance_id,base_currency,quote_currency,rate,effective_at,
+                            source_kind,status,approved_at)
+                           VALUES (%s,'EUR','IRR',46000,'2026-11-01T00:00:00Z','manual','approved',now())
+                           RETURNING id""",(str(business),))
+            eur_rate = cur.fetchone()[0]
+            cur.execute("""INSERT INTO sana_exchange_rate
+                           (business_instance_id,base_currency,quote_currency,rate,effective_at,
+                            source_kind,status,approved_at)
+                           VALUES (%s,'USD','IRR',43000,'2026-11-28T00:00:00Z','manual','approved',now())
+                           RETURNING id""",(str(business),))
+            closing_rate = cur.fetchone()[0]
+
+        obligation_service = ObligationService(lambda: None)
+        adapter = InvoiceObligationAdapter(obligation_service)
+        obligation_id = adapter.create_from_invoice(InvoiceObligationSource(
+            ledger_id=ledger, party_id=party, source_module="sales", source_id=invoice_id,
+            invoice_number="FX-SVC-INV-1", status="posted", issue_date=date(2026,11,1),
+            currency="USD", total_minor=10000, base_currency="IRR", base_total_minor=4200000,
+            currency_minor_unit_digits=2, base_currency_minor_unit_digits=0,
+            exchange_rate_id=usd_rate, exchange_rate="42000", fx_rounding_mode="ROUND_HALF_UP",
+        ), connection=conn)
+
+        cash_service = CashTransactionService(lambda: None)
+        journal_service = JournalPostingService(lambda: None)
+        fx_service = FXSettlementService(lambda: None,cash_service,journal_service)
+        payment = CashTransaction(
+            ledger_id=ledger,financial_account_id=financial,counter_account_id=clearing,
+            fiscal_period_id=period,direction="I",amount_minor=4500,base_amount_minor=2070000,
+            currency="EUR",effective_date=date(2026,11,28),description="EUR receipt",
+            idempotency_key="fx-svc-cash-1",counterparty_party_id=party,
+        )
+        posted = fx_service.settle(
+            ledger_id=ledger,obligation_id=obligation_id,obligation_amount_minor=5000,
+            cash_transaction=payment,settlement_exchange_rate_id=eur_rate,
+            rounding_mode="ROUND_HALF_UP",idempotency_key="fx-svc-settle-1",connection=conn,
+        )
+        replay = fx_service.settle(
+            ledger_id=ledger,obligation_id=obligation_id,obligation_amount_minor=5000,
+            cash_transaction=payment,settlement_exchange_rate_id=eur_rate,
+            rounding_mode="ROUND_HALF_UP",idempotency_key="fx-svc-settle-1",connection=conn,
+        )
+        assert replay.settlement_id == posted.settlement_id
+        assert posted.calculation.realized_loss_minor == 30000
+
+        revaluation_service = FXRevaluationService(lambda: None,journal_service)
+        revaluation = revaluation_service.revalue(
+            ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
+            closing_rate_ids={"USD":closing_rate},rounding_mode="ROUND_HALF_UP",
+            idempotency_key="fx-svc-revalue-1",connection=conn,
+        )
+        revaluation_replay = revaluation_service.revalue(
+            ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
+            closing_rate_ids={"USD":closing_rate},rounding_mode="ROUND_HALF_UP",
+            idempotency_key="fx-svc-revalue-1",connection=conn,
+        )
+        assert revaluation_replay.run_id == revaluation.run_id
+        assert revaluation.total_unrealized_gain_minor == 50000
+
+        reversal_service = FXSettlementReversalService(lambda: None,cash_service,journal_service)
+        refund = CashTransaction(
+            ledger_id=ledger,financial_account_id=financial,counter_account_id=clearing,
+            fiscal_period_id=period,direction="O",amount_minor=4500,base_amount_minor=2070000,
+            currency="EUR",effective_date=date(2026,11,28),description="EUR refund",
+            idempotency_key="fx-svc-refund-cash-1",counterparty_party_id=party,
+        )
+        reversal = reversal_service.reverse_and_refund(
+            ledger_id=ledger,settlement_id=posted.settlement_id,obligation_amount_minor=5000,
+            refund_transaction=refund,refund_exchange_rate_id=eur_rate,
+            rounding_mode="ROUND_HALF_UP",reason="Integration refund",
+            idempotency_key="fx-svc-reversal-1",connection=conn,
+        )
+        reversal_replay = reversal_service.reverse_and_refund(
+            ledger_id=ledger,settlement_id=posted.settlement_id,obligation_amount_minor=5000,
+            refund_transaction=refund,refund_exchange_rate_id=eur_rate,
+            rounding_mode="ROUND_HALF_UP",reason="Integration refund",
+            idempotency_key="fx-svc-reversal-1",connection=conn,
+        )
+        assert reversal_replay.reversal_id == reversal.reversal_id
+
+        with conn.cursor() as cur:
+            cur.execute("""SELECT settled_minor,open_base_carrying_minor FROM sana_obligation WHERE id=%s""",
+                        (str(obligation_id),))
+            settled, open_base = cur.fetchone()
+            assert int(settled)==0 and int(open_base)==4250000, (settled,open_base)
+        conn.commit()
+        print("SANA Python FX settlement, revaluation, reversal and idempotency services passed")
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

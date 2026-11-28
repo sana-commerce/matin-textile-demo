@@ -22,11 +22,21 @@ class SettlementReversalService:
         conn = self._connection_factory()
         try:
             cur = conn.cursor()
-            cur.execute("""SELECT id FROM sana_settlement_reversal
+            cur.execute("""SELECT id,original_allocation_id,obligation_id,amount_minor,reason
+                           FROM sana_settlement_reversal
                            WHERE ledger_id=%s AND idempotency_key=%s""",
                         (str(ledger_id), idempotency_key))
             prior = cur.fetchone()
             if prior:
+                if (str(prior[1]) != str(allocation_id)
+                    or int(prior[3]) != amount_minor
+                    or str(prior[4]) != reason.strip()):
+                    raise SettlementReversalError("Idempotency key was already used for a different reversal.")
+                cur.execute("SELECT obligation_id FROM sana_settlement_allocation WHERE id=%s AND ledger_id=%s",
+                            (str(allocation_id), str(ledger_id)))
+                original = cur.fetchone()
+                if original is None or str(prior[2]) != str(original[0]):
+                    raise SettlementReversalError("Idempotency key does not match the original allocation.")
                 conn.commit()
                 return UUID(str(prior[0]))
             cur.execute("""SELECT obligation_id FROM sana_settlement_allocation

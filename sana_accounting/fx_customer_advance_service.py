@@ -288,7 +288,7 @@ class FXCustomerAdvanceService:
                             reason: str, idempotency_key: str,
                             created_by: Optional[UUID] = None,
                             connection=None) -> PostedFXAdvanceReversal:
-        self._validate_request(amount_minor,idempotency_key,95)
+        self._validate_request(amount_minor,idempotency_key,101)
         if not reason or not reason.strip():
             raise FXCustomerAdvanceServiceError("A reason is required for the reversal audit trail.")
         owns=connection is None

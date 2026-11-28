@@ -110,6 +110,15 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
             self.run_clear(conn)
         self.assertIsNone(self.cash.item)
 
+
+    def test_already_cleared_without_matching_allocation_is_rejected(self):
+        conn = self.connection(status="cleared")
+        conn.fake_cursor.rows.append((self.cash.ids[0],))
+        conn.fake_cursor.rows.append(None)
+        with self.assertRaises(ChequeClearingError):
+            self.run_clear(conn)
+        self.assertIsNone(self.cash.item)
+
     def test_payable_cannot_be_settled_by_customer_cheque_clearing(self):
         conn = self.connection(direction="payable")
         with self.assertRaises(ChequeClearingError):

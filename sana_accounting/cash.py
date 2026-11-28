@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Callable, Optional
 from uuid import UUID
 
@@ -46,10 +47,13 @@ class CashTransactionService:
         conn = self._connection_factory()
         try:
             cur = conn.cursor()
-            cur.execute("SELECT status FROM sana_ledger WHERE id=%s FOR UPDATE", (str(item.ledger_id),))
+            cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE", (str(item.ledger_id),))
             ledger = cur.fetchone()
             if ledger is None or ledger[0] != "open":
                 raise CashTransactionError("An open ledger is required.")
+            base_currency = str(ledger[1]).strip().upper()
+            if item.currency.upper() == base_currency and item.base_amount_minor != item.amount_minor:
+                raise CashTransactionError("Base-currency transactions must have equal transaction and base amounts.")
             cur.execute("""SELECT gl_account_id,currency,is_active FROM sana_financial_account
                            WHERE id=%s AND ledger_id=%s FOR UPDATE""",
                         (str(item.financial_account_id), str(item.ledger_id)))
@@ -105,7 +109,7 @@ class CashTransactionService:
             else:
                 lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment"),
                          (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description))
-            rate = str(item.base_amount_minor / item.amount_minor)
+            rate = format(Decimal(item.base_amount_minor) / Decimal(item.amount_minor), ".10f")
             for n,(account_id,debit,credit,base_debit,base_credit,memo) in enumerate(lines,1):
                 cur.execute("""INSERT INTO sana_journal_line
                     (journal_id,line_no,account_id,currency,debit_minor,credit_minor,

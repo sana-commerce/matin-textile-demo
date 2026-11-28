@@ -106,7 +106,7 @@ class FXControlReconciliationTests(unittest.TestCase):
         codes = {item.code for item in report.discrepancies}
         self.assertIn("MISSING_CONTROL_ACCOUNT_MAPPING", codes)
         self.assertIn("MISSING_FX_CARRYING_SNAPSHOT", codes)
-        self.assertIn("LATER_ACTIVITY_BLOCKS_HISTORICAL_RECONSTRUCTION", codes)
+        self.assertIn("SETTLEMENT_ACTIVITY_AFTER_CUTOFF", codes)
         self.assertIn("NATIVE_CURRENCY_CONTROL_MISMATCH", codes)
         self.assertIn("BASE_CARRYING_VALUE_MISMATCH", codes)
         self.assertTrue(all(item.severity == "blocking" for item in report.discrepancies))

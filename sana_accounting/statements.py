@@ -213,10 +213,12 @@ class PartyStatementService:
                            FROM sana_cheque_event e
                            JOIN sana_cheque c ON c.id=e.cheque_id
                            WHERE c.ledger_id=%s
-                             AND (e.related_party_id=%s OR c.issuer_party_id=%s
+                             AND (e.related_party_id=%s OR e.from_holder_party_id=%s
+                                  OR e.to_holder_party_id=%s OR c.issuer_party_id=%s
                                   OR c.received_from_party_id=%s)
                            ORDER BY e.event_at,e.id""",
-                        (str(ledger_id), str(party_id), str(party_id), str(party_id)))
+                        (str(ledger_id), str(party_id), str(party_id), str(party_id),
+                         str(party_id), str(party_id)))
             for row in cur.fetchall():
                 event_id, event_type, at, amount, curr, notes, cheque_id = row
                 curr = str(curr).strip().upper()

@@ -25,6 +25,7 @@ DECLARE
     obligation_ledger UUID;
     obligation_settled NUMERIC(20,0);
     obligation_amount NUMERIC(20,0);
+    obligation_status VARCHAR(20);
     already_reversed NUMERIC(20,0);
 BEGIN
     SELECT ledger_id, obligation_id, allocated_minor
@@ -46,13 +47,16 @@ BEGIN
         RAISE EXCEPTION 'Cumulative reversals exceed original allocation';
     END IF;
 
-    SELECT ledger_id, settled_minor, amount_minor
-      INTO obligation_ledger, obligation_settled, obligation_amount
+    SELECT ledger_id, settled_minor, amount_minor, status
+      INTO obligation_ledger, obligation_settled, obligation_amount, obligation_status
       FROM sana_obligation
      WHERE id=NEW.obligation_id
      FOR UPDATE;
     IF NOT FOUND OR obligation_ledger <> NEW.ledger_id THEN
         RAISE EXCEPTION 'Reversal obligation does not belong to ledger';
+    END IF;
+    IF obligation_status = 'cancelled' THEN
+        RAISE EXCEPTION 'A cancelled obligation cannot be settlement-reversed';
     END IF;
     IF obligation_settled < NEW.amount_minor THEN
         RAISE EXCEPTION 'Reversal exceeds currently settled obligation balance';

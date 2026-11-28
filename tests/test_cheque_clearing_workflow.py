@@ -41,9 +41,11 @@ class FakeCash:
 class FakeSettlements:
     def __init__(self):
         self.kwargs = None
+        self.calls = []
 
     def allocate_cash(self, **kwargs):
         self.kwargs = kwargs
+        self.calls.append(kwargs)
         return uuid4()
 
 
@@ -95,6 +97,63 @@ class ChequeClearingWorkflowTests(unittest.TestCase):
         self.assertEqual(self.treasury.kwargs["event_type"], "cleared")
         self.assertEqual(self.treasury.kwargs["reference_no"], str(cash_id))
 
+
+    def test_split_clearing_allocates_one_bank_receipt_across_two_invoices(self):
+        invoice_a, invoice_b = uuid4(), uuid4()
+        conn = FakeConnection([
+            (self.ledger,), ("open", "IRR"),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (self.ledger, self.received_from, "receivable", "IRR", 7000, 0, "open", "IRR", 7000),
+            (self.ledger, self.received_from, "receivable", "IRR", 5000, 0, "open", "IRR", 5000),
+        ])
+        result = self.workflow.clear_deposited_cheque_split(
+            cheque_id=self.cheque, bank_financial_account_id=self.bank_account,
+            receivables_control_account_id=self.counter_account, fiscal_period_id=self.period,
+            allocations=((invoice_a, 6000, "split:a"), (invoice_b, 4000, "split:b")),
+            base_amount_minor=10000, effective_date=date(2026, 11, 29),
+            cash_idempotency_key="split-cash:1", connection=conn, created_by=self.actor,
+        )
+        self.assertEqual(result[0:2], self.cash.ids)
+        self.assertEqual(len(result[2]), 2)
+        self.assertEqual(self.cash.item.amount_minor, 10000)
+        self.assertEqual(self.cash.item.counter_account_id, self.counter_account)
+        self.assertEqual(len(self.settlements.calls), 2)
+        self.assertEqual([x["allocated_minor"] for x in self.settlements.calls], [6000, 4000])
+        self.assertTrue(all(x["cash_transaction_id"] == self.cash.ids[0] for x in self.settlements.calls))
+        self.assertEqual(self.treasury.kwargs["event_type"], "cleared")
+
+    def test_split_clearing_rejects_unallocated_residual_before_cash_posting(self):
+        invoice_a = uuid4()
+        conn = FakeConnection([
+            (self.ledger,), ("open", "IRR"),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+        ])
+        with self.assertRaises(ChequeClearingError):
+            self.workflow.clear_deposited_cheque_split(
+                cheque_id=self.cheque, bank_financial_account_id=self.bank_account,
+                receivables_control_account_id=self.counter_account, fiscal_period_id=self.period,
+                allocations=((invoice_a, 7500, "split:partial"),),
+                base_amount_minor=10000, effective_date=date(2026, 11, 29),
+                cash_idempotency_key="split-cash:partial", connection=conn,
+            )
+        self.assertIsNone(self.cash.item)
+
+    def test_split_clearing_rejects_invoice_for_another_customer(self):
+        invoice_a = uuid4()
+        conn = FakeConnection([
+            (self.ledger,), ("open", "IRR"),
+            (self.ledger, 10000, "IRR", "deposited", "bank", self.received_from, self.bank_account),
+            (self.ledger, uuid4(), "receivable", "IRR", 10000, 0, "open", "IRR", 10000),
+        ])
+        with self.assertRaises(ChequeClearingError):
+            self.workflow.clear_deposited_cheque_split(
+                cheque_id=self.cheque, bank_financial_account_id=self.bank_account,
+                receivables_control_account_id=self.counter_account, fiscal_period_id=self.period,
+                allocations=((invoice_a, 10000, "split:wrong-party"),),
+                base_amount_minor=10000, effective_date=date(2026, 11, 29),
+                cash_idempotency_key="split-cash:wrong-party", connection=conn,
+            )
+        self.assertIsNone(self.cash.item)
 
     def test_partial_allocation_is_rejected_before_cash_posting(self):
         conn = self.connection()

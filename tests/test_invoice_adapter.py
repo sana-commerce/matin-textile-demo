@@ -20,7 +20,7 @@ class InvoiceObligationAdapterTests(unittest.TestCase):
 
     def test_sales_invoice_maps_to_receivable(self):
         class FakeObligations:
-            def create(self, item):
+            def create(self, item, *, connection=None):
                 self.item = item
                 return item.document_id
         fake = FakeObligations()

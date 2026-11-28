@@ -354,28 +354,45 @@ CREATE TRIGGER sana_purchase_invoice_immutable BEFORE UPDATE ON sana_purchase_in
 
 CREATE OR REPLACE FUNCTION sana_reject_posted_invoice_line_mutation()
 RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE invoice_status VARCHAR(16); invoice_id UUID; scope_id UUID;
+DECLARE
+  old_status VARCHAR(16);
+  new_status VARCHAR(16);
 BEGIN
-  invoice_id := COALESCE(NEW.invoice_id,OLD.invoice_id);
-  scope_id := COALESCE(NEW.business_instance_id,OLD.business_instance_id);
-  SELECT status INTO invoice_status FROM sana_sales_invoice
-   WHERE business_instance_id=scope_id AND id=invoice_id;
-  IF invoice_status IS NULL THEN
-    SELECT status INTO invoice_status FROM sana_purchase_invoice
-     WHERE business_instance_id=scope_id AND id=invoice_id;
+  IF TG_OP <> 'INSERT' THEN
+    IF TG_TABLE_NAME='sana_sales_invoice_line' THEN
+      SELECT status INTO old_status FROM sana_sales_invoice
+       WHERE business_instance_id=OLD.business_instance_id AND id=OLD.invoice_id;
+    ELSE
+      SELECT status INTO old_status FROM sana_purchase_invoice
+       WHERE business_instance_id=OLD.business_instance_id AND id=OLD.invoice_id;
+    END IF;
+    IF old_status='posted' THEN
+      RAISE EXCEPTION 'Lines of a posted invoice are immutable';
+    END IF;
   END IF;
-  IF invoice_status='posted' THEN
-    RAISE EXCEPTION 'Lines of a posted invoice are immutable';
+
+  IF TG_OP <> 'DELETE' THEN
+    IF TG_TABLE_NAME='sana_sales_invoice_line' THEN
+      SELECT status INTO new_status FROM sana_sales_invoice
+       WHERE business_instance_id=NEW.business_instance_id AND id=NEW.invoice_id;
+    ELSE
+      SELECT status INTO new_status FROM sana_purchase_invoice
+       WHERE business_instance_id=NEW.business_instance_id AND id=NEW.invoice_id;
+    END IF;
+    IF new_status='posted' THEN
+      RAISE EXCEPTION 'Lines cannot be added to or changed on a posted invoice';
+    END IF;
   END IF;
+
   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END;
 $$;
 DROP TRIGGER IF EXISTS sana_sales_invoice_line_immutable ON sana_sales_invoice_line;
-CREATE TRIGGER sana_sales_invoice_line_immutable BEFORE UPDATE OR DELETE ON sana_sales_invoice_line
+CREATE TRIGGER sana_sales_invoice_line_immutable BEFORE INSERT OR UPDATE OR DELETE ON sana_sales_invoice_line
  FOR EACH ROW EXECUTE FUNCTION sana_reject_posted_invoice_line_mutation();
 DROP TRIGGER IF EXISTS sana_purchase_invoice_line_immutable ON sana_purchase_invoice_line;
-CREATE TRIGGER sana_purchase_invoice_line_immutable BEFORE UPDATE OR DELETE ON sana_purchase_invoice_line
+CREATE TRIGGER sana_purchase_invoice_line_immutable BEFORE INSERT OR UPDATE OR DELETE ON sana_purchase_invoice_line
  FOR EACH ROW EXECUTE FUNCTION sana_reject_posted_invoice_line_mutation();
 
 -- document_id in sana_obligation remains source-neutral because sales and purchase

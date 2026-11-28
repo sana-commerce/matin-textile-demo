@@ -108,20 +108,20 @@ class JournalPostingService:
                                FROM sana_journal_line WHERE journal_id=%s ORDER BY line_no""",
                             (str(existing[0]),))
                 actual_lines = cur.fetchall()
-                expected_lines = sorted((
+                expected_lines = [
                     str(line.account_id),
                     str(line.party_id) if line.party_id else None,
                     str(line.organization_unit_id) if line.organization_unit_id else None,
                     line.currency.upper(), line.debit_minor, line.credit_minor,
                     line.base_debit_minor, line.base_credit_minor,
                     Decimal(str(line.exchange_rate)), line.memo,
-                ) for line in lines)
-                normalized_actual = sorted((
+                ) for line in lines]
+                normalized_actual = [
                     str(row[0]), str(row[1]) if row[1] else None,
                     str(row[2]) if row[2] else None, str(row[3]).strip().upper(),
                     int(row[4]), int(row[5]), int(row[6]), int(row[7]),
                     Decimal(str(row[8])), row[9],
-                ) for row in actual_lines)
+                ) for row in actual_lines]
                 if normalized_actual != expected_lines:
                     raise PostingError("Idempotency key was already used for different journal lines.")
                 if owns_connection:

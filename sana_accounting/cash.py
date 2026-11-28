@@ -101,11 +101,19 @@ class CashTransactionService:
                     raise CashTransactionError("Idempotency key was already used for a different cash transaction.")
                 if existing[1] is None:
                     raise CashTransactionError("Existing transaction has no journal; reconcile it manually.")
+                cur.execute("SELECT description FROM sana_journal WHERE id=%s", (str(existing[1]),))
+                journal = cur.fetchone()
+                if journal is None or journal[0] != item.description:
+                    raise CashTransactionError("Idempotency key does not match the original transaction description.")
                 cur.execute("""SELECT 1 FROM sana_journal_line
                                WHERE journal_id=%s AND account_id=%s""",
                             (str(existing[1]), str(item.counter_account_id)))
                 if cur.fetchone() is None:
                     raise CashTransactionError("Idempotency key does not match the original counter-account.")
+                cur.execute("""SELECT COALESCE(SUM(base_debit_minor),0)
+                               FROM sana_journal_line WHERE journal_id=%s""", (str(existing[1]),))
+                if int(cur.fetchone()[0]) != item.base_amount_minor:
+                    raise CashTransactionError("Idempotency key does not match the original base-currency amount.")
                 conn.commit()
                 return UUID(str(existing[0])), UUID(str(existing[1]))
             cur.execute("""SELECT id FROM sana_fiscal_period

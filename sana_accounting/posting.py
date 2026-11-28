@@ -40,6 +40,12 @@ def validate_lines(lines: Sequence[JournalLine]) -> None:
                   line.base_debit_minor, line.base_credit_minor)
         if any(type(value) is not int or value < 0 for value in values):
             raise PostingError(f"Line {index}: amounts must be non-negative integers.")
+        try:
+            rate = Decimal(str(line.exchange_rate))
+        except Exception:
+            raise PostingError(f"Line {index}: exchange rate must be a valid decimal.") from None
+        if not rate.is_finite() or rate <= 0:
+            raise PostingError(f"Line {index}: exchange rate must be positive and finite.")
         if (line.debit_minor > 0) == (line.credit_minor > 0):
             raise PostingError(f"Line {index}: specify exactly one transaction-currency side.")
         if (line.base_debit_minor > 0) == (line.base_credit_minor > 0):

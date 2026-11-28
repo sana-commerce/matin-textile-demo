@@ -214,7 +214,7 @@ class InvoicePostingService:
                     created_by=created_by, connection=connection,
                 )
                 return PostedInvoice(invoice_id, obligation, journal, number, total,
-                                     currency_code, source_module)                                     UUID(str(journal_row[0])), number, total,
+                                     currency_code, source_module)
                                      currency_code, source_module)
 
             cur.execute(

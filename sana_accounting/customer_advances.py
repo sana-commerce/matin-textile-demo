@@ -183,15 +183,16 @@ class CustomerAdvanceService:
                 (ledger_id,party_id,cash_transaction_id,receipt_journal_id,currency,
                  amount_minor,base_currency,amount_base_minor,
                  effective_date,idempotency_key,created_by,exchange_rate_id,
-                 exchange_rate,rounding_mode,currency_minor_unit_digits,base_currency_minor_unit_digits)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                 exchange_rate,rounding_mode,currency_minor_unit_digits,base_currency_minor_unit_digits,
+                 open_base_carrying_minor)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 RETURNING id""",
                 (str(item.ledger_id),str(item.party_id),str(cash_id),str(journal_id),
                  item.currency.upper(),item.amount_minor,
                  base_currency,item.base_amount_minor,item.effective_date,
                  item.idempotency_key,str(item.created_by) if item.created_by else None,
                  str(rate_id) if rate_id else None,format(rate,".12f"),item.rounding_mode,
-                 currency_digits,base_digits))
+                 currency_digits,base_digits,item.base_amount_minor))
             row = cur.fetchone()
             if row is None:
                 raise CustomerAdvanceError("Customer advance subledger record could not be created.")

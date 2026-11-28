@@ -79,6 +79,11 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_customer_advance_integration.sql
+      - name: Run PostgreSQL customer advance application tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_customer_advance_application_integration.sql
       - name: Run PostgreSQL legacy import control tests
         env:
           PGPASSWORD: sana_test_password

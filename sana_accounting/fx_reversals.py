@@ -75,13 +75,15 @@ class FXSettlementReversalService:
                 expected=(str(settlement_id),str(refund_transaction.currency).upper(),
                           refund_transaction.amount_minor,refund_transaction.effective_date,
                           str(refund_exchange_rate_id) if refund_exchange_rate_id else None,
-                          obligation_amount_minor,reason.strip(),rounding_mode)
+                          obligation_amount_minor,reason.strip(),rounding_mode,
+                          refund_transaction.base_amount_minor)
                 cur.execute("""SELECT original_fx_settlement_id,refund_currency,refund_amount_minor,
-                                      effective_date,refund_exchange_rate_id,obligation_amount_minor,reason,rounding_mode
+                                      effective_date,refund_exchange_rate_id,obligation_amount_minor,reason,rounding_mode,
+                                      refund_base_minor
                                FROM sana_fx_settlement_reversal WHERE id=%s""",(str(prior[0]),))
                 row=cur.fetchone()
                 actual=(str(row[0]),str(row[1]).strip().upper(),int(row[2]),row[3],
-                        str(row[4]) if row[4] else None,int(row[5]),str(row[6]),row[7])
+                        str(row[4]) if row[4] else None,int(row[5]),str(row[6]),row[7],int(row[8]))
                 if actual!=expected:
                     raise FXReversalError("Idempotency key was already used for a different FX reversal.")
                 cur.execute("""SELECT financial_account_id,direction,amount_minor,currency,effective_date,
@@ -101,6 +103,13 @@ class FXSettlementReversalService:
                     str(stored_cash[10]) if stored_cash[10] else None) if stored_cash else None
                 if actual_cash!=expected_cash:
                     raise FXReversalError("Idempotency key does not match the original refund cash snapshot.")
+                if int(prior[10])!=refund_transaction.base_amount_minor:
+                    raise FXReversalError("Idempotency key does not match the original refund base-currency amount.")
+                cur.execute("SELECT DISTINCT exchange_rate FROM sana_journal_line WHERE journal_id=%s",
+                            (str(prior[5]),))
+                stored_refund_rates={Decimal(str(row[0])) for row in cur.fetchall()}
+                if stored_refund_rates!={Decimal(str(prior[15]))}:
+                    raise FXReversalError("Stored refund journal rate differs from its approved FX snapshot.")
                 cur.execute("SELECT description,fiscal_period_id FROM sana_journal WHERE id=%s",
                             (str(prior[5]),))
                 refund_header=cur.fetchone()

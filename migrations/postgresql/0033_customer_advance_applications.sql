@@ -38,6 +38,7 @@ DECLARE
   v_journal_status VARCHAR(16); v_journal_ledger UUID;
   v_journal_source_type VARCHAR(60); v_journal_source_id UUID;
   v_period UUID; v_journal_date DATE; v_line_count INTEGER; v_period_status VARCHAR(16);
+  v_period_start DATE; v_period_end DATE;
 BEGIN
   SELECT status,base_currency INTO v_ledger_status,v_base
     FROM sana_ledger WHERE id=NEW.ledger_id FOR UPDATE;
@@ -86,13 +87,17 @@ BEGIN
     INTO v_journal_status,v_journal_ledger,v_journal_source_type,
          v_journal_source_id,v_period,v_journal_date
     FROM sana_journal WHERE id=NEW.journal_id FOR KEY SHARE;
-  SELECT status INTO v_period_status FROM sana_fiscal_period
-    WHERE id=v_period AND ledger_id=NEW.ledger_id FOR KEY SHARE;
+  SELECT status,starts_on,ends_on INTO v_period_status,v_period_start,v_period_end
+    FROM sana_fiscal_period WHERE id=v_period AND ledger_id=NEW.ledger_id FOR KEY SHARE;
   SELECT COUNT(*) INTO v_line_count FROM sana_journal_line WHERE journal_id=NEW.journal_id;
-  IF v_journal_status<>'posted' OR v_journal_ledger<>NEW.ledger_id
-     OR v_journal_source_type<>'customer_advance_application'
-     OR v_journal_source_id<>NEW.id OR v_journal_date<>NEW.effective_date
-     OR v_period_status<>'open' OR v_line_count<>2 THEN
+  IF v_journal_status IS DISTINCT FROM 'posted'
+     OR v_journal_ledger IS DISTINCT FROM NEW.ledger_id
+     OR v_journal_source_type IS DISTINCT FROM 'customer_advance_application'
+     OR v_journal_source_id IS DISTINCT FROM NEW.id
+     OR v_journal_date IS DISTINCT FROM NEW.effective_date
+     OR v_period_status IS DISTINCT FROM 'open'
+     OR NEW.effective_date NOT BETWEEN v_period_start AND v_period_end
+     OR v_line_count<>2 THEN
     RAISE EXCEPTION 'Application must reference its posted journal';
   END IF;
   IF NOT EXISTS (

@@ -68,6 +68,14 @@ class CustomerAdvanceService:
         conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(item.fiscal_period_id),str(item.ledger_id)))
+            period = cur.fetchone()
+            if period is None or period[0] != "open":
+                raise CustomerAdvanceError("An open fiscal period in this ledger is required.")
+            if not (period[1] <= item.effective_date <= period[2]):
+                raise CustomerAdvanceError("Receipt date is outside the selected fiscal period.")
             cur.execute("SELECT status,base_currency,business_instance_id FROM sana_ledger WHERE id=%s FOR UPDATE",
                         (str(item.ledger_id),))
             ledger = cur.fetchone()

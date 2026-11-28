@@ -10,7 +10,7 @@ from sana_accounting.obligations import ObligationError
 class InvoiceObligationAdapterTests(unittest.TestCase):
     def source(self, **changes):
         values = dict(
-            ledger_id=uuid4(), business_instance_id=uuid4(), party_id=uuid4(),
+            ledger_id=uuid4(), party_id=uuid4(),
             source_module="sales", source_id=uuid4(), invoice_number="S-1001",
             status="posted", issue_date=date(2026, 11, 28), currency="irr",
             total_minor=125000, due_date=date(2026, 12, 28),

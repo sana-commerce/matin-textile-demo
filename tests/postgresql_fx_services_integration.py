@@ -375,6 +375,47 @@ def main() -> None:
             cur.execute("SELECT COUNT(*) FROM sana_cash_transaction WHERE ledger_id=%s",(str(ledger),))
             assert int(cur.fetchone()[0])==cash_count_after_advance_receipts, "FX advance applications and reversals must not create cash movements"
 
+        # Revalue all open items, including both customer advances, in one run.
+        # At 42,000 IRR/USD, the first advance produces a liability FX gain and
+        # the second produces a liability FX loss.
+        advance_revaluation = revaluation_service.revalue(
+            ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
+            closing_rate_ids={"USD":usd_rate},rounding_mode="ROUND_HALF_UP",
+            idempotency_key="fx-svc-revalue-with-advances",connection=conn,
+        )
+        assert advance_revaluation.item_count==3, advance_revaluation
+        assert advance_revaluation.total_unrealized_gain_minor==60000, advance_revaluation
+        assert advance_revaluation.total_unrealized_loss_minor==15000, advance_revaluation
+        advance_revaluation_replay = revaluation_service.revalue(
+            ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
+            closing_rate_ids={"USD":usd_rate},rounding_mode="ROUND_HALF_UP",
+            idempotency_key="fx-svc-revalue-with-advances",connection=conn,
+        )
+        assert advance_revaluation_replay.run_id==advance_revaluation.run_id
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(advance_id),))
+            assert int(cur.fetchone()[0])==2_520_000
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(second_advance_id),))
+            assert int(cur.fetchone()[0])==630_000
+
+        advance_revaluation_reversal = revaluation_reversal_service.reverse(
+            ledger_id=ledger,original_run_id=advance_revaluation.run_id,
+            fiscal_period_id=period,reversal_date=date(2026,11,28),
+            reason="Reverse combined open-item and customer advance valuation",
+            idempotency_key="fx-svc-revalue-with-advances-reversal",connection=conn,
+        )
+        assert not advance_revaluation_reversal.already_reversed
+        assert advance_revaluation_reversal.item_count==3
+        with conn.cursor() as cur:
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(advance_id),))
+            assert int(cur.fetchone()[0])==2_580_000
+            cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
+                        (str(second_advance_id),))
+            assert int(cur.fetchone()[0])==615_000
+
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),
             connection=conn,

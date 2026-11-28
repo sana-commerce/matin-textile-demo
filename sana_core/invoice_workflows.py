@@ -359,7 +359,12 @@ class InvoicePostingService:
                         invoice_number=number, status="posted", issue_date=issue_date,
                         currency=currency_code, total_minor=total, due_date=due_date,
                         description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
-                    ),
+                    base_currency=base_code, base_total_minor=base_amounts.total_minor,
+                        currency_minor_unit_digits=int(currency_digits),
+                        base_currency_minor_unit_digits=int(base_digits),
+                        exchange_rate_id=fx_rate_id, exchange_rate=rate_text,
+                        fx_rounding_mode=rounding_name,
+                ),
                     connection=connection,
                 )
                 journal = self._journals.post(
@@ -422,7 +427,12 @@ class InvoicePostingService:
                     invoice_number=number, status="posted", issue_date=issue_date,
                     currency=currency_code, total_minor=total, due_date=due_date,
                     description=f"{'Sales' if source_module == 'sales' else 'Purchase'} invoice {number}",
-                ),
+                base_currency=base_code, base_total_minor=base_amounts.total_minor,
+                        currency_minor_unit_digits=int(currency_digits),
+                        base_currency_minor_unit_digits=int(base_digits),
+                        exchange_rate_id=fx_rate_id, exchange_rate=rate_text,
+                        fx_rounding_mode=rounding_name,
+            ),
                 connection=connection,
             )
             journal = self._journals.post(

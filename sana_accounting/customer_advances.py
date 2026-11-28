@@ -106,6 +106,8 @@ class CustomerAdvanceService:
                 currency_digits,base_digits = int(fx_row[0]),int(fx_row[1])
                 rate = Decimal(str(fx_row[3]))
                 rate_id = item.exchange_rate_id
+                if item.exchange_rate is not None and Decimal(str(item.exchange_rate)) != rate:
+                    raise CustomerAdvanceError("Supplied exchange rate differs from the approved rate ID.")
                 try:
                     expected_base = convert_minor_units(
                         item.amount_minor,currency_digits,base_digits,rate,

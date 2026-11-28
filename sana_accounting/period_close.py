@@ -16,6 +16,7 @@ from uuid import UUID
 from .fx_reconciliation import (
     FXControlReconciliationReport,
     FXControlReconciliationService,
+    build_fx_discrepancy_report,
 )
 
 
@@ -108,21 +109,7 @@ class FiscalPeriodCloseService:
                 as_of_date=period[2], connection=conn,
             )
             if not report.passed:
-                diagnostics = {
-                    "missing_mappings": list(report.missing_mappings),
-                    "missing_base_snapshots": report.missing_base_snapshots,
-                    "later_activity_blockers": list(report.later_activity_blockers),
-                    "currency_differences": [
-                        {"direction": x.direction, "currency": x.currency,
-                         "difference_minor": x.difference_minor}
-                        for x in report.currency_checks if x.difference_minor
-                    ],
-                    "base_differences": [
-                        {"direction": x.direction, "currency": x.base_currency,
-                         "difference_minor": x.difference_minor}
-                        for x in report.base_checks if x.difference_minor
-                    ],
-                }
+                diagnostics = asdict(build_fx_discrepancy_report(report))
                 raise FiscalPeriodCloseError(
                     "Fiscal-period close blocked by reconciliation: " +
                     json.dumps(diagnostics, ensure_ascii=False, sort_keys=True)

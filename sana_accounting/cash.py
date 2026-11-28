@@ -71,13 +71,41 @@ class CashTransactionService:
                         (str(item.counter_account_id), str(item.ledger_id)))
             if cur.fetchone() is None:
                 raise CashTransactionError("Counter-account must be active in this ledger.")
-            cur.execute("""SELECT id,journal_id FROM sana_cash_transaction
+            if item.counterparty_party_id:
+                cur.execute("""SELECT 1 FROM sana_party p
+                               JOIN sana_ledger l ON l.business_instance_id=p.business_instance_id
+                               WHERE p.id=%s AND l.id=%s AND p.is_active=true""",
+                            (str(item.counterparty_party_id), str(item.ledger_id)))
+                if cur.fetchone() is None:
+                    raise CashTransactionError("Counterparty must be active and belong to this business instance.")
+            cur.execute("""SELECT id,journal_id,financial_account_id,direction,amount_minor,currency,effective_date,
+                                  counterparty_party_id,source_module,source_type,source_id,memo
+                           FROM sana_cash_transaction
                            WHERE ledger_id=%s AND idempotency_key=%s""",
                         (str(item.ledger_id), item.idempotency_key))
             existing = cur.fetchone()
             if existing:
+                same = (str(existing[2]) == str(item.financial_account_id)
+                        and existing[3] == item.direction
+                        and int(existing[4]) == item.amount_minor
+                        and str(existing[5]).strip().upper() == item.currency.upper()
+                        and existing[6] == item.effective_date
+                        and (str(existing[7]) if existing[7] else None) ==
+                            (str(item.counterparty_party_id) if item.counterparty_party_id else None)
+                        and str(existing[8]) == item.source_module
+                        and existing[9] == item.source_type
+                        and (str(existing[10]) if existing[10] else None) ==
+                            (str(item.source_id) if item.source_id else None)
+                        and existing[11] == item.memo)
+                if not same:
+                    raise CashTransactionError("Idempotency key was already used for a different cash transaction.")
                 if existing[1] is None:
                     raise CashTransactionError("Existing transaction has no journal; reconcile it manually.")
+                cur.execute("""SELECT 1 FROM sana_journal_line
+                               WHERE journal_id=%s AND account_id=%s""",
+                            (str(existing[1]), str(item.counter_account_id)))
+                if cur.fetchone() is None:
+                    raise CashTransactionError("Idempotency key does not match the original counter-account.")
                 conn.commit()
                 return UUID(str(existing[0])), UUID(str(existing[1]))
             cur.execute("""SELECT id FROM sana_fiscal_period

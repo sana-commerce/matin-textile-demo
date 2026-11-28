@@ -88,6 +88,12 @@ class LegacyImportRepository:
                        batch_id: UUID, validation_report: Mapping[str, Any]) -> None:
         if not isinstance(validation_report, Mapping):
             raise LegacyImportError("Validation report must be an object.")
+        if validation_report.get("ready_for_mapping_design") is not True:
+            raise LegacyImportError("A clean dry-run report is required before validation.")
+        if validation_report.get("warnings") not in ([], ()):
+            raise LegacyImportError("A dry-run report with warnings cannot be validated.")
+        if validation_report.get("missing_tables") not in ([], ()):
+            raise LegacyImportError("A source with missing required tables cannot be validated.")
         try:
             payload = json.dumps(dict(validation_report), ensure_ascii=False, sort_keys=True)
         except (TypeError, ValueError):

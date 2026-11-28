@@ -1,0 +1,120 @@
+import unittest
+from datetime import date
+from uuid import uuid4
+
+from sana_accounting.account_mappings import AccountMappingError
+from sana_accounting.customer_advances import (
+    CustomerAdvanceError, CustomerAdvanceReceipt, CustomerAdvanceService,
+)
+
+
+class Cursor:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.current = None
+        self.statements = []
+
+    def execute(self, sql, params=None):
+        self.statements.append((sql, params))
+        self.current = self.rows.pop(0) if self.rows else None
+
+    def fetchone(self):
+        return self.current
+
+
+class Connection:
+    def __init__(self, rows):
+        self.cur = Cursor(rows)
+        self.committed = False
+        self.rolled_back = False
+    def cursor(self): return self.cur
+    def commit(self): self.committed = True
+    def rollback(self): self.rolled_back = True
+    def close(self): pass
+
+
+class Mapping:
+    def __init__(self, account=None, error=None):
+        self.account, self.error = account or uuid4(), error
+    def get_mapping(self, **kwargs):
+        if self.error: raise self.error
+        self.request = kwargs
+        return self.account
+
+
+class Cash:
+    def __init__(self, result=None):
+        self.result = result or (uuid4(), uuid4())
+        self.item = None
+    def record(self, item, connection=None):
+        self.item = item
+        return self.result
+
+
+class CustomerAdvanceTests(unittest.TestCase):
+    def setUp(self):
+        self.ledger, self.party, self.bank, self.period = uuid4(), uuid4(), uuid4(), uuid4()
+        self.receipt = CustomerAdvanceReceipt(
+            ledger_id=self.ledger, party_id=self.party,
+            financial_account_id=self.bank, fiscal_period_id=self.period,
+            amount_minor=10000, base_amount_minor=10000, currency="IRR",
+            effective_date=date(2026, 11, 29), idempotency_key="advance:one",
+            description="Customer advance receipt",
+        )
+
+    def test_receipt_posts_to_mapped_liability_and_persists_party_subledger(self):
+        advance_id, cash_id, journal_id = uuid4(), uuid4(), uuid4()
+        conn = Connection([
+            ("open", "IRR", uuid4()), (uuid4(), True), None, (advance_id,),
+        ])
+        mapping, cash = Mapping(), Cash((cash_id, journal_id))
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, mapping)
+        result = service.receive(self.receipt, connection=conn)
+        self.assertEqual(result, (advance_id, cash_id))
+        self.assertEqual(cash.item.counter_account_id, mapping.account)
+        self.assertEqual(cash.item.counterparty_party_id, self.party)
+        self.assertEqual(cash.item.direction, "I")
+        self.assertEqual(cash.item.source_type, "customer_advance_receipt")
+        self.assertEqual(mapping.request["mapping_code"], "customer_advances")
+        insert = next(params for sql, params in conn.cur.statements
+                      if "INSERT INTO sana_customer_advance" in sql)
+        self.assertEqual(insert[1], str(self.party))
+        self.assertEqual(insert[2], str(cash_id))
+        self.assertEqual(insert[3], str(journal_id))
+        self.assertEqual(insert[6], self.receipt.amount_minor)
+        self.assertFalse(conn.committed)
+
+    def test_missing_liability_mapping_fails_closed_before_cash_receipt(self):
+        conn = Connection([("open", "IRR", uuid4()), (uuid4(), True), None])
+        cash = Cash()
+        service = CustomerAdvanceService(
+            lambda: self.fail("caller connection required"), cash,
+            Mapping(error=AccountMappingError("missing")),
+        )
+        with self.assertRaises(AccountMappingError):
+            service.receive(self.receipt, connection=conn)
+        self.assertIsNone(cash.item)
+
+    def test_idempotent_replay_does_not_create_second_cash_receipt(self):
+        advance_id, cash_id = uuid4(), uuid4()
+        prior = (advance_id, cash_id, uuid4(), self.party, 10000, "IRR", self.receipt.effective_date)
+        conn = Connection([("open", "IRR", uuid4()), (uuid4(), True), prior])
+        cash = Cash()
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, Mapping())
+        self.assertEqual(service.receive(self.receipt, connection=conn), (advance_id, cash_id))
+        self.assertIsNone(cash.item)
+
+    def test_idempotency_key_reserves_prefix_space_for_cash_record(self):
+        long_item = CustomerAdvanceReceipt(
+            ledger_id=self.ledger, party_id=self.party, financial_account_id=self.bank,
+            fiscal_period_id=self.period, amount_minor=1, base_amount_minor=1,
+            currency="IRR", effective_date=self.receipt.effective_date,
+            idempotency_key="x" * 113, description="Advance",
+        )
+        service = CustomerAdvanceService(lambda: self.fail("validation before connection"), Cash(), Mapping())
+        with self.assertRaises(CustomerAdvanceError):
+            service.receive(long_item)
+
+
+if __name__ == "__main__":
+    unittest.main()

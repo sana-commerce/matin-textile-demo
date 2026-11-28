@@ -246,6 +246,7 @@ class ChequeTreasuryService:
     def change_custody(self, *, cheque_id: UUID, new_holder_type: str,
                        new_holder_party_id: Optional[UUID] = None,
                        event_type: str = "custody_transfer",
+                       bank_financial_account_id: Optional[UUID] = None,
                        reference_no: Optional[str] = None,
                        notes: Optional[str] = None,
                        actor_user_id: Optional[UUID] = None, connection=None) -> None:
@@ -272,6 +273,22 @@ class ChequeTreasuryService:
             if cheque is None:
                 raise TreasuryError("Cheque does not exist.")
             ledger_id, amount, currency, old_status, old_type, old_party = cheque
+            if event_type == "deposited":
+                if bank_financial_account_id is None:
+                    raise TreasuryError("A bank financial account is required when depositing a cheque.")
+                cur.execute(
+                    """SELECT currency FROM sana_financial_account
+                       WHERE id=%s AND ledger_id=%s AND account_kind='bank'
+                         AND is_active=true FOR UPDATE""",
+                    (str(bank_financial_account_id), str(ledger_id)),
+                )
+                bank_account = cur.fetchone()
+                if bank_account is None:
+                    raise TreasuryError("Deposit account must be an active bank account in the same ledger.")
+                if str(bank_account[0]).strip().upper() != str(currency).strip().upper():
+                    raise TreasuryError("Cheque currency must match the deposit bank account.")
+            elif bank_financial_account_id is not None:
+                raise TreasuryError("A bank account can only be supplied for the deposit transition.")
             if old_status not in allowed[event_type][0]:
                 raise TreasuryError(f"Cannot apply {event_type} to a cheque in {old_status} state.")
             new_status = {
@@ -281,11 +298,19 @@ class ChequeTreasuryService:
                 "bounced": "bounced", "cancelled": "cancelled",
             }[event_type]
             cur.execute("SELECT set_config('sana.treasury_transition','on',true)")
-            cur.execute("""UPDATE sana_cheque SET status=%s,current_holder_type=%s,
-                           current_holder_party_id=%s WHERE id=%s""",
-                        (new_status, new_holder_type,
-                         str(new_holder_party_id) if new_holder_party_id else None,
-                         str(cheque_id)))
+            if event_type == "deposited":
+                cur.execute("""UPDATE sana_cheque SET status=%s,current_holder_type=%s,
+                               current_holder_party_id=%s,deposit_financial_account_id=%s
+                               WHERE id=%s""",
+                            (new_status, new_holder_type,
+                             str(new_holder_party_id) if new_holder_party_id else None,
+                             str(bank_financial_account_id), str(cheque_id)))
+            else:
+                cur.execute("""UPDATE sana_cheque SET status=%s,current_holder_type=%s,
+                               current_holder_party_id=%s WHERE id=%s""",
+                            (new_status, new_holder_type,
+                             str(new_holder_party_id) if new_holder_party_id else None,
+                             str(cheque_id)))
             cur.execute(
                 """INSERT INTO sana_cheque_event
                    (cheque_id,event_type,from_holder_type,from_holder_party_id,

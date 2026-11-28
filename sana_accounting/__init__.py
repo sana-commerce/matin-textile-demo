@@ -11,6 +11,7 @@ from .settlement_workflow import SettlementWorkflow
 from .statements import PartyStatement, PartyStatementError, PartyStatementService, StatementEntry
 from .database import DatabaseConfigurationError, connection_factory, connect_postgres
 from .account_mappings import AccountMappingError, LedgerAccountMappingService
+from .invoice_journal_builder import InvoiceAmounts, InvoiceJournalBuilder, InvoiceJournalBuildError
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -23,4 +24,5 @@ __all__ = [
     "PartyStatement", "PartyStatementError", "PartyStatementService", "StatementEntry",
     "DatabaseConfigurationError", "connection_factory", "connect_postgres",
     "AccountMappingError", "LedgerAccountMappingService",
+    "InvoiceAmounts", "InvoiceJournalBuilder", "InvoiceJournalBuildError",
 ]

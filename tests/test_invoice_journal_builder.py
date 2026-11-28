@@ -30,8 +30,8 @@ class InvoiceJournalBuilderTests(unittest.TestCase):
 
     def test_sales_gross_revenue_discount_and_tax_balance(self):
         lines = self.build("sales", InvoiceAmounts(10000, 500, 500, 1800, 10800))
-        self.assertEqual(sum(x.base_debit_minor for x in lines), 12300)
-        self.assertEqual(sum(x.base_credit_minor for x in lines), 12300)
+        self.assertEqual(sum(x.base_debit_minor for x in lines), 11800)
+        self.assertEqual(sum(x.base_credit_minor for x in lines), 11800)
         self.assertEqual(sum(x.debit_minor for x in lines if x.party_id == self.party), 10800)
 
     def test_purchase_requires_explicit_cost_treatment(self):

@@ -25,8 +25,9 @@ class RecordingConnection:
 
 
 class ExistingMappingCursor:
-    def __init__(self, stored_hash):
+    def __init__(self, stored_hash, status="imported"):
         self.stored_hash = stored_hash
+        self.status = status
         self.query = ""
     def execute(self, query, _params=None):
         self.query = query
@@ -34,17 +35,18 @@ class ExistingMappingCursor:
         if "SELECT status,source_system_code" in self.query:
             return ("running", "matin_sqlite")
         if "SELECT id,target_entity,target_record_id,source_checksum" in self.query:
-            return (uuid4(), "sana_party", uuid4(), self.stored_hash, "imported")
+            return (uuid4(), "sana_party", uuid4(), self.stored_hash, self.status)
         raise AssertionError("Unexpected query.")
     def close(self):
         pass
 
 
 class ExistingMappingConnection:
-    def __init__(self, stored_hash):
+    def __init__(self, stored_hash, status="imported"):
         self.stored_hash = stored_hash
+        self.status = status
     def cursor(self):
-        return ExistingMappingCursor(self.stored_hash)
+        return ExistingMappingCursor(self.stored_hash, self.status)
 
 
 class LegacyImportRepositoryValidationTests(unittest.TestCase):
@@ -107,6 +109,15 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
         )
         self.assertFalse(created)
         self.assertEqual(mapping.source_payload_sha256, digest)
+
+    def test_import_retry_rejects_staged_or_rejected_mapping(self):
+        record = LegacySourceRecord("customers", "12", {"id": 12}, "a" * 64)
+        with self.assertRaises(LegacyImportError):
+            self.repository.import_record(
+                ExistingMappingConnection("a" * 64, status="staged"), self.context,
+                batch_id=uuid4(), source_record=record,
+                mapper=lambda *_args: ("sana_party", uuid4()),
+            )
 
     def test_import_retry_rejects_changed_source_payload(self):
         record = LegacySourceRecord("customers", "12", {"id": 12}, "a" * 64)

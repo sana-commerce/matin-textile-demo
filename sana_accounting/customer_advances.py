@@ -205,9 +205,13 @@ class CustomerAdvanceService:
                     raise CustomerAdvanceError("Application idempotency key was used for different data.")
                 if owns: conn.commit()
                 return UUID(str(prior[0])), UUID(str(prior[1]))
-            cur.execute("""SELECT COALESCE(SUM(amount_minor),0)
-                           FROM sana_customer_advance_application WHERE advance_id=%s""",
-                        (str(advance_id),))
+            cur.execute("""SELECT COALESCE(SUM(app.amount_minor),0)
+                                  - COALESCE((SELECT SUM(r.amount_minor)
+                                    FROM sana_customer_advance_application_reversal r
+                                    JOIN sana_customer_advance_application a2 ON a2.id=r.application_id
+                                    WHERE a2.advance_id=%s),0)
+                           FROM sana_customer_advance_application app WHERE app.advance_id=%s""",
+                        (str(advance_id), str(advance_id)))
             available = int(advance[3]) - int(cur.fetchone()[0])
             open_amount = int(obligation[3]) - int(obligation[4])
             if amount_minor > available or amount_minor > open_amount:
@@ -253,6 +257,115 @@ class CustomerAdvanceService:
         finally:
             if owns: conn.close()
 
+
+    def reverse_application(self, *, ledger_id: UUID, application_id: UUID,
+                            amount_minor: int, fiscal_period_id: UUID,
+                            effective_date: date, journal_no: int,
+                            reason: str, idempotency_key: str,
+                            created_by: Optional[UUID] = None,
+                            connection=None) -> tuple[UUID, UUID]:
+        """Reverse an advance application through an immutable compensating journal."""
+        if self._journals is None:
+            raise CustomerAdvanceError("A journal posting service is required.")
+        if type(amount_minor) is not int or amount_minor <= 0:
+            raise CustomerAdvanceError("Reversal amount must be a positive integer.")
+        if not reason or not reason.strip():
+            raise CustomerAdvanceError("A reason is required for the reversal audit trail.")
+        if not idempotency_key or len(idempotency_key) > 95:
+            raise CustomerAdvanceError("Reversal idempotency key must be 1–95 characters.")
+        owns = connection is None
+        conn = connection if connection is not None else self._connection_factory()
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT status,starts_on,ends_on FROM sana_fiscal_period
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(fiscal_period_id), str(ledger_id)))
+            period = cur.fetchone()
+            if period is None or period[0] != "open":
+                raise CustomerAdvanceError("An open fiscal period in this ledger is required.")
+            if not (period[1] <= effective_date <= period[2]):
+                raise CustomerAdvanceError("Reversal date is outside the selected fiscal period.")
+            cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE",
+                        (str(ledger_id),))
+            ledger = cur.fetchone()
+            if ledger is None or ledger[0] != "open":
+                raise CustomerAdvanceError("An open ledger is required.")
+            base = str(ledger[1]).strip().upper()
+
+            cur.execute("""SELECT id,journal_id,application_id,amount_minor,effective_date,reason
+                           FROM sana_customer_advance_application_reversal
+                           WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
+                        (str(ledger_id), idempotency_key))
+            prior = cur.fetchone()
+            if prior:
+                expected = (str(application_id), amount_minor, effective_date, reason.strip())
+                actual = (str(prior[2]), int(prior[3]), prior[4], str(prior[5]))
+                if actual != expected:
+                    raise CustomerAdvanceError("Reversal idempotency key was used for different data.")
+                if owns: conn.commit()
+                return UUID(str(prior[0])), UUID(str(prior[1]))
+
+            cur.execute("""SELECT advance_id,obligation_id,party_id,currency,amount_minor,base_amount_minor
+                           FROM sana_customer_advance_application
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(application_id), str(ledger_id)))
+            application = cur.fetchone()
+            if application is None:
+                raise CustomerAdvanceError("Original customer advance application was not found.")
+            advance_id, obligation_id, party_id = (UUID(str(application[0])),
+                UUID(str(application[1])), UUID(str(application[2])))
+            currency = str(application[3]).strip().upper()
+            original_amount, original_base = int(application[4]), int(application[5])
+            if currency != base or original_base != original_amount:
+                raise CustomerAdvanceError("Only base-currency advance applications can be reversed in this workflow.")
+            cur.execute("""SELECT COALESCE(SUM(amount_minor),0)
+                           FROM sana_customer_advance_application_reversal
+                           WHERE application_id=%s""", (str(application_id),))
+            already_reversed = int(cur.fetchone()[0])
+            if already_reversed + amount_minor > original_amount:
+                raise CustomerAdvanceError("Cumulative reversals exceed the original application.")
+            mappings = self._mappings.get_required_mappings(
+                ledger_id=ledger_id, mapping_codes=("customer_advances", "accounts_receivable"),
+                connection=conn)
+            cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
+                        (str(ledger_id),))
+            if journal_no != int(cur.fetchone()[0]):
+                raise CustomerAdvanceError("Journal number is stale; retry with the next ledger number.")
+            reversal_id = uuid4()
+            lines = (
+                JournalLine(account_id=mappings["accounts_receivable"], party_id=party_id,
+                            currency=currency, debit_minor=amount_minor,
+                            base_debit_minor=amount_minor, memo="Restore customer receivable from advance reversal"),
+                JournalLine(account_id=mappings["customer_advances"], party_id=party_id,
+                            currency=currency, credit_minor=amount_minor,
+                            base_credit_minor=amount_minor, memo="Restore customer advance liability"),
+            )
+            journal_id = self._journals.post(
+                ledger_id=ledger_id, fiscal_period_id=fiscal_period_id,
+                journal_no=journal_no, journal_date=effective_date,
+                source_module="accounting", source_type="customer_advance_application_reversal",
+                source_id=reversal_id, description="Reverse customer advance application",
+                lines=lines, idempotency_key="advance-apply-reverse:"+idempotency_key,
+                created_by=created_by, connection=conn)
+            cur.execute("""INSERT INTO sana_customer_advance_application_reversal
+                (id,ledger_id,application_id,advance_id,obligation_id,party_id,journal_id,
+                 currency,amount_minor,base_amount_minor,effective_date,reason,idempotency_key,created_by)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (str(reversal_id),str(ledger_id),str(application_id),str(advance_id),
+                 str(obligation_id),str(party_id),str(journal_id),currency,amount_minor,
+                 amount_minor,effective_date,reason.strip(),idempotency_key,
+                 str(created_by) if created_by else None))
+            row = cur.fetchone()
+            if row is None:
+                raise CustomerAdvanceError("Advance application reversal could not be persisted.")
+            if owns: conn.commit()
+            return UUID(str(row[0])), journal_id
+        except Exception:
+            if owns: conn.rollback()
+            raise
+        finally:
+            if owns: conn.close()
+
     def get_open_balance(self, *, ledger_id: UUID, party_id: UUID,
                          currency: str, connection=None) -> int:
         owns = connection is None
@@ -262,9 +375,13 @@ class CustomerAdvanceService:
             cur.execute("""SELECT
                              COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance
                                WHERE ledger_id=%s AND party_id=%s AND currency=%s),0)
-                             - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_application
-                               WHERE ledger_id=%s AND party_id=%s AND currency=%s),0)""",
+                             - COALESCE((SELECT SUM(app.amount_minor) FROM sana_customer_advance_application app
+                               WHERE app.ledger_id=%s AND app.party_id=%s AND app.currency=%s),0)
+                             + COALESCE((SELECT SUM(rev.amount_minor)
+                               FROM sana_customer_advance_application_reversal rev
+                               WHERE rev.ledger_id=%s AND rev.party_id=%s AND rev.currency=%s),0)""",
                         (str(ledger_id),str(party_id),currency.upper(),
+                         str(ledger_id),str(party_id),currency.upper(),
                          str(ledger_id),str(party_id),currency.upper()))
             value = int(cur.fetchone()[0])
             if owns:

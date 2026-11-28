@@ -10,6 +10,7 @@ from .reversals import SettlementReversalError, SettlementReversalService
 from .settlement_workflow import SettlementWorkflow
 from .statements import PartyStatement, PartyStatementError, PartyStatementService, StatementEntry
 from .database import DatabaseConfigurationError, connection_factory, connect_postgres
+from .account_mappings import AccountMappingError, LedgerAccountMappingService
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -21,4 +22,5 @@ __all__ = [
     "SettlementReversalError", "SettlementReversalService", "SettlementWorkflow",
     "PartyStatement", "PartyStatementError", "PartyStatementService", "StatementEntry",
     "DatabaseConfigurationError", "connection_factory", "connect_postgres",
+    "AccountMappingError", "LedgerAccountMappingService",
 ]

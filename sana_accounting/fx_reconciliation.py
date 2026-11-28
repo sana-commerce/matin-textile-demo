@@ -214,7 +214,7 @@ class FXControlReconciliationService:
             cur.execute(
                 """SELECT 'customer_advance',ca.currency,
                           SUM(ca.amount_minor-COALESCE(app.applied_minor,0)+COALESCE(rev.reversed_minor,0)),
-                          SUM(ca.amount_base_minor-COALESCE(app.applied_base_minor,0)+COALESCE(rev.reversed_base_minor,0)),
+                          SUM(ca.open_base_carrying_minor),
                           COUNT(*)
                    FROM sana_customer_advance ca
                    LEFT JOIN LATERAL (

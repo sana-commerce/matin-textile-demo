@@ -97,7 +97,7 @@ def build_fx_control_reconciliation(
     for direction, currency, debit_minus_credit, base_debit_minus_credit in ledger_rows:
         direction = str(direction)
         currency = str(currency).strip().upper()
-        if direction not in ("receivable", "payable") or len(currency) != 3:
+        if direction not in ("receivable", "payable", "customer_advance") or len(currency) != 3:
             raise FXControlReconciliationError("Invalid control-account direction or currency.")
         signed = int(debit_minus_credit)
         normalized = signed if direction == "receivable" else -signed

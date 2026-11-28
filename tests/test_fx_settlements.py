@@ -5,9 +5,9 @@ from sana_accounting.fx_settlements import FXSettlementError, calculate_open_ite
 class FXSettlementTests(unittest.TestCase):
     def test_partial_foreign_payment_receivable_gain(self):
         r = calculate_realized_fx(direction="receivable", obligation_currency="USD",
-            settlement_currency="EUR", base_currency="IRR", obligation_outstanding_minor=10000,
-            obligation_settlement_minor=2500, carrying_base_outstanding_minor=420000000,
-            settlement_amount_minor=2400, obligation_minor_digits=2, settlement_minor_digits=2,
+            settlement_currency="EUR", base_currency="IRR", obligation_outstanding_minor=1000000,
+            obligation_settlement_minor=250000, carrying_base_outstanding_minor=420000000,
+            settlement_amount_minor=240000, obligation_minor_digits=2, settlement_minor_digits=2,
             base_minor_digits=0, obligation_base_rate="42000", settlement_base_rate=Decimal("46000"),
             rounding="half_up")
         self.assertEqual((r.carrying_base_minor, r.settlement_base_minor), (105000000, 110400000))
@@ -15,9 +15,9 @@ class FXSettlementTests(unittest.TestCase):
 
     def test_payable_payment_more_expensive_is_loss(self):
         r = calculate_realized_fx(direction="payable", obligation_currency="USD",
-            settlement_currency="EUR", base_currency="IRR", obligation_outstanding_minor=10000,
-            obligation_settlement_minor=10000, carrying_base_outstanding_minor=420000000,
-            settlement_amount_minor=9500, obligation_minor_digits=2, settlement_minor_digits=2,
+            settlement_currency="EUR", base_currency="IRR", obligation_outstanding_minor=1000000,
+            obligation_settlement_minor=1000000, carrying_base_outstanding_minor=420000000,
+            settlement_amount_minor=950000, obligation_minor_digits=2, settlement_minor_digits=2,
             base_minor_digits=0, obligation_base_rate="42000", settlement_base_rate="46000",
             rounding="half_up")
         self.assertEqual(r.settlement_base_minor, 437000000)
@@ -27,13 +27,13 @@ class FXSettlementTests(unittest.TestCase):
         r = calculate_realized_fx(direction="payable", obligation_currency="USD",
             settlement_currency="USD", base_currency="IRR", obligation_outstanding_minor=10000,
             obligation_settlement_minor=10000, carrying_base_outstanding_minor=420000000,
-            settlement_amount_minor=10000, obligation_minor_digits=2, settlement_minor_digits=2,
+            settlement_amount_minor=1000000, obligation_minor_digits=2, settlement_minor_digits=2,
             base_minor_digits=0, obligation_base_rate="42000", settlement_base_rate="40000",
             rounding="half_up")
         self.assertEqual(r.realized_gain_minor, 20000000)
 
     def test_receivable_revaluation_gain_and_payable_revaluation_loss(self):
-        args = dict(obligation_currency="USD", base_currency="IRR", outstanding_minor=10000,
+        args = dict(obligation_currency="USD", base_currency="IRR", outstanding_minor=1000000,
             carrying_base_minor=420000000, obligation_minor_digits=2, base_minor_digits=0,
             closing_base_rate="45000", rounding="half_up")
         rec = calculate_open_item_revaluation(direction="receivable", **args)

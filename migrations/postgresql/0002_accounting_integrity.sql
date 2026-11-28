@@ -8,15 +8,20 @@ DECLARE
     journal_status VARCHAR(16);
     debit_total NUMERIC(30,0);
     credit_total NUMERIC(30,0);
+    line_count BIGINT;
 BEGIN
-    target_id := COALESCE(NEW.id, NEW.journal_id, OLD.id, OLD.journal_id);
+    IF TG_TABLE_NAME = 'sana_journal' THEN
+        target_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+    ELSE
+        target_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.journal_id ELSE NEW.journal_id END;
+    END IF;
     SELECT status INTO journal_status FROM sana_journal WHERE id = target_id;
     IF journal_status = 'posted' THEN
-        SELECT COALESCE(SUM(base_debit_minor),0), COALESCE(SUM(base_credit_minor),0)
-          INTO debit_total, credit_total
+        SELECT COALESCE(SUM(base_debit_minor),0),
+               COALESCE(SUM(base_credit_minor),0), COUNT(*)
+          INTO debit_total, credit_total, line_count
           FROM sana_journal_line WHERE journal_id = target_id;
-        IF debit_total = 0 OR debit_total <> credit_total OR
-           (SELECT COUNT(*) FROM sana_journal_line WHERE journal_id=target_id) < 2 THEN
+        IF line_count < 2 OR debit_total = 0 OR debit_total <> credit_total THEN
             RAISE EXCEPTION 'Posted journal % must have at least two lines and balanced non-zero base totals', target_id;
         END IF;
     END IF;
@@ -69,7 +74,7 @@ END;
 $$;
 
 DROP TRIGGER IF EXISTS sana_journal_line_immutable ON sana_journal_line;
-CREATE TRIGGER sana_journal_line_immutable BEFORE UPDATE OR DELETE ON sana_journal_line
+CREATE TRIGGER sana_journal_line_immutable BEFORE INSERT OR UPDATE OR DELETE ON sana_journal_line
 FOR EACH ROW EXECUTE FUNCTION sana_protect_posted_journal_line();
 
 COMMIT;

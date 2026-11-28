@@ -304,11 +304,11 @@ CREATE TABLE IF NOT EXISTS sana_purchase_invoice_line (
 
 -- Inventory movements are an append-only stock ledger. Corrections use compensating movements.
 CREATE OR REPLACE FUNCTION sana_reject_stock_movement_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'Stock movements are immutable; record a compensating movement';
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_stock_movement_no_update ON sana_stock_movement;
 CREATE TRIGGER sana_stock_movement_no_update BEFORE UPDATE OR DELETE ON sana_stock_movement
  FOR EACH ROW EXECUTE FUNCTION sana_reject_stock_movement_mutation();

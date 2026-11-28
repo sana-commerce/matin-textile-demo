@@ -405,10 +405,10 @@ class InventoryRepository:
             if cur.fetchone() is None:
                 raise TradeRepositoryError("Reservation product was not found.")
             cur.execute(
-                """UPDATE sana_stock_reservation SET status=%s,updated_at=now()
+                """UPDATE sana_stock_reservation SET status=%s,status_reason=%s,updated_at=now()
                    WHERE business_instance_id=%s AND id=%s AND status='active'
                    RETURNING id""",
-                (new_status, scope, str(reservation_id)))
+                (new_status, reason, scope, str(reservation_id)))
             changed = cur.fetchone()
             if changed is None:
                 cur.execute(
@@ -475,9 +475,9 @@ class InventoryRepository:
             cur.execute(f"SAVEPOINT {savepoint}")
             try:
                 cur.execute(
-                    """UPDATE sana_stock_reservation SET status='fulfilled',updated_at=now()
+                    """UPDATE sana_stock_reservation SET status='fulfilled',status_reason=%s,updated_at=now()
                        WHERE business_instance_id=%s AND id=%s AND status='active'""",
-                    (scope, str(reservation_id)))
+                    (reason, scope, str(reservation_id)))
                 movement_id = self.record_physical_movement(
                     connection, context, product_id=UUID(str(reservation[0])),
                     variant_id=UUID(str(reservation[1])) if reservation[1] else None,

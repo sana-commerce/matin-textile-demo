@@ -203,6 +203,16 @@ class CustomerAdvanceService:
                 actual = (str(prior[2]), str(prior[3]), int(prior[4]), prior[5])
                 if actual != expected:
                     raise CustomerAdvanceError("Application idempotency key was used for different data.")
+                cur.execute("""SELECT status,ledger_id,source_type,source_id,fiscal_period_id,journal_date
+                               FROM sana_journal WHERE id=%s""",(str(prior[1]),))
+                header=cur.fetchone()
+                if (header is None or header[0]!="posted" or str(header[1])!=str(ledger_id)
+                    or header[2]!="customer_advance_application" or str(header[3])!=str(prior[0])
+                    or str(header[4])!=str(fiscal_period_id) or header[5]!=effective_date):
+                    raise CustomerAdvanceError("Stored application journal does not match the original request snapshot.")
+                cur.execute("SELECT COUNT(*) FROM sana_journal_line WHERE journal_id=%s",(str(prior[1]),))
+                if int(cur.fetchone()[0])!=2:
+                    raise CustomerAdvanceError("Stored application journal is incomplete.")
                 if owns: conn.commit()
                 return UUID(str(prior[0])), UUID(str(prior[1]))
             cur.execute("""SELECT COALESCE(SUM(app.amount_minor),0)
@@ -302,6 +312,16 @@ class CustomerAdvanceService:
                 actual = (str(prior[2]), int(prior[3]), prior[4], str(prior[5]))
                 if actual != expected:
                     raise CustomerAdvanceError("Reversal idempotency key was used for different data.")
+                cur.execute("""SELECT status,ledger_id,source_type,source_id,fiscal_period_id,journal_date
+                               FROM sana_journal WHERE id=%s""",(str(prior[1]),))
+                header=cur.fetchone()
+                if (header is None or header[0]!="posted" or str(header[1])!=str(ledger_id)
+                    or header[2]!="customer_advance_application_reversal" or str(header[3])!=str(prior[0])
+                    or str(header[4])!=str(fiscal_period_id) or header[5]!=effective_date):
+                    raise CustomerAdvanceError("Stored reversal journal does not match the original request snapshot.")
+                cur.execute("SELECT COUNT(*) FROM sana_journal_line WHERE journal_id=%s",(str(prior[1]),))
+                if int(cur.fetchone()[0])!=2:
+                    raise CustomerAdvanceError("Stored reversal journal is incomplete.")
                 if owns: conn.commit()
                 return UUID(str(prior[0])), UUID(str(prior[1]))
 

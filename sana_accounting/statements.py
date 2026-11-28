@@ -69,6 +69,27 @@ def _as_date(value: object) -> date:
     raise PartyStatementError("Database returned an invalid event date.")
 
 
+
+def _cash_balance_delta(direction: str, amount_minor: int, allocated_minor: int,
+                        status: str, source_type: Optional[str]) -> int:
+    """Return only the unallocated advance effect; allocations/reversals post separately."""
+    if status != "confirmed" or source_type == "settlement_refund":
+        return 0
+    unallocated = max(0, int(amount_minor) - int(allocated_minor))
+    if direction == "I":
+        return -unallocated
+    if direction == "O":
+        return unallocated
+    raise PartyStatementError("Database returned an invalid cash direction.")
+
+
+def _sort_stamp(value: object) -> str:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return datetime.combine(value, datetime.min.time()).isoformat()
+    return str(value)
+
 def _assemble(ledger_id: UUID, party_id: UUID, start_date: Optional[date],
               end_date: Optional[date], events: list[_Event]) -> PartyStatement:
     if start_date and end_date and end_date < start_date:
@@ -143,7 +164,7 @@ class PartyStatementService:
                 detail = f"{label}: {description}"
                 if doc_no:
                     detail += f" ({doc_no})"
-                events.append(_Event(str(cur_id), _as_date(issued), "0", 
+                events.append(_Event(str(cur_id), _as_date(issued), _sort_stamp(issued), 
                     "obligation_created", detail, curr, amount, delta,
                     "obligation", UUID(str(cur_id))))
 
@@ -161,7 +182,7 @@ class PartyStatementService:
                     continue
                 amount = int(amount)
                 delta = -amount if direction == "receivable" else amount
-                events.append(_Event(str(alloc_id), _as_date(at), str(at),
+                events.append(_Event(str(alloc_id), _as_date(at), _sort_stamp(at),
                     "settlement_allocated", f"Settlement allocated: {desc}",
                     curr, amount, delta, "settlement_allocation", UUID(str(alloc_id))))
 
@@ -179,7 +200,7 @@ class PartyStatementService:
                     continue
                 amount = int(amount)
                 delta = amount if direction == "receivable" else -amount
-                events.append(_Event(str(reversal_id), _as_date(at), str(at),
+                events.append(_Event(str(reversal_id), _as_date(at), _sort_stamp(at),
                     "settlement_reversed", f"Settlement reversed: {desc}",
                     curr, amount, delta, "settlement_reversal", UUID(str(reversal_id))))
 
@@ -213,12 +234,10 @@ class PartyStatementService:
                 # account. Allocated cash is reflected by the settlement event.
                 # A settlement refund is paired with a reversal event, so it
                 # must not create a second advance/credit balance.
-                delta = 0
-                if status == "confirmed" and source_type != "settlement_refund":
-                    delta = -unallocated if direction == "I" else unallocated
+                delta = _cash_balance_delta(direction, amount, allocated, status, source_type)
                 if unallocated:
                     label += f" · unallocated {unallocated}"
-                events.append(_Event(str(cash_id), _as_date(at), "1",
+                events.append(_Event(str(cash_id), _as_date(at), _sort_stamp(at),
                     "cash_movement", f"{label}: {memo or ''}".strip(),
                     curr, amount, delta, "cash_transaction", UUID(str(cash_id)),
                     delta == 0))
@@ -242,7 +261,7 @@ class PartyStatementService:
                 curr = str(curr).strip().upper()
                 if currency_filter and curr != currency_filter:
                     continue
-                events.append(_Event(str(event_id), _as_date(at), str(at),
+                events.append(_Event(str(event_id), _as_date(at), _sort_stamp(at),
                     "cheque_" + str(event_type),
                     f"Cheque custody: {event_type} · {notes or ''}".strip(),
                     curr, int(amount or 0), 0, "cheque", UUID(str(cheque_id)), True))
@@ -259,7 +278,7 @@ class PartyStatementService:
                 curr = str(curr).strip().upper()
                 if currency_filter and curr != currency_filter:
                     continue
-                events.append(_Event(str(alloc_id), _as_date(at), str(at),
+                events.append(_Event(str(alloc_id), _as_date(at), _sort_stamp(at),
                     "cheque_earmarked",
                     f"Cheque earmarked (not settled): {desc}", curr,
                     int(amount), 0, "cheque_allocation", UUID(str(alloc_id)), True))

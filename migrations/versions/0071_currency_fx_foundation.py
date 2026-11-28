@@ -161,9 +161,75 @@ def upgrade():
         FOR EACH ROW EXECUTE FUNCTION sana_protect_approved_exchange_rate();
     """)
 
+    op.execute("""
+        CREATE OR REPLACE FUNCTION sana_validate_org_financial_settings()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+          IF TG_OP = 'DELETE' THEN
+            IF EXISTS (
+              SELECT 1 FROM journal_entries
+              WHERE organization_id = OLD.organization_id AND status = 'posted'
+            ) THEN
+              RAISE EXCEPTION 'Base-currency settings cannot be deleted after posting begins';
+            END IF;
+            RETURN OLD;
+          END IF;
+          IF NOT EXISTS (
+            SELECT 1 FROM organization_currencies
+            WHERE organization_id = NEW.organization_id
+              AND currency_code = NEW.base_currency_code
+              AND is_enabled IS TRUE
+          ) THEN
+            RAISE EXCEPTION 'The organization base currency must be explicitly enabled';
+          END IF;
+          IF TG_OP = 'UPDATE'
+             AND NEW.base_currency_code IS DISTINCT FROM OLD.base_currency_code
+             AND EXISTS (
+               SELECT 1 FROM journal_entries
+               WHERE organization_id = OLD.organization_id AND status = 'posted'
+             ) THEN
+            RAISE EXCEPTION 'Base currency cannot be changed after posting begins';
+          END IF;
+          RETURN NEW;
+        END;
+        $;
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_org_financial_settings_guard
+        BEFORE INSERT OR UPDATE OR DELETE ON organization_financial_settings
+        FOR EACH ROW EXECUTE FUNCTION sana_validate_org_financial_settings();
+    """)
+    op.execute("""
+        CREATE OR REPLACE FUNCTION sana_protect_enabled_base_currency()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM organization_financial_settings
+            WHERE organization_id = OLD.organization_id
+              AND base_currency_code = OLD.currency_code
+          ) AND (TG_OP = 'DELETE' OR NEW.is_enabled IS FALSE) THEN
+            RAISE EXCEPTION 'The active base currency cannot be disabled or removed';
+          END IF;
+          IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+          END IF;
+          RETURN NEW;
+        END;
+        $;
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_org_currency_base_protection
+        BEFORE UPDATE OR DELETE ON organization_currencies
+        FOR EACH ROW EXECUTE FUNCTION sana_protect_enabled_base_currency();
+    """)
+
 
 def downgrade():
     op.execute("DROP TRIGGER IF EXISTS trg_exchange_rate_immutable ON exchange_rates")
+    op.execute("DROP TRIGGER IF EXISTS trg_org_currency_base_protection ON organization_currencies")
+    op.execute("DROP FUNCTION IF EXISTS sana_protect_enabled_base_currency()")
+    op.execute("DROP TRIGGER IF EXISTS trg_org_financial_settings_guard ON organization_financial_settings")
+    op.execute("DROP FUNCTION IF EXISTS sana_validate_org_financial_settings()")
     op.execute("DROP FUNCTION IF EXISTS sana_protect_approved_exchange_rate()")
     op.drop_index("ix_exchange_rate_org_pair_effective", table_name="exchange_rates")
     op.drop_table("exchange_rates")

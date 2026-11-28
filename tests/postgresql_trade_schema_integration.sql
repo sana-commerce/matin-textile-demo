@@ -62,6 +62,32 @@ BEGIN
   IF v_available <> 120.500 THEN
     RAISE EXCEPTION 'Available stock view did not match unreserved physical stock';
   END IF;
+  INSERT INTO sana_stock_reservation
+    (business_instance_id,product_id,warehouse_id,quantity,unit_code,
+     source_module,source_type,source_id,idempotency_key)
+  VALUES (v_business,v_product,v_warehouse,25,'m','sales','sales_order',
+          gen_random_uuid(),'ci-reserve-'||gen_random_uuid());
+  IF (SELECT COUNT(*) FROM sana_stock_reservation_event
+       WHERE business_instance_id=v_business AND event_type='created') <> 1 THEN
+    RAISE EXCEPTION 'Reservation creation event was not captured';
+  END IF;
+  UPDATE sana_stock_reservation SET status='released',updated_at=now()
+   WHERE business_instance_id=v_business AND product_id=v_product;
+  IF (SELECT COUNT(*) FROM sana_stock_reservation_event
+       WHERE business_instance_id=v_business AND event_type='released') <> 1 THEN
+    RAISE EXCEPTION 'Reservation release event was not captured';
+  END IF;
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_stock_reservation SET status='fulfilled'
+     WHERE business_instance_id=v_business AND product_id=v_product;
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Terminal reservation status transition was not blocked';
+  END IF;
+
   v_blocked := false;
   BEGIN
     UPDATE sana_stock_movement SET reason='illegal overwrite'

@@ -27,7 +27,7 @@ def source_db():
       );
       CREATE TABLE invoices(
         id INTEGER PRIMARY KEY, order_id INTEGER UNIQUE REFERENCES orders(id),
-        total INTEGER NOT NULL
+        total INTEGER NOT NULL, currency TEXT NOT NULL DEFAULT 'TOMAN'
       );
       CREATE TABLE payments(
         id INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id),
@@ -38,7 +38,7 @@ def source_db():
       INSERT INTO orders VALUES (1,1);
       INSERT INTO rolls VALUES (1,25.5,'available');
       INSERT INTO order_items VALUES (1,1,1,1,5.5,100);
-      INSERT INTO invoices VALUES (1,1,100);
+      INSERT INTO invoices(id,order_id,total,currency) VALUES (1,1,100,'TOMAN');
       INSERT INTO payments VALUES (1,1,40,'cleared');
     """)
     return conn
@@ -62,6 +62,27 @@ class LegacyImportInspectorTests(unittest.TestCase):
         self.assertTrue(conn.in_transaction)
         self.assertIn("portal_accounts", report.missing_tables)
         conn.close()
+
+    def test_financial_totals_are_never_combined_across_currencies(self):
+        conn = source_db()
+        conn.executescript("""
+          INSERT INTO customers VALUES (2,'Second Customer');
+          INSERT INTO orders VALUES (2,2);
+          INSERT INTO order_items VALUES (2,2,1,NULL,2,200);
+          INSERT INTO invoices(id,order_id,total,currency) VALUES (2,2,200,'USD');
+          INSERT INTO payments VALUES (2,2,25,'cleared');
+        """)
+        report = inspect_legacy_sqlite(conn)
+        self.assertEqual(
+            report.financial.invoice_totals_by_currency,
+            (("TOMAN", 1, 100), ("USD", 1, 200)),
+        )
+        self.assertEqual(
+            report.financial.payment_totals_by_currency,
+            (("TOMAN", 1, 40), ("USD", 1, 25)),
+        )
+        conn.close()
+
 
     def test_detects_invoice_and_order_item_mismatch(self):
         conn = source_db()

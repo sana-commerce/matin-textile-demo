@@ -217,11 +217,12 @@ class PartyStatementService:
                            LEFT JOIN (
                                SELECT cash_transaction_id,SUM(allocated_minor) AS allocated_minor
                                FROM sana_settlement_allocation
+                               WHERE ledger_id=%s
                                GROUP BY cash_transaction_id
                            ) a ON a.cash_transaction_id=c.id
                            WHERE c.ledger_id=%s AND c.counterparty_party_id=%s
                            ORDER BY c.effective_date,c.id""",
-                        (str(ledger_id), str(party_id)))
+                        (str(ledger_id), str(ledger_id), str(party_id)))
             for row in cur.fetchall():
                 cash_id, direction, amount, curr, at, memo, status, source_type, allocated = row
                 curr = str(curr).strip().upper()

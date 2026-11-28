@@ -263,6 +263,9 @@ BEGIN
   IF NOT FOUND OR v_ledger_status<>'open' THEN
     RAISE EXCEPTION 'FX advance reversal requires an open ledger';
   END IF;
+  PERFORM 1 FROM sana_customer_advance
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FX advance reversal receipt is missing'; END IF;
   SELECT ledger_id,advance_id,obligation_id,party_id,currency,amount_minor,
          advance_base_released_minor,receivable_base_settled_minor,
          realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode

@@ -96,6 +96,52 @@ class CustomerAdvanceTests(unittest.TestCase):
         self.assertEqual(insert[5], self.receipt.amount_minor)
         self.assertFalse(conn.committed)
 
+    def test_foreign_currency_receipt_requires_approved_rate_and_exact_base_conversion(self):
+        rate_id = uuid4()
+        advance_id, cash_id, journal_id = uuid4(), uuid4(), uuid4()
+        item = CustomerAdvanceReceipt(
+            ledger_id=self.ledger, party_id=self.party,
+            financial_account_id=self.bank, fiscal_period_id=self.period,
+            amount_minor=10000, base_amount_minor=420000, currency="USD",
+            effective_date=date(2026, 11, 29), idempotency_key="advance:usd",
+            description="USD customer advance", exchange_rate_id=rate_id,
+        )
+        conn = Connection([
+            ("open", "IRR", self.business),
+            (2, 0, True, "42"),
+            (self.business, True),
+            None,
+            (advance_id,),
+        ])
+        cash = Cash((cash_id, journal_id))
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
+                                         cash, Mapping())
+        self.assertEqual(service.receive(item, connection=conn), (advance_id, cash_id))
+        self.assertEqual(cash.item.exchange_rate, "42.000000000000")
+        insert = next(params for sql, params in conn.cur.statements
+                      if "INSERT INTO sana_customer_advance" in sql)
+        self.assertEqual(insert[11], str(rate_id))
+        self.assertEqual(insert[12], "42.000000000000")
+        self.assertEqual(insert[13], "ROUND_HALF_UP")
+        self.assertEqual(insert[14], 2)
+        self.assertEqual(insert[15], 0)
+
+    def test_foreign_currency_receipt_rejects_unapproved_rate(self):
+        item = CustomerAdvanceReceipt(
+            ledger_id=self.ledger, party_id=self.party,
+            financial_account_id=self.bank, fiscal_period_id=self.period,
+            amount_minor=10000, base_amount_minor=420000, currency="USD",
+            effective_date=date(2026, 11, 29), idempotency_key="advance:usd-bad",
+            description="USD customer advance", exchange_rate_id=uuid4(),
+        )
+        conn = Connection([("open", "IRR", self.business), (2, 0, True, None)])
+        cash = Cash()
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
+                                         cash, Mapping())
+        with self.assertRaises(CustomerAdvanceError):
+            service.receive(item, connection=conn)
+        self.assertIsNone(cash.item)
+
     def test_missing_liability_mapping_fails_closed_before_cash_receipt(self):
         conn = Connection([("open", "IRR", self.business), (self.business, True), None])
         cash = Cash()
@@ -109,7 +155,8 @@ class CustomerAdvanceTests(unittest.TestCase):
 
     def test_idempotent_replay_does_not_create_second_cash_receipt(self):
         advance_id, cash_id = uuid4(), uuid4()
-        prior = (advance_id, cash_id, uuid4(), self.party, 10000, "IRR", self.receipt.effective_date)
+        prior = (advance_id, cash_id, uuid4(), self.party, 10000, "IRR", self.receipt.effective_date,
+                 None, "1", "ROUND_HALF_UP")
         conn = Connection([("open", "IRR", self.business), (self.business, True), prior])
         cash = Cash()
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, Mapping())

@@ -29,6 +29,8 @@ class CashTransaction:
     created_by: Optional[UUID] = None
     memo: Optional[str] = None
     exchange_rate: Optional[str] = None
+    # Optional incoming receipt credits: (account_id, amount_minor, base_amount_minor, party_id).
+    counter_account_splits: Optional[tuple[tuple[UUID, int, int, Optional[UUID]], ...]] = None
 
 class CashTransactionService:
     """Create a confirmed cash transaction and posted GL journal atomically."""
@@ -69,6 +71,15 @@ class CashTransactionService:
             raise CashTransactionError("Currency and description are required.")
         if not item.idempotency_key or len(item.idempotency_key) > 120:
             raise CashTransactionError("A stable idempotency key is required.")
+        if item.counter_account_splits is not None:
+            if item.direction != "I" or not item.counter_account_splits:
+                raise CashTransactionError("Counter-account splits are supported only for incoming receipts.")
+            if (sum(x[1] for x in item.counter_account_splits) != item.amount_minor
+                or sum(x[2] for x in item.counter_account_splits) != item.base_amount_minor):
+                raise CashTransactionError("Receipt counter-account splits must equal the full transaction and base amounts.")
+            if any(type(x[1]) is not int or x[1] <= 0 or type(x[2]) is not int or x[2] <= 0
+                   for x in item.counter_account_splits):
+                raise CashTransactionError("Every counter-account split must have positive integer amounts.")
         try:
             cur = conn.cursor()
             cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE", (str(item.ledger_id),))
@@ -91,10 +102,12 @@ class CashTransactionService:
                 raise CashTransactionError("Financial account GL mapping must be active in the same ledger.")
             if cash_currency != item.currency.upper():
                 raise CashTransactionError("Currency must match the financial account.")
-            cur.execute("""SELECT id FROM sana_account WHERE id=%s AND ledger_id=%s AND is_active=true""",
-                        (str(item.counter_account_id), str(item.ledger_id)))
-            if cur.fetchone() is None:
-                raise CashTransactionError("Counter-account must be active in this ledger.")
+            split_accounts = ({str(x[0]) for x in item.counter_account_splits}
+                              if item.counter_account_splits is not None else {str(item.counter_account_id)})
+            cur.execute("""SELECT id FROM sana_account WHERE ledger_id=%s AND is_active=true AND id=ANY(%s)""",
+                        (str(item.ledger_id), list(split_accounts)))
+            if {str(x[0]) for x in cur.fetchall()} != split_accounts:
+                raise CashTransactionError("Every counter-account split must be active in this ledger.")
             if item.counterparty_party_id:
                 cur.execute("""SELECT 1 FROM sana_party p
                                JOIN sana_ledger l ON l.business_instance_id=p.business_instance_id
@@ -130,11 +143,23 @@ class CashTransactionService:
                 if (journal is None or journal[0] != item.description
                     or str(journal[1]) != str(item.fiscal_period_id)):
                     raise CashTransactionError("Idempotency key does not match the original transaction description.")
-                cur.execute("""SELECT 1 FROM sana_journal_line
-                               WHERE journal_id=%s AND account_id=%s""",
-                            (str(existing[1]), str(item.counter_account_id)))
-                if cur.fetchone() is None:
-                    raise CashTransactionError("Idempotency key does not match the original counter-account.")
+                if item.counter_account_splits is None:
+                    cur.execute("""SELECT 1 FROM sana_journal_line
+                                   WHERE journal_id=%s AND account_id=%s""",
+                                (str(existing[1]), str(item.counter_account_id)))
+                    if cur.fetchone() is None:
+                        raise CashTransactionError("Idempotency key does not match the original counter-account.")
+                else:
+                    cur.execute("""SELECT account_id,party_id,currency,credit_minor,base_credit_minor
+                                   FROM sana_journal_line WHERE journal_id=%s
+                                   AND credit_minor>0 ORDER BY line_no""", (str(existing[1]),))
+                    actual_splits = [(str(r[0]), str(r[1]) if r[1] else None,
+                                      str(r[2]).strip().upper(), int(r[3]), int(r[4]))
+                                     for r in cur.fetchall()]
+                    expected_splits = [(str(a), str(p) if p else None, item.currency.upper(), int(v), int(b))
+                                        for a,v,b,p in item.counter_account_splits]
+                    if actual_splits != expected_splits:
+                        raise CashTransactionError("Idempotency key does not match the original receipt split lines.")
                 cur.execute("""SELECT COALESCE(SUM(base_debit_minor),0)
                                FROM sana_journal_line WHERE journal_id=%s""", (str(existing[1]),))
                 if int(cur.fetchone()[0]) != item.base_amount_minor:
@@ -176,9 +201,15 @@ class CashTransactionService:
                  str(item.created_by) if item.created_by else None))
             journal_id = UUID(str(cur.fetchone()[0]))
             if item.direction == "I":
-                lines = ((cash_gl_id,item.amount_minor,0,item.base_amount_minor,0,"Cash/bank receipt",None),
-                         (str(item.counter_account_id),0,item.amount_minor,0,item.base_amount_minor,item.description,
-                          str(item.counterparty_party_id) if item.counterparty_party_id else None))
+                debit_line = (cash_gl_id,item.amount_minor,0,item.base_amount_minor,0,"Cash/bank receipt",None)
+                if item.counter_account_splits is None:
+                    credit_lines = ((str(item.counter_account_id),0,item.amount_minor,0,item.base_amount_minor,item.description,
+                                     str(item.counterparty_party_id) if item.counterparty_party_id else None),)
+                else:
+                    credit_lines = tuple((str(account),0,amount,0,base_amount,item.description,
+                                          str(party) if party else None)
+                                         for account,amount,base_amount,party in item.counter_account_splits)
+                lines = (debit_line,) + credit_lines
             else:
                 lines = ((cash_gl_id,0,item.amount_minor,0,item.base_amount_minor,"Cash/bank payment",None),
                          (str(item.counter_account_id),item.amount_minor,0,item.base_amount_minor,0,item.description,

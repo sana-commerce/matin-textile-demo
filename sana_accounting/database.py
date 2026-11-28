@@ -63,6 +63,5 @@ def connect_postgres():
         ) from exc
 
 
-def connection_factory():
-    """Callable compatible with SANA accounting service constructors."""
-    return connect_postgres
+# Alias suitable for injection into any SANA accounting service constructor.
+connection_factory = connect_postgres

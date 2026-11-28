@@ -10,7 +10,7 @@ UPDATE sana_customer_advance
  WHERE open_base_carrying_minor IS NULL;
 ALTER TABLE sana_customer_advance
   ALTER COLUMN open_base_carrying_minor SET NOT NULL;
-DO $
+DO $mig$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint
                  WHERE conname='sana_customer_advance_open_base_nonnegative') THEN
@@ -19,7 +19,21 @@ BEGIN
       CHECK (open_base_carrying_minor>=0);
   END IF;
 END;
+$mig$;
+
+CREATE OR REPLACE FUNCTION sana_initialize_customer_advance_open_carrying()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF NEW.open_base_carrying_minor IS NULL THEN
+    NEW.open_base_carrying_minor:=NEW.amount_base_minor;
+  END IF;
+  RETURN NEW;
+END;
 $;
+DROP TRIGGER IF EXISTS aaa_sana_customer_advance_open_carrying_init ON sana_customer_advance;
+CREATE TRIGGER aaa_sana_customer_advance_open_carrying_init
+ BEFORE INSERT ON sana_customer_advance
+ FOR EACH ROW EXECUTE FUNCTION sana_initialize_customer_advance_open_carrying();
 
 CREATE TABLE IF NOT EXISTS sana_customer_advance_fx_application (
   id UUID PRIMARY KEY,

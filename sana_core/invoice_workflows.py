@@ -215,7 +215,6 @@ class InvoicePostingService:
                 )
                 return PostedInvoice(invoice_id, obligation, journal, number, total,
                                      currency_code, source_module)
-                                     currency_code, source_module)
 
             cur.execute(
                 f"""INSERT INTO {config['header']}

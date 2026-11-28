@@ -115,6 +115,22 @@ class FXRevaluationService:
                     "An active revaluation already exists for this ledger and date; reverse it before recalculating."
                 )
 
+            # Customer advance application locks advance before receivable; pre-lock
+            # all revaluable advances before obligations to preserve that order.
+            cur.execute("""SELECT a.id
+                           FROM sana_customer_advance a
+                           WHERE a.ledger_id=%s AND a.currency<>%s
+                             AND a.amount_minor>COALESCE((
+                               SELECT SUM(ap.amount_minor) FROM sana_customer_advance_fx_application ap
+                               WHERE ap.advance_id=a.id
+                             ),0)-COALESCE((
+                               SELECT SUM(rv.amount_minor) FROM sana_customer_advance_fx_application_reversal rv
+                               WHERE rv.advance_id=a.id
+                             ),0)
+                           ORDER BY a.currency,a.id FOR UPDATE OF a""",
+                        (str(ledger_id),base_currency))
+            cur.fetchall()
+
             cur.execute("""SELECT o.id,o.party_id,o.direction,o.currency,
                                   o.amount_minor-o.settled_minor,o.open_base_carrying_minor,
                                   o.currency_minor_unit_digits,o.base_currency_minor_unit_digits

@@ -125,7 +125,7 @@ BEGIN
      OR v_currency<>NEW.currency OR v_status NOT IN ('open','partially_settled')
      OR v_obligation_base<>v_base OR v_open_base IS NULL
      OR v_obligation_rate_id IS NULL OR v_obligation_rate IS NULL
-     OR v_obligation_rounding NOT IN ('ROUND_HALF_UP','ROUND_HALF_EVEN','ROUND_DOWN') THEN
+     OR v_obligation_rounding IS NULL OR v_obligation_rounding NOT IN ('ROUND_HALF_UP','ROUND_HALF_EVEN','ROUND_DOWN') THEN
     RAISE EXCEPTION 'FX application requires an open same-customer foreign-currency receivable with a complete carrying snapshot';
   END IF;
   IF NEW.receivable_exchange_rate_id<>v_obligation_rate_id
@@ -134,20 +134,16 @@ BEGIN
     RAISE EXCEPTION 'FX application must preserve the original receivable rate and rounding snapshot';
   END IF;
 
-  SELECT COALESCE(SUM(amount_minor),0),
-         COALESCE(SUM(advance_base_released_minor),0)
-    INTO v_applied_native,v_released_base
-    FROM sana_customer_advance_fx_application WHERE advance_id=NEW.advance_id;
-  SELECT v_applied_native-COALESCE(SUM(amount_minor),0),
-         v_released_base-COALESCE(SUM(advance_base_released_minor),0)
-    INTO v_applied_native,v_released_base
-    FROM sana_customer_advance_fx_application_reversal
-   WHERE advance_id=NEW.advance_id;
-  -- The aggregate above is the reversal total; restore the application totals.
-  SELECT COALESCE(SUM(amount_minor),0)-v_applied_native,
-         COALESCE(SUM(advance_base_released_minor),0)-v_released_base
-    INTO v_applied_native,v_released_base
-    FROM sana_customer_advance_fx_application WHERE advance_id=NEW.advance_id;
+  SELECT
+    COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application
+               WHERE advance_id=NEW.advance_id),0)
+      - COALESCE((SELECT SUM(amount_minor) FROM sana_customer_advance_fx_application_reversal
+                   WHERE advance_id=NEW.advance_id),0),
+    COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application
+               WHERE advance_id=NEW.advance_id),0)
+      - COALESCE((SELECT SUM(advance_base_released_minor) FROM sana_customer_advance_fx_application_reversal
+                   WHERE advance_id=NEW.advance_id),0)
+    INTO v_applied_native,v_released_base;
 
   v_open_native:=v_obligation_amount-v_settled;
   IF NEW.amount_minor>v_advance_amount-v_applied_native
@@ -251,7 +247,7 @@ DECLARE
   v_app_currency CHAR(3); v_app_amount NUMERIC(20,0);
   v_app_advance_base NUMERIC(20,0); v_app_ar_base NUMERIC(20,0);
   v_app_gain NUMERIC(20,0); v_app_loss NUMERIC(20,0);
-  v_advance_rounding VARCHAR(24); v_native_reversed NUMERIC(20,0);
+  v_advance_rounding VARCHAR(24); v_receivable_rounding VARCHAR(24); v_native_reversed NUMERIC(20,0);
   v_advance_base_reversed NUMERIC(20,0); v_ar_base_reversed NUMERIC(20,0);
   v_gain_reversed NUMERIC(20,0); v_loss_reversed NUMERIC(20,0);
   v_ledger_status VARCHAR(16); v_base CHAR(3);
@@ -269,9 +265,9 @@ BEGIN
   END IF;
   SELECT ledger_id,advance_id,obligation_id,party_id,currency,amount_minor,
          advance_base_released_minor,receivable_base_settled_minor,
-         realized_gain_minor,realized_loss_minor,advance_rounding_mode
+         realized_gain_minor,realized_loss_minor,advance_rounding_mode,receivable_rounding_mode
     INTO v_app_ledger,v_app_advance,v_app_obligation,v_app_party,v_app_currency,v_app_amount,
-         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding
+         v_app_advance_base,v_app_ar_base,v_app_gain,v_app_loss,v_advance_rounding,v_receivable_rounding
     FROM sana_customer_advance_fx_application WHERE id=NEW.application_id FOR UPDATE;
   IF NOT FOUND OR v_app_ledger<>NEW.ledger_id OR v_app_advance<>NEW.advance_id
      OR v_app_obligation<>NEW.obligation_id OR v_app_party<>NEW.party_id
@@ -294,7 +290,7 @@ BEGIN
   IF NEW.advance_base_released_minor<>
        sana_round_fx_minor(v_app_advance_base*(v_native_reversed+NEW.amount_minor)/v_app_amount,v_advance_rounding)-v_advance_base_reversed
      OR NEW.receivable_base_settled_minor<>
-       sana_round_fx_minor(v_app_ar_base*(v_native_reversed+NEW.amount_minor)/v_app_amount,v_advance_rounding)-v_ar_base_reversed
+       sana_round_fx_minor(v_app_ar_base*(v_native_reversed+NEW.amount_minor)/v_app_amount,v_receivable_rounding)-v_ar_base_reversed
      OR NEW.realized_gain_minor<>
        sana_round_fx_minor(v_app_gain*(v_native_reversed+NEW.amount_minor)/v_app_amount,v_advance_rounding)-v_gain_reversed
      OR NEW.realized_loss_minor<>

@@ -9,6 +9,7 @@ class LedgerAccountMappingValidationTests(unittest.TestCase):
     def test_known_mappings_have_expected_account_classes(self):
         self.assertEqual(MAPPING_CLASSES["accounts_receivable"], "asset")
         self.assertEqual(MAPPING_CLASSES["accounts_payable"], "liability")
+        self.assertEqual(MAPPING_CLASSES["customer_advances"], "liability")
         self.assertEqual(MAPPING_CLASSES["sales_revenue"], "income")
         self.assertEqual(MAPPING_CLASSES["purchase_expense"], "expense")
 

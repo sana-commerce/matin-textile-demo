@@ -287,6 +287,9 @@ def main() -> None:
             exchange_rate_id=lower_advance_rate,rounding_mode="ROUND_HALF_UP",
         ),connection=conn)
         with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM sana_cash_transaction WHERE ledger_id=%s",(str(ledger),))
+            cash_count_after_advance_receipts = int(cur.fetchone()[0])
+        with conn.cursor() as cur:
             cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
                         (str(ledger),))
             loss_apply_no = int(cur.fetchone()[0])
@@ -347,6 +350,10 @@ def main() -> None:
                 cur.execute("ROLLBACK TO SAVEPOINT fx_advance_reversal_immutable")
             else:
                 raise AssertionError("FX advance reversal rows must be immutable")
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM sana_cash_transaction WHERE ledger_id=%s",(str(ledger),))
+            assert int(cur.fetchone()[0])==cash_count_after_advance_receipts, "FX advance applications and reversals must not create cash movements"
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
             ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),

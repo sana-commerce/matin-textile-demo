@@ -57,6 +57,15 @@ class CashTransactionService:
                 raise CashTransactionError("Exchange rate must be a valid decimal.") from None
             if not explicit_rate.is_finite() or explicit_rate <= 0:
                 raise CashTransactionError("Exchange rate must be positive and finite.")
+        if item.counter_account_splits is not None:
+            if item.direction != "I" or not item.counter_account_splits:
+                raise CashTransactionError("Counter-account splits are supported only for incoming receipts.")
+            if (sum(x[1] for x in item.counter_account_splits) != item.amount_minor
+                or sum(x[2] for x in item.counter_account_splits) != item.base_amount_minor):
+                raise CashTransactionError("Receipt counter-account splits must equal the full transaction and base amounts.")
+            if any(type(x[1]) is not int or x[1] <= 0 or type(x[2]) is not int or x[2] <= 0
+                   for x in item.counter_account_splits):
+                raise CashTransactionError("Every counter-account split must have positive integer amounts.")
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()
         return self._record_on_connection(item, conn, owns_connection)

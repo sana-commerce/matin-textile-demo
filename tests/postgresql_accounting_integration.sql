@@ -71,10 +71,11 @@ BEGIN
         RAISE EXCEPTION 'Partial reversal did not restore outstanding balance';
     END IF;
 
+    v_refund_cash := gen_random_uuid();
     INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,
         source_module,source_type,source_id,description,status,idempotency_key)
-    VALUES (v_ledger,v_period,1,'2026-11-28','accounting','settlement_refund',
-        v_reversal,'Refund test journal','draft','it-refund-journal')
+    VALUES (v_ledger,v_period,1,'2026-11-28','treasury','cash_transaction',
+        v_refund_cash,'Refund test journal','draft','it-refund-journal')
     RETURNING id INTO v_refund_journal;
     INSERT INTO sana_journal_line(journal_id,line_no,account_id,currency,debit_minor,
         credit_minor,base_debit_minor,base_credit_minor)
@@ -82,12 +83,11 @@ BEGIN
            (v_refund_journal,2,v_cash_account,'IRR',0,400,0,400);
     UPDATE sana_journal SET status='posted',posted_at=now() WHERE id=v_refund_journal;
 
-    INSERT INTO sana_cash_transaction(ledger_id,financial_account_id,direction,amount_minor,
+    INSERT INTO sana_cash_transaction(id,ledger_id,financial_account_id,direction,amount_minor,
         currency,effective_date,counterparty_party_id,source_module,source_type,source_id,
         status,journal_id,idempotency_key)
-    VALUES (v_ledger,v_financial,'O',400,'IRR','2026-11-28',v_party,
-        'accounting','settlement_refund',v_reversal,'confirmed',v_refund_journal,'it-refund-1')
-    RETURNING id INTO v_refund_cash;
+    VALUES (v_refund_cash,v_ledger,v_financial,'O',400,'IRR','2026-11-28',v_party,
+        'accounting','settlement_refund',v_reversal,'confirmed',v_refund_journal,'it-refund-1');
 
     INSERT INTO sana_settlement_reversal_cash_link(ledger_id,reversal_id,cash_transaction_id)
     VALUES (v_ledger,v_reversal,v_refund_cash) RETURNING id INTO v_refund_link;

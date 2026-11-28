@@ -40,6 +40,18 @@ class Mapping:
         if self.error: raise self.error
         self.request = kwargs
         return self.account
+    def get_required_mappings(self, **kwargs):
+        if self.error: raise self.error
+        self.request = kwargs
+        return {"customer_advances": self.account, "accounts_receivable": uuid4()}
+
+
+class Journals:
+    def __init__(self):
+        self.kwargs = None
+    def post(self, **kwargs):
+        self.kwargs = kwargs
+        return uuid4()
 
 
 class Cash:
@@ -103,6 +115,31 @@ class CustomerAdvanceTests(unittest.TestCase):
         service = CustomerAdvanceService(lambda: self.fail("caller connection required"), cash, Mapping())
         self.assertEqual(service.receive(self.receipt, connection=conn), (advance_id, cash_id))
         self.assertIsNone(cash.item)
+
+    def test_base_currency_application_posts_liability_release_without_cash(self):
+        advance_id, obligation_id, application_id = uuid4(), uuid4(), uuid4()
+        conn = Connection([
+            ("open", "IRR"),
+            (advance_id, self.party, "IRR", 10000, "IRR"),
+            (self.party, "receivable", "IRR", 8000, 0, "open", "IRR", 8000),
+            None, (0,), (1,), (application_id,),
+        ])
+        journals = Journals()
+        cash = Cash()
+        service = CustomerAdvanceService(lambda: self.fail("caller connection required"),
+                                         cash, Mapping(), journals)
+        result = service.apply_to_obligation(
+            ledger_id=self.ledger, advance_id=advance_id, obligation_id=obligation_id,
+            amount_minor=6000, fiscal_period_id=self.period,
+            effective_date=self.receipt.effective_date, journal_no=1,
+            idempotency_key="apply-6000", connection=conn,
+        )
+        self.assertEqual(result[0], application_id)
+        self.assertEqual(journals.kwargs["source_type"], "customer_advance_application")
+        self.assertEqual(journals.kwargs["lines"][0].debit_minor, 6000)
+        self.assertEqual(journals.kwargs["lines"][1].credit_minor, 6000)
+        self.assertIsNone(cash.item)
+        self.assertFalse(conn.committed)
 
     def test_application_requires_journal_service(self):
         service = CustomerAdvanceService(lambda: self.fail("must fail before opening a connection"),

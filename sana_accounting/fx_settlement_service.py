@@ -121,9 +121,6 @@ class FXSettlementService:
             settlement_currency = cash_transaction.currency.strip().upper()
             if str(obligation_base).strip().upper() != base_currency or open_base is None:
                 raise FXSettlementServiceError("Obligation has no complete historical base-currency carrying snapshot.")
-            if obligation_rounding not in (None, rounding_mode):
-                # Invoice rounding remains immutable; settlement uses its own explicit policy.
-                pass
             remaining = int(obligation_total) - int(obligation_settled)
             if obligation_amount_minor > remaining:
                 raise FXSettlementServiceError("Settlement allocation exceeds the remaining obligation.")

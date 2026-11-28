@@ -34,7 +34,8 @@ BEGIN
          WHERE id=NEW.deposit_financial_account_id;
         IF NOT FOUND OR bank_ledger <> NEW.ledger_id
            OR bank_currency <> NEW.currency OR bank_kind <> 'bank'
-           OR bank_active IS DISTINCT FROM true THEN
+           OR (NEW.status IN ('deposited','cleared','bounced')
+               AND bank_active IS DISTINCT FROM true) THEN
             RAISE EXCEPTION 'Cheque deposit account must be an active same-ledger bank account in the cheque currency';
         END IF;
     END IF;

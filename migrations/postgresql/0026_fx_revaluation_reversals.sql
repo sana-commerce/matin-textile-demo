@@ -1,6 +1,11 @@
 -- Append-only, whole-run reversal of FX period-end revaluations.
 BEGIN;
 
+-- A same-date valuation may be recalculated after its prior run is reversed.
+-- The service serializes active-run checks by locking the ledger row.
+ALTER TABLE sana_fx_revaluation_run
+    DROP CONSTRAINT IF EXISTS sana_fx_revaluation_run_ledger_id_as_of_date_key;
+
 CREATE TABLE IF NOT EXISTS sana_fx_revaluation_reversal (
     id UUID PRIMARY KEY,
     ledger_id UUID NOT NULL REFERENCES sana_ledger(id) ON DELETE RESTRICT,

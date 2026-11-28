@@ -62,7 +62,7 @@ class FXSettlementService:
             cur = conn.cursor()
             cur.execute("""SELECT id,obligation_id,cash_transaction_id,obligation_amount_minor,
                                   settlement_amount_minor,settlement_currency,effective_date,
-                                  settlement_exchange_rate_id,rounding_mode
+                                  settlement_exchange_rate_id,rounding_mode,settlement_base_minor
                            FROM sana_fx_settlement
                            WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",
                         (str(ledger_id), idempotency_key))
@@ -72,10 +72,10 @@ class FXSettlementService:
                             cash_transaction.amount_minor, cash_transaction.currency.upper(),
                             cash_transaction.effective_date,
                             str(settlement_exchange_rate_id) if settlement_exchange_rate_id else None,
-                            rounding_mode)
+                            rounding_mode,cash_transaction.base_amount_minor)
                 actual = (str(prior[1]), int(prior[3]), int(prior[4]),
                           str(prior[5]).strip().upper(), prior[6],
-                          str(prior[7]) if prior[7] else None, prior[8])
+                          str(prior[7]) if prior[7] else None, prior[8],int(prior[9]))
                 if actual != expected:
                     raise FXSettlementServiceError("Idempotency key was already used for a different FX settlement.")
                 cur.execute("SELECT cash_journal_id,settlement_journal_id FROM sana_fx_settlement WHERE id=%s",
@@ -112,6 +112,11 @@ class FXSettlementService:
                                       obligation_exchange_rate,settlement_exchange_rate
                                FROM sana_fx_settlement WHERE id=%s""", (str(prior[0]),))
                 row = cur.fetchone()
+                cur.execute("SELECT DISTINCT exchange_rate FROM sana_journal_line WHERE journal_id=%s",
+                            (str(journals[0]),))
+                stored_cash_rates={Decimal(str(rate_row[0])) for rate_row in cur.fetchall()}
+                if stored_cash_rates!={Decimal(str(row[10]))}:
+                    raise FXSettlementServiceError("Stored cash journal rate differs from the approved FX snapshot.")
                 result = RealizedFXResult(
                     str(row[0]).strip(), str(row[1]).strip(), str(row[2]).strip(),
                     int(row[3]), int(row[4]), int(row[5]), int(row[6]),

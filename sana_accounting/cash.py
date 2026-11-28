@@ -47,6 +47,8 @@ class CashTransactionService:
         if not item.idempotency_key or len(item.idempotency_key) > 120:
             raise CashTransactionError("A stable idempotency key is required.")
         if item.exchange_rate is not None:
+            if isinstance(item.exchange_rate, (bool, float)):
+                raise CashTransactionError("Exchange rate must not use floating-point input.")
             try:
                 explicit_rate = Decimal(str(item.exchange_rate))
             except (InvalidOperation, TypeError, ValueError):

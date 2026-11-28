@@ -161,7 +161,7 @@ class LegacyImportRepository:
             if batch is None or batch[0] != "running":
                 raise LegacyImportError("Mappings can only be read while a batch is running.")
             cur.execute(
-                """SELECT id,target_entity,target_record_id,source_checksum
+                """SELECT id,target_entity,target_record_id,source_checksum,import_status
                    FROM sana_legacy_record_map
                    WHERE business_instance_id=%s AND source_system=%s
                      AND source_entity=%s AND source_record_id=%s""",
@@ -170,6 +170,8 @@ class LegacyImportRepository:
             row = cur.fetchone()
             if row is None:
                 return None
+            if row[4] not in ("imported", "verified"):
+                raise LegacyImportError("An existing source mapping is not in an import-complete state.")
             stored_digest = row[3].strip() if row[3] else None
             if stored_digest != digest:
                 raise LegacyImportError("Legacy source record changed since its earlier import.")
@@ -218,7 +220,7 @@ class LegacyImportRepository:
             row = cur.fetchone()
             if row is None:
                 cur.execute(
-                    """SELECT id,batch_id,target_entity,target_record_id,source_checksum
+                    """SELECT id,batch_id,target_entity,target_record_id,source_checksum,import_status
                        FROM sana_legacy_record_map
                        WHERE business_instance_id=%s AND source_system=%s
                          AND source_entity=%s AND source_record_id=%s""",
@@ -227,6 +229,8 @@ class LegacyImportRepository:
                 old = cur.fetchone()
                 actual = (old[2], str(old[3]), old[4].strip() if old[4] else None) if old else None
                 expected = (target_name, str(target_id), digest)
+                if old and old[5] not in ("imported", "verified"):
+                    raise LegacyImportError("An existing source mapping is not in an import-complete state.")
                 if actual != expected:
                     raise LegacyImportError("Source record already maps to a different target or changed payload.")
                 mapping_id = UUID(str(old[0]))

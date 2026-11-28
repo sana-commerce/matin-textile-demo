@@ -28,6 +28,12 @@ DECLARE
     v_journal_status VARCHAR(16);
     v_journal_source_type VARCHAR(60);
     v_journal_source_id UUID;
+    v_journal_period UUID;
+    v_journal_date DATE;
+    v_period_ledger UUID;
+    v_period_status VARCHAR(16);
+    v_period_start DATE;
+    v_period_end DATE;
     v_item RECORD;
     v_current_outstanding NUMERIC(20,0);
     v_current_carrying NUMERIC(20,0);
@@ -38,15 +44,27 @@ BEGIN
         RAISE EXCEPTION 'Revaluation reversal must reference a run in the same ledger';
     END IF;
 
+    SELECT ledger_id,status,starts_on,ends_on
+    INTO v_period_ledger,v_period_status,v_period_start,v_period_end
+    FROM sana_fiscal_period WHERE id=NEW.fiscal_period_id FOR UPDATE;
+    IF NOT FOUND OR v_period_ledger IS DISTINCT FROM NEW.ledger_id
+       OR v_period_status IS DISTINCT FROM 'open'
+       OR NEW.reversal_date NOT BETWEEN v_period_start AND v_period_end THEN
+        RAISE EXCEPTION 'FX revaluation reversal requires an open matching fiscal period';
+    END IF;
+
     IF NEW.reversal_journal_id IS NOT NULL THEN
-        SELECT ledger_id,status,source_type,source_id
-        INTO v_journal_ledger,v_journal_status,v_journal_source_type,v_journal_source_id
+        SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date
+        INTO v_journal_ledger,v_journal_status,v_journal_source_type,v_journal_source_id,
+             v_journal_period,v_journal_date
         FROM sana_journal WHERE id=NEW.reversal_journal_id;
         IF v_journal_ledger IS DISTINCT FROM NEW.ledger_id
            OR v_journal_status IS DISTINCT FROM 'posted'
            OR v_journal_source_type IS DISTINCT FROM 'fx_revaluation_reversal'
-           OR v_journal_source_id IS DISTINCT FROM NEW.id THEN
-            RAISE EXCEPTION 'Revaluation reversal journal must be posted in the same ledger';
+           OR v_journal_source_id IS DISTINCT FROM NEW.id
+           OR v_journal_period IS DISTINCT FROM NEW.fiscal_period_id
+           OR v_journal_date IS DISTINCT FROM NEW.reversal_date THEN
+            RAISE EXCEPTION 'Revaluation reversal journal must match the posted reversal event';
         END IF;
     END IF;
 

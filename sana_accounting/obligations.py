@@ -153,7 +153,8 @@ class ObligationService:
                 obligation_id = UUID(str(inserted[0]))
             elif item.document_id:
                 cur.execute("""SELECT id,party_id,amount_minor,currency,issue_date,due_date,
-                                      base_currency,amount_base_minor,exchange_rate_id,exchange_rate,fx_rounding_mode
+                                      base_currency,amount_base_minor,exchange_rate_id,exchange_rate,fx_rounding_mode,
+                                      currency_minor_unit_digits,base_currency_minor_unit_digits
                                FROM sana_obligation
                                WHERE ledger_id=%s AND source_module=%s AND direction=%s
                                  AND document_type=%s AND document_id=%s FOR UPDATE""",
@@ -164,10 +165,13 @@ class ObligationService:
                     raise ObligationError("Concurrent source-document creation failed.")
                 actual_fx = (str(existing[6]).strip().upper() if existing[6] else None,
                              int(existing[7]) if existing[7] is not None else None,
+                             int(existing[11]) if existing[11] is not None else None,
+                             int(existing[12]) if existing[12] is not None else None,
                              str(existing[8]) if existing[8] else None,
                              Decimal(str(existing[9])) if existing[9] is not None else None,
                              existing[10])
                 expected_fx = (base_snapshot[0],base_snapshot[1],
+                               base_snapshot[2],base_snapshot[3],
                                str(base_snapshot[5]) if base_snapshot[5] else None,
                                base_snapshot[4],base_snapshot[6])
                 if (str(existing[1]) != str(item.party_id) or int(existing[2]) != item.amount_minor

@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS ix_sana_period_close_event_request
     ON sana_fiscal_period_close_event(request_id,event_at);
 
 CREATE OR REPLACE FUNCTION sana_validate_period_close_request_transition()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $function$
 DECLARE
     v_snapshot_ledger UUID;
     v_snapshot_period UUID;
@@ -77,7 +77,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$;
+$function$;
 
 DROP TRIGGER IF EXISTS trg_sana_validate_period_close_request
     ON sana_fiscal_period_close_request;

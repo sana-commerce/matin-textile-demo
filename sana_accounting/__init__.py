@@ -7,6 +7,7 @@ from .parties import Party, PartyError, PartyService
 from .invoice_adapter import InvoiceObligationAdapter, InvoiceObligationSource
 from .reversals import SettlementReversalError, SettlementReversalService
 from .statements import PartyStatement, PartyStatementError, PartyStatementService, StatementEntry
+from .database import DatabaseConfigurationError, connection_factory, connect_postgres
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -17,4 +18,5 @@ __all__ = [
     "InvoiceObligationAdapter", "InvoiceObligationSource",
     "SettlementReversalError", "SettlementReversalService",
     "PartyStatement", "PartyStatementError", "PartyStatementService", "StatementEntry",
+    "DatabaseConfigurationError", "connection_factory", "connect_postgres",
 ]

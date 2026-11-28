@@ -10,6 +10,7 @@ DECLARE
   v_revenue UUID;
   v_expense UUID;
   v_advance UUID;
+  v_advance_noncontrol UUID;
   v_blocked BOOLEAN;
 BEGIN
   INSERT INTO sana_business_instance
@@ -41,6 +42,9 @@ BEGIN
   INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance,is_control)
   VALUES (v_ledger,'2200','Customer Advances','liability','C',true)
   RETURNING id INTO v_advance;
+  INSERT INTO sana_account (ledger_id,code,name,account_class,normal_balance,is_control)
+  VALUES (v_ledger,'2210','Uncontrolled Customer Advances','liability','C',false)
+  RETURNING id INTO v_advance_noncontrol;
 
   INSERT INTO sana_ledger_account_mapping (ledger_id,mapping_code,account_id)
   VALUES (v_ledger,'accounts_receivable',v_ar),
@@ -58,6 +62,17 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'Asset account was accepted for customer advances liability mapping';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    UPDATE sana_ledger_account_mapping SET account_id=v_advance_noncontrol
+     WHERE ledger_id=v_ledger AND mapping_code='customer_advances';
+  EXCEPTION WHEN OTHERS THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'Non-control liability account was accepted for customer advances mapping';
   END IF;
 
   v_blocked := false;

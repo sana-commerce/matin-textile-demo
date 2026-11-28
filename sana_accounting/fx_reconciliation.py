@@ -135,7 +135,7 @@ def build_fx_control_reconciliation(
 
 
 class FXControlReconciliationService:
-    """Compare open obligations with mapped AR/AP accounts without posting."""
+    """Compare open AR/AP obligations and customer advances with their GL control accounts."""
 
     REQUIRED_MAPPINGS = {
         "receivable": "accounts_receivable",
@@ -292,6 +292,9 @@ class FXControlReconciliationService:
                 blockers.append("fx_revaluation_after_cutoff")
             cur.execute(
                 """SELECT
+                     (SELECT COUNT(*) FROM sana_customer_advance
+                       WHERE ledger_id=%s AND effective_date>%s)
+                     +
                      (SELECT COUNT(*) FROM sana_customer_advance_application
                        WHERE ledger_id=%s AND effective_date>%s)
                      +
@@ -304,7 +307,8 @@ class FXControlReconciliationService:
                      (SELECT COUNT(*) FROM sana_customer_advance_fx_application_reversal
                        WHERE ledger_id=%s AND effective_date>%s)""",
                 (str(ledger_id),as_of_date,str(ledger_id),as_of_date,
-                 str(ledger_id),as_of_date,str(ledger_id),as_of_date),
+                 str(ledger_id),as_of_date,str(ledger_id),as_of_date,
+                 str(ledger_id),as_of_date),
             )
             if int(cur.fetchone()[0]):
                 blockers.append("customer_advance_activity_after_cutoff")

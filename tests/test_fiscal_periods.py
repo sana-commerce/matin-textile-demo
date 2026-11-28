@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session
 
 # Importing db registers the shared before_flush journal-period guard.
 import sana_core.db  # noqa: F401
-from sana_core.fiscal_periods import FiscalPeriodError
-from sana_core.models import Base, FiscalCalendar, FiscalPeriod, JournalEntry, Organization
+from sana_core.fiscal_periods import FiscalPeriodError, _period_close_snapshot
+from sana_core.models import Base, FiscalCalendar, FiscalPeriod, JournalEntry, JournalLine, LedgerAccount, Organization
 
 
 class FiscalPeriodResolutionTests(unittest.TestCase):
@@ -121,6 +121,87 @@ class FiscalPeriodResolutionTests(unittest.TestCase):
             with self.assertRaises(FiscalPeriodError):
                 db.flush()
             db.rollback()
+
+
+class FiscalPeriodSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(self.engine)
+        with Session(self.engine) as db:
+            organization = Organization(
+                code="CLOSE-BALANCE", legal_name="Close Balance Test",
+                display_name="Close Balance Test", default_locale="en-US",
+            )
+            db.add(organization)
+            db.flush()
+            calendar = FiscalCalendar(
+                organization_id=organization.id, code="UTC", name="UTC",
+                calendar_type="gregorian", timezone_name="UTC", is_default=True,
+            )
+            db.add(calendar)
+            db.flush()
+            period = FiscalPeriod(
+                organization_id=organization.id, calendar_id=calendar.id,
+                period_code="2026-01", name="2026-01", title="January 2026",
+                start_date=datetime(2026, 1, 1).date(), end_date=datetime(2026, 1, 31).date(),
+                period_type="monthly", status="open", version=1,
+            )
+            db.add(period)
+            cash = LedgerAccount(
+                organization_id=organization.id, code="1000", title="Cash",
+                account_type="asset", currency="USD",
+            )
+            equity = LedgerAccount(
+                organization_id=organization.id, code="3000", title="Equity",
+                account_type="equity", currency="USD",
+            )
+            revenue = LedgerAccount(
+                organization_id=organization.id, code="4000", title="Revenue",
+                account_type="revenue", currency="USD",
+            )
+            db.add_all([cash, equity, revenue])
+            db.flush()
+            opening = JournalEntry(
+                organization_id=organization.id, fiscal_period_id=period.id,
+                entry_no="OPENING-001", entry_date=datetime(2025, 12, 31, 12, tzinfo=timezone.utc),
+                description="Opening balances", status="posted",
+            )
+            movement = JournalEntry(
+                organization_id=organization.id, fiscal_period_id=period.id,
+                entry_no="MOVEMENT-001", entry_date=datetime(2026, 1, 15, 12, tzinfo=timezone.utc),
+                description="January movement", status="posted",
+            )
+            db.add_all([opening, movement])
+            db.flush()
+            db.add_all([
+                JournalLine(journal_entry_id=opening.id, account_id=cash.id,
+                            debit_minor=10000, credit_minor=0, currency="USD"),
+                JournalLine(journal_entry_id=opening.id, account_id=equity.id,
+                            debit_minor=0, credit_minor=10000, currency="USD"),
+                JournalLine(journal_entry_id=movement.id, account_id=cash.id,
+                            debit_minor=5000, credit_minor=0, currency="USD"),
+                JournalLine(journal_entry_id=movement.id, account_id=revenue.id,
+                            debit_minor=0, credit_minor=5000, currency="USD"),
+            ])
+            db.commit()
+            self.organization_id = organization.id
+            self.period_id = period.id
+
+    def tearDown(self):
+        self.engine.dispose()
+
+    def test_close_snapshot_reports_opening_period_and_cumulative_closing_balances(self):
+        with Session(self.engine) as db:
+            period = db.get(FiscalPeriod, self.period_id)
+            checks, rows = _period_close_snapshot(db, period)
+            by_account = {row["account_code"]: row for row in rows}
+            self.assertTrue(checks["passed"])
+            self.assertEqual(by_account["1000"]["opening_net_minor"], 10000)
+            self.assertEqual(by_account["1000"]["period_debit_minor"], 5000)
+            self.assertEqual(by_account["1000"]["period_credit_minor"], 0)
+            self.assertEqual(by_account["1000"]["closing_net_minor"], 15000)
+            self.assertEqual(by_account["4000"]["opening_net_minor"], 0)
+            self.assertEqual(by_account["4000"]["closing_net_minor"], -5000)
 
 
 if __name__ == "__main__":

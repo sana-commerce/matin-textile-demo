@@ -88,14 +88,24 @@ def _table_digest(connection: sqlite3.Connection, table: str, columns: list[str]
     if not columns:
         return 0, hashlib.sha256(b"").hexdigest()
     quoted = ",".join('"' + name.replace('"', '""') + '"' for name in columns)
-    rows = connection.execute(f'SELECT {quoted} FROM "{table}" ORDER BY rowid').fetchall()
+    cursor = connection.cursor()
     digest = hashlib.sha256()
-    for row in rows:
-        encoded = json.dumps(list(row), ensure_ascii=False, sort_keys=True, default=str,
-                             separators=(",", ":")).encode("utf-8")
-        digest.update(len(encoded).to_bytes(8, "big"))
-        digest.update(encoded)
-    return len(rows), digest.hexdigest()
+    count = 0
+    try:
+        cursor.execute(f'SELECT {quoted} FROM "{table}" ORDER BY rowid')
+        while True:
+            rows = cursor.fetchmany(1000)
+            if not rows:
+                break
+            for row in rows:
+                encoded = json.dumps(list(row), ensure_ascii=False, sort_keys=True,
+                                     default=str, separators=(",", ":")).encode("utf-8")
+                digest.update(len(encoded).to_bytes(8, "big"))
+                digest.update(encoded)
+                count += 1
+    finally:
+        cursor.close()
+    return count, digest.hexdigest()
 
 
 def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunReport:

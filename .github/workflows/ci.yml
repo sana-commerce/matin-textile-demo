@@ -67,6 +67,11 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_legacy_import_integration.sql
+      - name: Run PostgreSQL legacy domain mapper schema tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_legacy_domain_mappers_integration.sql
       - name: Verify accounting schema objects
         env:
           PGPASSWORD: sana_test_password

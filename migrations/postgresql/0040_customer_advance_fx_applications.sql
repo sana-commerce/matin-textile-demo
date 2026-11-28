@@ -106,7 +106,7 @@ DECLARE
   v_obligation_rate_id UUID; v_obligation_rate NUMERIC(30,12); v_obligation_rounding VARCHAR(24);
   v_applied_native NUMERIC(20,0); v_released_base NUMERIC(20,0); v_open_native NUMERIC(20,0);
   v_expected_advance_base NUMERIC(20,0); v_expected_receivable_base NUMERIC(20,0);
-  v_open_native NUMERIC(20,0); v_difference NUMERIC(20,0);
+  v_difference NUMERIC(20,0);
   v_advance_account UUID; v_ar_account UUID; v_gain_account UUID; v_loss_account UUID;
   v_journal_status VARCHAR(16); v_journal_ledger UUID; v_source_module VARCHAR(40); v_source_type VARCHAR(60);
   v_source_id UUID; v_period UUID; v_journal_date DATE; v_period_status VARCHAR(16);
@@ -205,7 +205,7 @@ BEGIN
   IF v_expected_advance_base<=0 OR v_expected_receivable_base<=0
      OR NEW.advance_base_released_minor<>v_expected_advance_base
      OR NEW.receivable_base_settled_minor<>v_expected_receivable_base THEN
-    RAISE EXCEPTION 'FX application carrying amounts do not match cumulative receipt and current receivable snapshots';
+    RAISE EXCEPTION 'FX application carrying amounts do not match current advance and receivable snapshots';
   END IF;
   v_difference:=v_expected_advance_base-v_expected_receivable_base;
   IF NEW.realized_gain_minor<>GREATEST(v_difference,0)

@@ -103,8 +103,12 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
     if not isinstance(connection, sqlite3.Connection):
         raise LegacyImportInspectionError("A SQLite connection is required.")
     previous_query_only = int(connection.execute("PRAGMA query_only").fetchone()[0])
+    had_transaction = connection.in_transaction
+    if had_transaction:
+        connection.execute("SAVEPOINT sana_legacy_inspection")
+    else:
+        connection.execute("BEGIN")
     connection.execute("PRAGMA query_only=ON")
-    connection.execute("BEGIN")
     try:
         existing = {
             str(row[0]) for row in connection.execute(
@@ -205,6 +209,10 @@ def inspect_legacy_sqlite(connection: sqlite3.Connection) -> LegacyImportDryRunR
             financial, inventory, tuple(warnings)
         )
     finally:
-        connection.rollback()
+        if had_transaction:
+            connection.execute("ROLLBACK TO SAVEPOINT sana_legacy_inspection")
+            connection.execute("RELEASE SAVEPOINT sana_legacy_inspection")
+        else:
+            connection.rollback()
         if not previous_query_only:
             connection.execute("PRAGMA query_only=OFF")

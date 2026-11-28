@@ -121,11 +121,15 @@ class SettlementService:
         conn=self._connection_factory()
         try:
             cur=conn.cursor()
-            cur.execute("""SELECT id FROM sana_settlement_allocation
+            cur.execute("""SELECT id,cash_transaction_id,obligation_id,allocated_minor FROM sana_settlement_allocation
                            WHERE ledger_id=%s AND idempotency_key=%s""",
                         (str(ledger_id),idempotency_key))
             existing=cur.fetchone()
             if existing:
+                if (str(existing[1]) != str(cash_transaction_id)
+                    or str(existing[2]) != str(obligation_id)
+                    or int(existing[3]) != allocated_minor):
+                    raise ObligationError("Idempotency key was already used for a different settlement allocation.")
                 conn.commit()
                 return UUID(str(existing[0]))
             cur.execute("""SELECT id FROM sana_obligation

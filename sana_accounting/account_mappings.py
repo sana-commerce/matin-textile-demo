@@ -21,6 +21,11 @@ MAPPING_CLASSES = {
     "purchase_discount": "income",
     "output_tax_payable": "liability",
     "input_tax_receivable": "asset",
+    "fx_settlement_clearing": "asset",
+    "fx_realized_gain": "income",
+    "fx_realized_loss": "expense",
+    "fx_unrealized_gain": "income",
+    "fx_unrealized_loss": "expense",
 }
 CONTROL_MAPPINGS = {"accounts_receivable", "accounts_payable"}
 

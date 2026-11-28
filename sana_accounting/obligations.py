@@ -27,7 +27,7 @@ class ObligationService:
     def __init__(self, connection_factory: Callable[[], object]):
         self._connection_factory = connection_factory
 
-    def create(self, item: Obligation) -> UUID:
+    def create(self, item: Obligation, *, connection=None) -> UUID:
         if item.direction not in ("receivable", "payable"):
             raise ObligationError("Direction must be receivable or payable.")
         if type(item.amount_minor) is not int or item.amount_minor <= 0:
@@ -36,7 +36,8 @@ class ObligationService:
             raise ObligationError("Currency, document type and description are required.")
         if not item.source_module.strip() or len(item.source_module) > 40:
             raise ObligationError("A valid source module is required.")
-        conn = self._connection_factory()
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("SELECT business_instance_id,status FROM sana_ledger WHERE id=%s FOR UPDATE",
@@ -65,7 +66,8 @@ class ObligationService:
                             and existing[4] == item.issue_date and existing[5] == item.due_date)
                     if not same:
                         raise ObligationError("The source document already has a different obligation snapshot.")
-                    conn.commit()
+                    if owns_connection:
+                        conn.commit()
                     return UUID(str(existing[0]))
 
             cur.execute("""INSERT INTO sana_obligation
@@ -98,13 +100,16 @@ class ObligationService:
                 obligation_id = UUID(str(existing[0]))
             else:
                 raise ObligationError("Obligation could not be created.")
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return obligation_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()
 
 class SettlementService:
     """Allocate a confirmed cash movement against a real obligation."""

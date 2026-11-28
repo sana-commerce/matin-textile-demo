@@ -58,6 +58,28 @@ class InvoiceObligationAdapterTests(unittest.TestCase):
             InvoiceObligationAdapter.validate(
                 self.source(due_date=date(2026, 11, 1)))
 
+    def test_foreign_invoice_requires_complete_approved_fx_snapshot(self):
+        source = self.source(currency="USD", base_currency="IRR", base_total_minor=5250000,
+            currency_minor_unit_digits=2, base_currency_minor_unit_digits=0,
+            exchange_rate_id=uuid4(), exchange_rate="42000",
+            fx_rounding_mode="ROUND_HALF_UP")
+        InvoiceObligationAdapter.validate(source)
+
+    def test_foreign_invoice_without_rate_reference_is_rejected(self):
+        with self.assertRaises(ObligationError):
+            InvoiceObligationAdapter.validate(self.source(currency="USD",
+                base_currency="IRR", base_total_minor=5250000,
+                currency_minor_unit_digits=2, base_currency_minor_unit_digits=0,
+                exchange_rate="42000", fx_rounding_mode="ROUND_HALF_UP"))
+
+    def test_base_currency_invoice_must_have_rate_one_and_equal_base_total(self):
+        with self.assertRaises(ObligationError):
+            InvoiceObligationAdapter.validate(self.source(currency="IRR",
+                base_currency="IRR", base_total_minor=125001,
+                currency_minor_unit_digits=0, base_currency_minor_unit_digits=0,
+                exchange_rate="1", fx_rounding_mode=None))
+
+
 
 if __name__ == "__main__":
     unittest.main()

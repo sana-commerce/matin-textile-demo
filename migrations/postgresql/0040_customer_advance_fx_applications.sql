@@ -1,6 +1,26 @@
 -- Foreign-currency customer advance applications and compensating reversals.
 BEGIN;
 
+-- Current base carrying value of the unapplied portion; the original receipt
+-- amount_base_minor remains an immutable historical snapshot.
+ALTER TABLE sana_customer_advance
+  ADD COLUMN IF NOT EXISTS open_base_carrying_minor NUMERIC(20,0);
+UPDATE sana_customer_advance
+   SET open_base_carrying_minor=amount_base_minor
+ WHERE open_base_carrying_minor IS NULL;
+ALTER TABLE sana_customer_advance
+  ALTER COLUMN open_base_carrying_minor SET NOT NULL;
+DO $
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conname='sana_customer_advance_open_base_nonnegative') THEN
+    ALTER TABLE sana_customer_advance
+      ADD CONSTRAINT sana_customer_advance_open_base_nonnegative
+      CHECK (open_base_carrying_minor>=0);
+  END IF;
+END;
+$;
+
 CREATE TABLE IF NOT EXISTS sana_customer_advance_fx_application (
   id UUID PRIMARY KEY,
   ledger_id UUID NOT NULL REFERENCES sana_ledger(id) ON DELETE RESTRICT,
@@ -78,13 +98,13 @@ RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   v_ledger_status VARCHAR(16); v_base CHAR(3);
   v_advance_party UUID; v_advance_currency CHAR(3); v_advance_amount NUMERIC(20,0);
-  v_advance_base NUMERIC(20,0); v_advance_base_currency CHAR(3); v_advance_date DATE;
+  v_advance_base NUMERIC(20,0); v_advance_open_base NUMERIC(20,0); v_advance_base_currency CHAR(3); v_advance_date DATE;
   v_advance_rate_id UUID; v_advance_rate NUMERIC(30,12); v_advance_rounding VARCHAR(24);
   v_obligation_party UUID; v_direction VARCHAR(12); v_currency CHAR(3);
   v_obligation_amount NUMERIC(20,0); v_settled NUMERIC(20,0); v_status VARCHAR(20);
   v_obligation_base CHAR(3); v_open_base NUMERIC(20,0); v_obligation_date DATE;
   v_obligation_rate_id UUID; v_obligation_rate NUMERIC(30,12); v_obligation_rounding VARCHAR(24);
-  v_applied_native NUMERIC(20,0); v_released_base NUMERIC(20,0);
+  v_applied_native NUMERIC(20,0); v_released_base NUMERIC(20,0); v_open_native NUMERIC(20,0);
   v_expected_advance_base NUMERIC(20,0); v_expected_receivable_base NUMERIC(20,0);
   v_open_native NUMERIC(20,0); v_difference NUMERIC(20,0);
   v_advance_account UUID; v_ar_account UUID; v_gain_account UUID; v_loss_account UUID;
@@ -112,10 +132,10 @@ BEGIN
     RAISE EXCEPTION 'FX advance application requires an open ledger and foreign-currency receipt';
   END IF;
 
-  SELECT party_id,currency,amount_minor,amount_base_minor,base_currency,effective_date,
+  SELECT party_id,currency,amount_minor,amount_base_minor,open_base_carrying_minor,base_currency,effective_date,
          exchange_rate_id,exchange_rate,rounding_mode
     INTO v_advance_party,v_advance_currency,v_advance_amount,v_advance_base,
-         v_advance_base_currency,v_advance_date,v_advance_rate_id,v_advance_rate,v_advance_rounding
+         v_advance_open_base,v_advance_base_currency,v_advance_date,v_advance_rate_id,v_advance_rate,v_advance_rounding
     FROM sana_customer_advance
    WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id FOR UPDATE;
   IF NOT FOUND OR v_advance_party<>NEW.party_id OR v_advance_currency<>NEW.currency
@@ -161,14 +181,21 @@ BEGIN
                    WHERE advance_id=NEW.advance_id),0)
     INTO v_applied_native,v_released_base;
 
-  v_open_native:=v_obligation_amount-v_settled;
-  IF NEW.amount_minor>v_advance_amount-v_applied_native
-     OR NEW.amount_minor>v_open_native THEN
-    RAISE EXCEPTION 'FX application exceeds available advance or receivable';
+  v_open_native:=v_advance_amount-v_applied_native;
+  IF NEW.amount_minor>v_open_native THEN
+    RAISE EXCEPTION 'FX application exceeds available advance';
   END IF;
-  v_expected_advance_base:=sana_round_fx_minor(
-    v_advance_base*(v_applied_native+NEW.amount_minor)/v_advance_amount,
-    v_advance_rounding)-v_released_base;
+  v_open_native:=v_obligation_amount-v_settled;
+  IF NEW.amount_minor>v_open_native THEN
+    RAISE EXCEPTION 'FX application exceeds open receivable';
+  END IF;
+  IF NEW.amount_minor=v_advance_amount-v_applied_native THEN
+    v_expected_advance_base:=v_advance_open_base;
+  ELSE
+    v_expected_advance_base:=sana_round_fx_minor(
+      v_advance_open_base*NEW.amount_minor/(v_advance_amount-v_applied_native),
+      v_advance_rounding);
+  END IF;
   IF NEW.amount_minor=v_open_native THEN
     v_expected_receivable_base:=v_open_base;
   ELSE
@@ -244,6 +271,17 @@ BEGIN
       AND base_debit_minor=NEW.realized_loss_minor AND base_credit_minor=0
   ) THEN RAISE EXCEPTION 'FX advance application loss line is missing or invalid'; END IF;
 
+  PERFORM set_config('sana.customer_advance_balance','on',true);
+  UPDATE sana_customer_advance
+     SET open_base_carrying_minor=open_base_carrying_minor-NEW.advance_base_released_minor
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id
+     AND open_base_carrying_minor>=NEW.advance_base_released_minor;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FX advance carrying balance is insufficient'; END IF;
+  PERFORM set_config('sana.customer_advance_balance','on',true);
+  UPDATE sana_customer_advance
+     SET open_base_carrying_minor=open_base_carrying_minor+NEW.advance_base_released_minor
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FX advance carrying balance could not be restored'; END IF;
   PERFORM set_config('sana.obligation_settlement','on',true);
   PERFORM set_config('sana.fx_settlement','on',true);
   UPDATE sana_obligation
@@ -409,10 +447,34 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION sana_reject_customer_advance_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF (NEW.id,NEW.ledger_id,NEW.party_id,NEW.cash_transaction_id,NEW.receipt_journal_id,
+      NEW.currency,NEW.amount_minor,NEW.base_currency,NEW.amount_base_minor,
+      NEW.effective_date,NEW.idempotency_key,NEW.created_by,NEW.created_at,
+      NEW.exchange_rate_id,NEW.exchange_rate,NEW.rounding_mode,
+      NEW.currency_minor_unit_digits,NEW.base_currency_minor_unit_digits)
+     IS DISTINCT FROM
+     (OLD.id,OLD.ledger_id,OLD.party_id,OLD.cash_transaction_id,OLD.receipt_journal_id,
+      OLD.currency,OLD.amount_minor,OLD.base_currency,OLD.amount_base_minor,
+      OLD.effective_date,OLD.idempotency_key,OLD.created_by,OLD.created_at,
+      OLD.exchange_rate_id,OLD.exchange_rate,OLD.rounding_mode,
+      OLD.currency_minor_unit_digits,OLD.base_currency_minor_unit_digits) THEN
+    RAISE EXCEPTION 'Customer advance receipt identity and original FX snapshot are immutable';
+  END IF;
+  IF NEW.open_base_carrying_minor IS DISTINCT FROM OLD.open_base_carrying_minor
+     AND current_setting('sana.customer_advance_balance',true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'Customer advance carrying balance must change through controlled FX services';
+  END IF;
+  RETURN NEW;
+END;
+$;
+
 CREATE OR REPLACE FUNCTION sana_reject_customer_advance_fx_mutation()
-RETURNS trigger LANGUAGE plpgsql AS $$
+RETURNS trigger LANGUAGE plpgsql AS $
 BEGIN RAISE EXCEPTION 'FX customer advance applications and reversals are append-only'; END;
-$$;
+$;
 DROP TRIGGER IF EXISTS trg_sana_customer_advance_fx_application
  ON sana_customer_advance_fx_application;
 CREATE TRIGGER trg_sana_customer_advance_fx_application

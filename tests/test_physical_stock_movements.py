@@ -81,7 +81,7 @@ class PhysicalStockMovementTests(unittest.TestCase):
         negative = StockBalanceRecord(self.product, self.warehouse, None, "m",
                                       Decimal("-0.5"), Decimal(0), Decimal("-0.5"))
         repo = SafeInventoryRepository(negative)
-        with self.assertRaisesRegex(TradeRepositoryError, "Insufficient physical stock"):
+        with self.assertRaisesRegex(TradeRepositoryError, "Insufficient available stock"):
             repo.record_physical_movement(conn, self.context, **self._args("issue"))
         self.assertEqual(repo.recorded["movement_type"], "issue")
         sql = [statement for statement, _ in lock.sql]

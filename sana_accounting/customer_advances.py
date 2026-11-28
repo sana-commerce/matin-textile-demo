@@ -1,7 +1,7 @@
-"""Customer advance receipt and balance subledger.
+"""Customer advance receipt, immutable application and balance subledger.
 
-Receipts are posted to the ledger-scoped customer_advances liability mapping.
-Applications to receivables are deliberately handled by a separate workflow.
+Receipts post to the ledger-scoped liability mapping; base-currency applications
+release that liability against customer receivables without a cash movement.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class CustomerAdvanceReceipt:
 
 
 class CustomerAdvanceService:
-    """Record customer funds not yet applied to invoices, preserving party detail."""
+    """Record and apply customer funds while preserving immutable party detail."""
 
     def __init__(self, connection_factory: Callable[[], object],
                  cash: CashTransactionService,

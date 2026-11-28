@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sana_product_supplier (
     FOREIGN KEY (business_instance_id,product_id)
       REFERENCES sana_product(business_instance_id,id) ON DELETE RESTRICT,
     FOREIGN KEY (business_instance_id,supplier_party_id)
-      REFERENCES sana_party_role(business_instance_id,party_id) ON DELETE RESTRICT
+      REFERENCES sana_party(business_instance_id,id) ON DELETE RESTRICT
 );
 
 CREATE TABLE IF NOT EXISTS sana_warehouse (
@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS sana_sales_invoice (
     UNIQUE (business_instance_id,id),
     UNIQUE (business_instance_id,invoice_number),
     FOREIGN KEY (business_instance_id,customer_party_id)
-      REFERENCES sana_party_role(business_instance_id,party_id) ON DELETE RESTRICT,
+      REFERENCES sana_party(business_instance_id,id) ON DELETE RESTRICT,
     FOREIGN KEY (business_instance_id,ledger_id)
       REFERENCES sana_ledger(business_instance_id,id) ON DELETE RESTRICT,
     CHECK (due_date IS NULL OR due_date >= issue_date),
@@ -268,7 +268,7 @@ CREATE TABLE IF NOT EXISTS sana_purchase_invoice (
     UNIQUE (business_instance_id,id),
     UNIQUE (business_instance_id,invoice_number),
     FOREIGN KEY (business_instance_id,supplier_party_id)
-      REFERENCES sana_party_role(business_instance_id,party_id) ON DELETE RESTRICT,
+      REFERENCES sana_party(business_instance_id,id) ON DELETE RESTRICT,
     FOREIGN KEY (business_instance_id,ledger_id)
       REFERENCES sana_ledger(business_instance_id,id) ON DELETE RESTRICT,
     CHECK (due_date IS NULL OR due_date >= issue_date),
@@ -331,9 +331,10 @@ BEGIN
   IF invoice_status='posted' THEN
     RAISE EXCEPTION 'Lines of a posted invoice are immutable';
   END IF;
-  RETURN COALESCE(NEW,OLD);
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
 END;
-$$;
+$;
 DROP TRIGGER IF EXISTS sana_sales_invoice_line_immutable ON sana_sales_invoice_line;
 CREATE TRIGGER sana_sales_invoice_line_immutable BEFORE UPDATE OR DELETE ON sana_sales_invoice_line
  FOR EACH ROW EXECUTE FUNCTION sana_reject_posted_invoice_line_mutation();
@@ -341,14 +342,50 @@ DROP TRIGGER IF EXISTS sana_purchase_invoice_line_immutable ON sana_purchase_inv
 CREATE TRIGGER sana_purchase_invoice_line_immutable BEFORE UPDATE OR DELETE ON sana_purchase_invoice_line
  FOR EACH ROW EXECUTE FUNCTION sana_reject_posted_invoice_line_mutation();
 
--- Accounting obligations now point to canonical invoice rows through explicit FKs.
-ALTER TABLE sana_obligation
- ADD CONSTRAINT fk_sana_obligation_sales_invoice
- FOREIGN KEY (document_id) REFERENCES sana_sales_invoice(id) ON DELETE RESTRICT
- NOT VALID;
-ALTER TABLE sana_obligation
- ADD CONSTRAINT fk_sana_obligation_purchase_invoice
- FOREIGN KEY (document_id) REFERENCES sana_purchase_invoice(id) ON DELETE RESTRICT
- NOT VALID;
+-- document_id in sana_obligation remains source-neutral because sales and purchase
+-- UUID namespaces are independent. The owning invoice workflow validates source_module,
+-- source_id and party/ledger scope in the same transaction.
+
+CREATE OR REPLACE FUNCTION sana_validate_invoice_party_role()
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE required_role VARCHAR(16);
+BEGIN
+  required_role := CASE WHEN TG_TABLE_NAME='sana_sales_invoice' THEN 'customer' ELSE 'supplier' END;
+  IF NOT EXISTS (
+    SELECT 1 FROM sana_party_role r
+     WHERE r.business_instance_id=NEW.business_instance_id
+       AND r.party_id=CASE WHEN TG_TABLE_NAME='sana_sales_invoice'
+                           THEN NEW.customer_party_id ELSE NEW.supplier_party_id END
+       AND r.role_code=required_role AND r.is_active=true
+  ) THEN
+    RAISE EXCEPTION 'Invoice counterparty must have an active % role', required_role;
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS sana_sales_invoice_party_role ON sana_sales_invoice;
+CREATE TRIGGER sana_sales_invoice_party_role BEFORE INSERT OR UPDATE OF customer_party_id,business_instance_id
+ ON sana_sales_invoice FOR EACH ROW EXECUTE FUNCTION sana_validate_invoice_party_role();
+DROP TRIGGER IF EXISTS sana_purchase_invoice_party_role ON sana_purchase_invoice;
+CREATE TRIGGER sana_purchase_invoice_party_role BEFORE INSERT OR UPDATE OF supplier_party_id,business_instance_id
+ ON sana_purchase_invoice FOR EACH ROW EXECUTE FUNCTION sana_validate_invoice_party_role();
+
+CREATE OR REPLACE FUNCTION sana_validate_product_supplier_role()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM sana_party_role r
+     WHERE r.business_instance_id=NEW.business_instance_id
+       AND r.party_id=NEW.supplier_party_id
+       AND r.role_code='supplier' AND r.is_active=true
+  ) THEN
+    RAISE EXCEPTION 'Product supplier must have an active supplier role';
+  END IF;
+  RETURN NEW;
+END;
+$;
+DROP TRIGGER IF EXISTS sana_product_supplier_role_guard ON sana_product_supplier;
+CREATE TRIGGER sana_product_supplier_role_guard BEFORE INSERT OR UPDATE
+ ON sana_product_supplier FOR EACH ROW EXECUTE FUNCTION sana_validate_product_supplier_role();
 
 COMMIT;

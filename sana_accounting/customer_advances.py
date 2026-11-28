@@ -373,6 +373,19 @@ class CustomerAdvanceService:
                 raise CustomerAdvanceError("An open ledger is required.")
             base = str(ledger[1]).strip().upper()
 
+            cur.execute("""SELECT advance_id FROM sana_customer_advance_application
+                           WHERE id=%s AND ledger_id=%s""",
+                        (str(application_id),str(ledger_id)))
+            identity = cur.fetchone()
+            if identity is None:
+                raise CustomerAdvanceError("Original customer advance application was not found.")
+            advance_id_for_lock = UUID(str(identity[0]))
+            cur.execute("""SELECT id FROM sana_customer_advance
+                           WHERE id=%s AND ledger_id=%s FOR UPDATE""",
+                        (str(advance_id_for_lock),str(ledger_id)))
+            if cur.fetchone() is None:
+                raise CustomerAdvanceError("Original customer advance receipt was not found.")
+
             cur.execute("""SELECT id,journal_id,application_id,amount_minor,effective_date,reason
                            FROM sana_customer_advance_application_reversal
                            WHERE ledger_id=%s AND idempotency_key=%s FOR UPDATE""",

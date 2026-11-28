@@ -13,7 +13,6 @@ from .obligations import Obligation, ObligationError, ObligationService
 class InvoiceObligationSource:
     """A trusted, already-posted invoice snapshot supplied by its owning engine."""
     ledger_id: UUID
-    business_instance_id: UUID
     party_id: UUID
     source_module: str
     source_id: UUID

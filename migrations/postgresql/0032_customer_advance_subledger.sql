@@ -26,7 +26,7 @@ DECLARE
   v_cash_ledger UUID; v_cash_party UUID; v_cash_amount NUMERIC(20,0);
   v_cash_currency CHAR(3); v_cash_direction CHAR(1); v_cash_status VARCHAR(16);
   v_cash_journal UUID; v_journal_status VARCHAR(16); v_journal_ledger UUID;
-  v_party_business UUID; v_ledger_business UUID; v_base CHAR(3);
+  v_party_business UUID; v_ledger_business UUID; v_base CHAR(3); v_advance_account UUID;
 BEGIN
   SELECT ledger_id,counterparty_party_id,amount_minor,currency,direction,status,journal_id
     INTO v_cash_ledger,v_cash_party,v_cash_amount,v_cash_currency,v_cash_direction,v_cash_status,v_cash_journal
@@ -41,6 +41,17 @@ BEGIN
     FROM sana_journal WHERE id=NEW.receipt_journal_id FOR KEY SHARE;
   IF v_journal_status<>'posted' OR v_journal_ledger<>NEW.ledger_id THEN
     RAISE EXCEPTION 'Customer advance receipt journal must be posted in the same ledger';
+  END IF;
+  SELECT account_id INTO v_advance_account FROM sana_ledger_account_mapping
+    WHERE ledger_id=NEW.ledger_id AND mapping_code='customer_advances';
+  IF v_advance_account IS NULL OR NOT EXISTS (
+      SELECT 1 FROM sana_journal_line jl
+       WHERE jl.journal_id=NEW.receipt_journal_id AND jl.account_id=v_advance_account
+         AND jl.party_id=NEW.party_id AND jl.currency=NEW.currency
+         AND jl.credit_minor=NEW.amount_minor AND jl.debit_minor=0
+         AND jl.base_credit_minor=NEW.amount_base_minor AND jl.base_debit_minor=0
+  ) THEN
+    RAISE EXCEPTION 'Advance receipt journal must credit the mapped customer advances liability for this customer';
   END IF;
   SELECT business_instance_id INTO v_party_business FROM sana_party
     WHERE id=NEW.party_id AND is_active=true;

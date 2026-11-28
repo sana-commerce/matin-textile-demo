@@ -96,6 +96,27 @@ def main():
         "Approved exchange rates are immutable",
     )
 
+    def insert_self_approved_rate():
+        with session_scope() as db:
+            db.execute(text("""
+                INSERT INTO exchange_rates
+                (id, organization_id, base_currency_code, quote_currency_code, rate,
+                 effective_at, source_code, status, created_by, approved_by, approved_at,
+                 created_at, updated_at)
+                VALUES (:id, :org, 'USD', 'IRR', 42001, :effective_at,
+                        'self-approved-test', 'approved', :actor, :actor, :effective_at,
+                        :effective_at, :effective_at)
+            """), {
+                "id": str(uuid.uuid4()), "org": organization_id,
+                "actor": creator_id, "effective_at": now,
+            })
+
+    expect_database_rejection(
+        "Self-approved exchange-rate insertion",
+        insert_self_approved_rate,
+        "independent approver",
+    )
+
     print("PostgreSQL currency registry and approved FX-rate protections verified.")
 
 

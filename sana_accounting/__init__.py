@@ -16,6 +16,7 @@ from .fx_settlements import FXSettlementError, RealizedFXResult, OpenItemRevalua
 from .fx_settlement_service import FXSettlementService, FXSettlementServiceError, PostedFXSettlement
 from .fx_revaluation_service import FXRevaluationService, FXRevaluationError, FXRevaluationResult
 from .fx_reversals import FXSettlementReversalService, FXReversalError, PostedFXReversal
+from .customer_advances import CustomerAdvanceError, CustomerAdvanceReceipt, CustomerAdvanceService
 
 __all__ = [
     "JournalLine", "JournalPostingService", "PostingError",
@@ -33,4 +34,5 @@ __all__ = [
     "FXSettlementService", "FXSettlementServiceError", "PostedFXSettlement",
     "FXRevaluationService", "FXRevaluationError", "FXRevaluationResult",
     "FXSettlementReversalService", "FXReversalError", "PostedFXReversal",
+    "CustomerAdvanceError", "CustomerAdvanceReceipt", "CustomerAdvanceService",
 ]

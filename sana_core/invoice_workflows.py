@@ -286,7 +286,10 @@ class InvoicePostingService:
             # Idempotent replay: verify the existing posted invoice and return its linked accounting records.
             cur.execute(
                 f"""SELECT id,invoice_number,{config['party_column']},issue_date,due_date,
-                           currency,subtotal_minor,discount_minor,tax_minor,total_minor,status
+                           currency,subtotal_minor,discount_minor,tax_minor,total_minor,status,
+                           base_currency,currency_minor_unit_digits,base_currency_minor_unit_digits,
+                           exchange_rate_id,exchange_rate,fx_rounding_mode,
+                           base_subtotal_minor,base_discount_minor,base_tax_minor,base_total_minor
                     FROM {config['header']}
                     WHERE business_instance_id=%s AND invoice_number=%s FOR UPDATE""",
                 (scope, number),
@@ -300,6 +303,27 @@ class InvoicePostingService:
                           int(existing[8]), int(existing[9]), existing[10])
                 if actual != expected:
                     raise InvoiceWorkflowError("Invoice number already exists with a different snapshot.")
+                expected_fx = (
+                    base_code, int(currency_digits), int(base_digits),
+                    str(fx_rate_id) if fx_rate_id else None, rate_value, rounding_name,
+                    base_amounts.subtotal_minor,
+                    base_amounts.line_discount_minor + base_amounts.invoice_discount_minor,
+                    base_amounts.tax_minor, base_amounts.total_minor,
+                )
+                actual_fx = (
+                    str(existing[11]).strip().upper() if existing[11] else None,
+                    int(existing[12]) if existing[12] is not None else None,
+                    int(existing[13]) if existing[13] is not None else None,
+                    str(existing[14]) if existing[14] else None,
+                    Decimal(str(existing[15])) if existing[15] is not None else None,
+                    existing[16],
+                    int(existing[17]) if existing[17] is not None else None,
+                    int(existing[18]) if existing[18] is not None else None,
+                    int(existing[19]) if existing[19] is not None else None,
+                    int(existing[20]) if existing[20] is not None else None,
+                )
+                if actual_fx != expected_fx:
+                    raise InvoiceWorkflowError("Invoice number already exists with a different FX snapshot.")
                 invoice_id = UUID(str(existing[0]))
                 cur.execute(
                     f"""SELECT product_id,variant_id,description_snapshot,quantity,unit_code,
@@ -346,12 +370,21 @@ class InvoicePostingService:
                 f"""INSERT INTO {config['header']}
                     (business_instance_id,ledger_id,{config['party_column']},invoice_number,
                      status,issue_date,due_date,currency,subtotal_minor,discount_minor,
-                     tax_minor,total_minor,notes,created_by)
-                    VALUES (%s,%s,%s,%s,'draft',%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     tax_minor,total_minor,notes,created_by,base_currency,
+                     currency_minor_unit_digits,base_currency_minor_unit_digits,
+                     exchange_rate_id,exchange_rate,fx_rounding_mode,
+                     base_subtotal_minor,base_discount_minor,base_tax_minor,base_total_minor)
+                    VALUES (%s,%s,%s,%s,'draft',%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     RETURNING id""",
                 (scope, str(ledger_id), str(counterparty_party_id), number, issue_date,
                  due_date, currency_code, subtotal, discount, tax, total, notes,
-                 str(created_by) if created_by else None),
+                 str(created_by) if created_by else None, base_code,
+                 int(currency_digits), int(base_digits),
+                 str(fx_rate_id) if fx_rate_id else None, rate_value, rounding_name,
+                 base_amounts.subtotal_minor,
+                 base_amounts.line_discount_minor + base_amounts.invoice_discount_minor,
+                 base_amounts.tax_minor, base_amounts.total_minor),
             )
             invoice_id = UUID(str(cur.fetchone()[0]))
 

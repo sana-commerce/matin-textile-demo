@@ -1,5 +1,5 @@
--- Controlled, auditable identity map for SQLite-to-PostgreSQL imports.
--- This migration creates bookkeeping only; it does not import business records.
+-- Controlled, auditable legacy imports. Reuse the canonical cross-reference
+-- created by 0012; never create a parallel source-to-target identity table.
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS sana_legacy_import_batch (
@@ -30,26 +30,22 @@ CREATE TABLE IF NOT EXISTS sana_legacy_import_batch (
 CREATE INDEX IF NOT EXISTS ix_sana_legacy_import_batch_status
   ON sana_legacy_import_batch(business_instance_id,status,created_at DESC);
 
-CREATE TABLE IF NOT EXISTS sana_legacy_record_map (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    business_instance_id UUID NOT NULL,
-    batch_id UUID NOT NULL,
-    source_table VARCHAR(100) NOT NULL,
-    source_primary_key VARCHAR(240) NOT NULL,
-    target_table VARCHAR(100) NOT NULL,
-    target_id UUID NOT NULL,
-    source_payload_sha256 CHAR(64) NOT NULL,
-    imported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    FOREIGN KEY (business_instance_id,batch_id)
-      REFERENCES sana_legacy_import_batch(business_instance_id,id) ON DELETE RESTRICT,
-    UNIQUE (business_instance_id,batch_id,source_table,source_primary_key),
-    CHECK (length(trim(source_table)) > 0),
-    CHECK (length(trim(source_primary_key)) > 0),
-    CHECK (length(trim(target_table)) > 0),
-    CHECK (source_payload_sha256 ~ '^[0-9a-f]{64}$')
-);
-CREATE INDEX IF NOT EXISTS ix_sana_legacy_record_map_target
-  ON sana_legacy_record_map(business_instance_id,target_table,target_id);
+-- 0012 already defined sana_legacy_record_map with canonical field names:
+-- source_system/source_entity/source_record_id and target_entity/target_record_id.
+ALTER TABLE sana_legacy_record_map
+  ADD COLUMN IF NOT EXISTS batch_id UUID;
+
+ALTER TABLE sana_legacy_record_map
+  ADD CONSTRAINT fk_sana_legacy_record_map_batch
+  FOREIGN KEY (business_instance_id,batch_id)
+  REFERENCES sana_legacy_import_batch(business_instance_id,id) ON DELETE RESTRICT;
+
+ALTER TABLE sana_legacy_record_map
+  ADD CONSTRAINT ck_sana_legacy_record_map_checksum
+  CHECK (source_checksum IS NULL OR source_checksum ~ '^[0-9a-f]{64}$');
+
+CREATE INDEX IF NOT EXISTS ix_sana_legacy_record_map_batch
+  ON sana_legacy_record_map(business_instance_id,batch_id,source_entity);
 
 CREATE TABLE IF NOT EXISTS sana_legacy_import_event (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,10 +85,8 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'Invalid legacy import batch transition: % -> %',OLD.status,NEW.status;
     END IF;
-    IF NEW.status='approved' THEN
-      IF NEW.approved_by IS NULL OR NEW.approved_at IS NULL THEN
-        RAISE EXCEPTION 'Approval requires an approving user and timestamp';
-      END IF;
+    IF NEW.status='approved' AND (NEW.approved_by IS NULL OR NEW.approved_at IS NULL) THEN
+      RAISE EXCEPTION 'Approval requires an approving user and timestamp';
     END IF;
     IF NEW.status='running' AND NEW.started_at IS NULL THEN
       RAISE EXCEPTION 'Running batch requires started_at';
@@ -114,12 +108,12 @@ CREATE TRIGGER sana_legacy_import_batch_event_capture
   FOR EACH ROW EXECUTE FUNCTION sana_capture_legacy_import_event();
 
 CREATE OR REPLACE FUNCTION sana_touch_legacy_import_batch()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   NEW.updated_at := now();
   RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS sana_legacy_import_batch_touch ON sana_legacy_import_batch;
 CREATE TRIGGER sana_legacy_import_batch_touch
   BEFORE UPDATE ON sana_legacy_import_batch

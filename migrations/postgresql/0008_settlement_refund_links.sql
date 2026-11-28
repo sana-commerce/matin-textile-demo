@@ -81,8 +81,7 @@ BEGIN
     IF original_party IS NOT NULL AND obligation_party <> original_party THEN
         RAISE EXCEPTION 'Refund counterparty must match the original settlement party';
     END IF;
-    IF (SELECT counterparty_party_id FROM sana_cash_transaction
-         WHERE id=NEW.cash_transaction_id) IS DISTINCT FROM obligation_party THEN
+    IF cash_party IS DISTINCT FROM obligation_party THEN
         RAISE EXCEPTION 'Refund transaction must identify the obligation party';
     END IF;
     RETURN NEW;

@@ -4,7 +4,7 @@ from datetime import date
 from uuid import uuid4
 
 from sana_accounting.statements import (
-    PartyStatementError, _Event, _assemble,
+    PartyStatementError, _Event, _assemble, _cash_balance_delta,
 )
 
 
@@ -65,6 +65,14 @@ class PartyStatementAssemblyTests(unittest.TestCase):
         self.assertEqual(statement.closing_balances, {"IRR": -300})
         self.assertTrue(statement.entries[2].informational)
         self.assertTrue(statement.entries[3].informational)
+
+
+    def test_cash_advance_delta_excludes_allocated_and_refund_amounts(self):
+        self.assertEqual(_cash_balance_delta("I", 1200, 700, "confirmed", "manual"), -500)
+        self.assertEqual(_cash_balance_delta("O", 1200, 700, "confirmed", "manual"), 500)
+        self.assertEqual(_cash_balance_delta("I", 700, 700, "confirmed", "manual"), 0)
+        self.assertEqual(_cash_balance_delta("O", 400, 0, "confirmed", "settlement_refund"), 0)
+        self.assertEqual(_cash_balance_delta("I", 400, 0, "recorded", "manual"), 0)
 
     def test_rejects_inverted_date_range(self):
         with self.assertRaises(PartyStatementError):

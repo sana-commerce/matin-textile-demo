@@ -79,14 +79,21 @@ class FXRevaluationService:
                 if (str(prior[3]) != str(fiscal_period_id) or prior[4] != as_of_date
                     or prior[5] != rounding_mode):
                     raise FXRevaluationError("Idempotency key was already used for a different revaluation run.")
-                cur.execute("""SELECT currency,rate_id FROM sana_fx_revaluation_item
-                               WHERE run_id=%s ORDER BY currency""", (str(prior[0]),))
+                cur.execute("""SELECT currency,rate_id FROM sana_fx_revaluation_item WHERE run_id=%s
+                               UNION ALL
+                               SELECT currency,rate_id FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s
+                               ORDER BY currency""", (str(prior[0]),str(prior[0])))
                 stored_rates = {str(row[0]).strip().upper(): UUID(str(row[1])) for row in cur.fetchall()}
                 if any(normalized_rates.get(code) != rate_id for code, rate_id in stored_rates.items()):
                     raise FXRevaluationError("Idempotency key does not match the original closing-rate snapshots.")
-                cur.execute("""SELECT COUNT(*),COALESCE(SUM(unrealized_gain_minor),0),
-                                      COALESCE(SUM(unrealized_loss_minor),0)
-                               FROM sana_fx_revaluation_item WHERE run_id=%s""", (str(prior[0]),))
+                cur.execute("""SELECT
+                                 (SELECT COUNT(*) FROM sana_fx_revaluation_item WHERE run_id=%s)
+                                 +(SELECT COUNT(*) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s),
+                                 (SELECT COALESCE(SUM(unrealized_gain_minor),0) FROM sana_fx_revaluation_item WHERE run_id=%s)
+                                 +(SELECT COALESCE(SUM(unrealized_gain_minor),0) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s),
+                                 (SELECT COALESCE(SUM(unrealized_loss_minor),0) FROM sana_fx_revaluation_item WHERE run_id=%s)
+                                 +(SELECT COALESCE(SUM(unrealized_loss_minor),0) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s)""",
+                            (str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0])))
                 totals = cur.fetchone()
                 if owns_connection:
                     conn.commit()

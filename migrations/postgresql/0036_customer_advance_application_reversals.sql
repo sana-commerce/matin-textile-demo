@@ -47,7 +47,7 @@ BEGIN
   IF NOT FOUND OR v_app_ledger<>NEW.ledger_id OR v_app_advance<>NEW.advance_id
      OR v_app_obligation<>NEW.obligation_id OR v_app_party<>NEW.party_id
      OR v_app_currency<>NEW.currency OR v_app_amount<NEW.amount_minor
-     OR v_app_base<>NEW.base_amount_minor OR NEW.currency<>v_base
+     OR v_app_base<>v_app_amount OR NEW.currency<>v_base
      OR NEW.base_amount_minor<>NEW.amount_minor THEN
     RAISE EXCEPTION 'Reversal must match the original base-currency advance application';
   END IF;

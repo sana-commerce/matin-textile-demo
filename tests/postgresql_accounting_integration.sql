@@ -12,6 +12,8 @@ DECLARE
     v_cash UUID;
     v_allocation UUID;
     v_reversal UUID;
+    v_refund_cash UUID;
+    v_refund_link UUID;
     v_balance NUMERIC(20,0);
     v_status VARCHAR(20);
     v_rejected BOOLEAN;
@@ -66,6 +68,32 @@ BEGIN
       FROM sana_obligation WHERE id=v_obligation;
     IF v_balance <> 600 OR v_status <> 'partially_settled' THEN
         RAISE EXCEPTION 'Partial reversal did not restore outstanding balance';
+    END IF;
+
+    INSERT INTO sana_cash_transaction(ledger_id,financial_account_id,direction,amount_minor,
+        currency,effective_date,counterparty_party_id,source_module,source_type,source_id,
+        status,idempotency_key)
+    VALUES (v_ledger,v_financial,'O',400,'IRR','2026-11-28',v_party,
+        'accounting','settlement_refund',v_reversal,'confirmed','it-refund-1')
+    RETURNING id INTO v_refund_cash;
+
+    INSERT INTO sana_settlement_reversal_cash_link(ledger_id,reversal_id,cash_transaction_id)
+    VALUES (v_ledger,v_reversal,v_refund_cash) RETURNING id INTO v_refund_link;
+
+    IF NOT EXISTS (SELECT 1 FROM sana_settlement_reversal_cash_link
+                   WHERE id=v_refund_link AND cash_transaction_id=v_refund_cash) THEN
+        RAISE EXCEPTION 'Actual cash refund was not linked to the settlement reversal';
+    END IF;
+
+    v_rejected := false;
+    BEGIN
+        UPDATE sana_settlement_reversal_cash_link SET ledger_id=gen_random_uuid()
+         WHERE id=v_refund_link;
+    EXCEPTION WHEN OTHERS THEN
+        v_rejected := true;
+    END;
+    IF NOT v_rejected THEN
+        RAISE EXCEPTION 'Refund link update was not rejected';
     END IF;
 
     v_rejected := false;

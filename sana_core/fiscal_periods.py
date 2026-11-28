@@ -12,8 +12,9 @@ from sqlalchemy.orm import Session
 
 from .db import session_scope
 from .models import (
-    AuditEvent, BankStatement, FiscalCalendar, FiscalPeriod, JournalEntry,
-    JournalLine, LedgerAccount, Organization, PeriodCloseRun, PeriodReopenEvent, new_id,
+    AuditEvent, BankStatement, Currency, ExchangeRate, FiscalCalendar, FiscalPeriod,
+    JournalEntry, JournalLine, LedgerAccount, Organization, OrganizationFinancialSettings,
+    PeriodCloseRun, PeriodReopenEvent, new_id,
 )
 
 
@@ -343,6 +344,42 @@ def _period_close_snapshot(db: Session, period: FiscalPeriod) -> tuple[dict, lis
         }
         for row in trial_rows
     ]
+    # Period close must not silently accept foreign-currency exposure without
+    # an explicit base currency and an approved rate effective at the cutoff.
+    financial_settings = db.get(OrganizationFinancialSettings, period.organization_id)
+    base_currency = financial_settings.base_currency_code if financial_settings else None
+    missing_closing_exchange_rates = []
+    closing_exchange_rates = []
+    if base_currency:
+        foreign_balances = sorted({
+            row["currency"] for row in trial_balance
+            if row["currency"] != base_currency and row["closing_net_minor"] != 0
+        })
+        for foreign_currency in foreign_balances:
+            rate = db.scalar(select(ExchangeRate).where(
+                ExchangeRate.organization_id == period.organization_id,
+                ExchangeRate.base_currency_code == foreign_currency,
+                ExchangeRate.quote_currency_code == base_currency,
+                ExchangeRate.status == "approved",
+                ExchangeRate.effective_at < period_end_exclusive,
+            ).order_by(ExchangeRate.effective_at.desc(), ExchangeRate.id.desc()).limit(1))
+            if rate is None:
+                missing_closing_exchange_rates.append({
+                    "currency": foreign_currency,
+                    "base_currency": base_currency,
+                    "as_of_date": period.end_date.isoformat(),
+                })
+            else:
+                closing_exchange_rates.append({
+                    "currency": foreign_currency,
+                    "base_currency": base_currency,
+                    "rate_id": rate.id,
+                    "rate": format(rate.rate, "f"),
+                    "effective_at": rate.effective_at.isoformat(),
+                    "source_code": rate.source_code,
+                    "approved_at": rate.approved_at.isoformat() if rate.approved_at else None,
+                })
+
     currency_totals: dict[str, dict[str, int]] = {}
     for row in trial_balance:
         total = currency_totals.setdefault(row["currency"], {"debit_minor": 0, "credit_minor": 0})
@@ -367,10 +404,14 @@ def _period_close_snapshot(db: Session, period: FiscalPeriod) -> tuple[dict, lis
         "posted_entries_without_lines": missing_lines,
         "unbalanced_journal_entries": unbalanced,
         "unbalanced_trial_balance": unbalanced_currency_totals,
+        "base_currency_not_configured": base_currency is None,
+        "missing_closing_exchange_rates": missing_closing_exchange_rates,
+        "closing_exchange_rates": closing_exchange_rates,
         "unreconciled_bank_statements": sorted(open_bank_statements),
         "passed": (
             draft_count == 0 and not missing_lines and not unbalanced
             and not unbalanced_currency_totals and not open_bank_statements
+            and base_currency is not None and not missing_closing_exchange_rates
         ),
     }
     return checks, trial_balance

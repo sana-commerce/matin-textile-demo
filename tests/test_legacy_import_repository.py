@@ -107,6 +107,16 @@ class LegacyImportRepositoryValidationTests(unittest.TestCase):
                 source_payload_sha256="a" * 64,
             )
 
+    def test_import_record_rejects_payload_mutated_after_hashing(self):
+        payload = {"id": 12}
+        record = LegacySourceRecord("customers", "12", payload, payload_hash(payload))
+        payload["id"] = 13
+        with self.assertRaises(LegacyImportError):
+            self.repository.import_record(
+                self.connection, self.context, batch_id=uuid4(), source_record=record,
+                mapper=lambda *_args: ("sana_party", uuid4()),
+            )
+
     def test_import_retry_reuses_existing_mapping_without_calling_mapper(self):
         digest = payload_hash({"id": 12})
         record = LegacySourceRecord("customers", "12", {"id": 12}, digest)

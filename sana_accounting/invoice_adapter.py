@@ -54,7 +54,7 @@ class InvoiceObligationAdapter:
         if source.due_date is not None and source.due_date < source.issue_date:
             raise ObligationError("Invoice due date cannot precede its issue date.")
 
-    def create_from_invoice(self, source: InvoiceObligationSource) -> UUID:
+    def create_from_invoice(self, source: InvoiceObligationSource, *, connection=None) -> UUID:
         self.validate(source)
         direction = self.ALLOWED_MODULES[source.source_module]
         item = Obligation(
@@ -71,4 +71,4 @@ class InvoiceObligationAdapter:
             document_number=source.invoice_number.strip(),
             source_module=source.source_module,
         )
-        return self._obligations.create(item)
+        return self._obligations.create(item, connection=connection)

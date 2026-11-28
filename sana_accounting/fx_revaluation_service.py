@@ -93,6 +93,20 @@ class FXRevaluationService:
             base_currency = str(ledger[0]).strip().upper()
             business_id = UUID(str(ledger[1]))
 
+            # A date may be revalued again only after its previous run has
+            # been explicitly reversed. The ledger row above serializes this check.
+            cur.execute("""SELECT r.id
+                           FROM sana_fx_revaluation_run r
+                           LEFT JOIN sana_fx_revaluation_reversal x ON x.original_run_id=r.id
+                           WHERE r.ledger_id=%s AND r.as_of_date=%s AND x.id IS NULL
+                           FOR UPDATE OF r""",
+                        (str(ledger_id), as_of_date))
+            active_run = cur.fetchone()
+            if active_run:
+                raise FXRevaluationError(
+                    "An active revaluation already exists for this ledger and date; reverse it before recalculating."
+                )
+
             cur.execute("""SELECT o.id,o.party_id,o.direction,o.currency,
                                   o.amount_minor-o.settled_minor,o.open_base_carrying_minor,
                                   o.currency_minor_unit_digits,o.base_currency_minor_unit_digits

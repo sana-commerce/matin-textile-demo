@@ -54,7 +54,7 @@ BEGIN
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS sana_journal_immutable ON sana_journal;
 CREATE TRIGGER sana_journal_immutable BEFORE UPDATE OR DELETE ON sana_journal
@@ -73,7 +73,7 @@ BEGIN
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 DROP TRIGGER IF EXISTS sana_journal_line_immutable ON sana_journal_line;
 CREATE TRIGGER sana_journal_line_immutable BEFORE INSERT OR UPDATE OR DELETE ON sana_journal_line

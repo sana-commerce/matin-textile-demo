@@ -83,6 +83,9 @@ BEGIN
         AND status='partially_settled') THEN
     RAISE EXCEPTION 'Application did not update receivable carrying balance correctly';
   END IF;
+  IF (SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=v_advance)<>4000 THEN
+    RAISE EXCEPTION 'Base-currency advance carrying balance was not reduced by its application';
+  END IF;
   IF (SELECT COUNT(*) FROM sana_cash_transaction WHERE ledger_id=v_ledger)<>1 THEN
     RAISE EXCEPTION 'Advance application must not create another cash transaction';
   END IF;
@@ -109,6 +112,9 @@ BEGIN
       WHERE id=v_obligation AND settled_minor=4000 AND settled_base_minor=4000
         AND open_base_carrying_minor=4000 AND status='partially_settled') THEN
     RAISE EXCEPTION 'Advance application reversal did not restore receivable balance and carrying value';
+  END IF;
+  IF (SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=v_advance)<>6000 THEN
+    RAISE EXCEPTION 'Base-currency advance carrying balance was not restored by its reversal';
   END IF;
   IF (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance WHERE ledger_id=v_ledger)
        - (SELECT COALESCE(SUM(amount_minor),0) FROM sana_customer_advance_application WHERE ledger_id=v_ledger)
@@ -145,6 +151,10 @@ BEGIN
       party_id,journal_id,currency,amount_minor,base_amount_minor,effective_date,idempotency_key)
   VALUES (v_app2,v_ledger,v_advance,v_obligation,v_party,v_app_journal2,'IRR',
       3000,3000,'2026-11-29','it-app-restored');
+
+  IF (SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=v_advance)<>3000 THEN
+    RAISE EXCEPTION 'Reapplication did not consume the restored advance carrying balance';
+  END IF;
 
   v_app3 := gen_random_uuid();
   INSERT INTO sana_journal(ledger_id,fiscal_period_id,journal_no,journal_date,source_module,

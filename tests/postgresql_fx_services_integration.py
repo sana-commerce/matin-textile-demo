@@ -244,19 +244,54 @@ def main() -> None:
                             base_credit_minor=420000, exchange_rate="42000"),
             ], idempotency_key="fx-svc-invoice-journal-2", connection=conn,
         )
-        closed = close_service.close(
-            ledger_id=ledger, fiscal_period_id=period, connection=conn,
+        approval_service = FiscalPeriodCloseApprovalService(lambda: None)
+        requester_id, approver_id = uuid4(), uuid4()
+        close_request = approval_service.request(
+            ledger_id=ledger, fiscal_period_id=period,
+            request_reason="All November control accounts reconciled",
+            idempotency_key="period-close-request-2026-11",
+            requested_by=requester_id, connection=conn,
         )
-        assert closed.closed and not closed.already_closed
-        assert closed.reconciliation_passed and len(closed.snapshot_sha256) == 64
-        replay_close = close_service.close(
-            ledger_id=ledger, fiscal_period_id=period, connection=conn,
+        assert close_request.status == "pending" and not close_request.already_requested
+        request_replay = approval_service.request(
+            ledger_id=ledger, fiscal_period_id=period,
+            request_reason="All November control accounts reconciled",
+            idempotency_key="period-close-request-2026-11",
+            requested_by=requester_id, connection=conn,
         )
-        assert replay_close.closed and replay_close.already_closed
-        assert replay_close.snapshot_sha256 == closed.snapshot_sha256
+        assert request_replay.request_id == close_request.request_id
+        assert request_replay.already_requested
+        try:
+            approval_service.approve(
+                request_id=close_request.request_id, approver_id=requester_id,
+                connection=conn,
+            )
+            raise AssertionError("Requester must not approve their own close request.")
+        except FiscalPeriodCloseApprovalError as exc:
+            assert "different users" in str(exc).lower()
+        closed = approval_service.approve(
+            request_id=close_request.request_id, approver_id=approver_id,
+            decision_reason="Reviewed reconciliation evidence and approved",
+            connection=conn,
+        )
+        assert closed.status == "approved" and closed.decided_by == approver_id
+        assert len(closed.close_snapshot_sha256) == 64
+        replay_close = approval_service.approve(
+            request_id=close_request.request_id, approver_id=uuid4(), connection=conn,
+        )
+        assert replay_close.status == "approved"
+        assert replay_close.decided_by == approver_id
+        assert replay_close.close_snapshot_sha256 == closed.close_snapshot_sha256
         with conn.cursor() as cur:
             cur.execute("SELECT status FROM sana_fiscal_period WHERE id=%s", (str(period),))
             assert cur.fetchone()[0] == "closed"
+            cur.execute("SELECT status,decided_by FROM sana_fiscal_period_close_request WHERE id=%s",
+                        (str(close_request.request_id),))
+            request_status, decided_by = cur.fetchone()
+            assert request_status == "approved" and str(decided_by) == str(approver_id)
+            cur.execute("SELECT event_type FROM sana_fiscal_period_close_event WHERE request_id=%s ORDER BY event_at",
+                        (str(close_request.request_id),))
+            assert [row[0] for row in cur.fetchall()] == ["requested","approved"]
             cur.execute("""SELECT reconciliation_passed,report_sha256
                            FROM sana_fiscal_period_close_snapshot WHERE fiscal_period_id=%s""",
                         (str(period),))

@@ -271,6 +271,33 @@ END;
 $$;
 
 
+
+CREATE OR REPLACE FUNCTION sana_initialize_obligation_base_snapshot()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_base CHAR(3); v_digits SMALLINT;
+BEGIN
+ SELECT base_currency INTO v_base FROM sana_ledger WHERE id=NEW.ledger_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Obligation ledger does not exist'; END IF;
+ IF NEW.currency=v_base AND NEW.base_currency IS NULL
+    AND NEW.amount_base_minor IS NULL AND NEW.exchange_rate IS NULL THEN
+  SELECT minor_unit_digits INTO v_digits FROM sana_currency
+   WHERE code=v_base AND is_active=true;
+  IF v_digits IS NULL THEN RAISE EXCEPTION 'Ledger base currency is not active'; END IF;
+  NEW.base_currency:=v_base;
+  NEW.amount_base_minor:=NEW.amount_minor;
+  NEW.open_base_carrying_minor:=NEW.amount_minor;
+  NEW.currency_minor_unit_digits:=v_digits;
+  NEW.base_currency_minor_unit_digits:=v_digits;
+  NEW.exchange_rate:=1;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_sana_initialize_obligation_base_snapshot ON sana_obligation;
+CREATE TRIGGER trg_sana_initialize_obligation_base_snapshot
+ BEFORE INSERT ON sana_obligation
+ FOR EACH ROW EXECUTE FUNCTION sana_initialize_obligation_base_snapshot();
+
 CREATE OR REPLACE FUNCTION sana_require_fx_settlement_for_foreign_items()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE v_obligation_currency CHAR(3); v_base_currency CHAR(3);

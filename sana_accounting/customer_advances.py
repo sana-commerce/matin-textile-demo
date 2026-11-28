@@ -113,7 +113,7 @@ class CustomerAdvanceService:
                 (ledger_id,party_id,cash_transaction_id,receipt_journal_id,currency,
                  amount_minor,base_currency,amount_base_minor,
                  effective_date,idempotency_key,created_by)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 RETURNING id""",
                 (str(item.ledger_id),str(item.party_id),str(cash_id),str(journal_id),
                  item.currency.upper(),item.amount_minor,

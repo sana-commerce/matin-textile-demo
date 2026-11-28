@@ -19,6 +19,9 @@ DECLARE
     v_status VARCHAR(20);
     v_rejected BOOLEAN;
 BEGIN
+    INSERT INTO sana_business_instance(id,code,display_name,base_currency)
+    VALUES (v_business,'IT-BUSINESS','Integration Test Business','IRR');
+
     INSERT INTO sana_ledger(business_instance_id,code,name,base_currency,fiscal_year_label)
     VALUES (v_business,'IT-LEDGER','Integration Test Ledger','IRR','1405')
     RETURNING id INTO v_ledger;

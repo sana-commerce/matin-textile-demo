@@ -102,7 +102,7 @@ class CustomerAdvanceTests(unittest.TestCase):
         item = CustomerAdvanceReceipt(
             ledger_id=self.ledger, party_id=self.party,
             financial_account_id=self.bank, fiscal_period_id=self.period,
-            amount_minor=10000, base_amount_minor=420000, currency="USD",
+            amount_minor=10000, base_amount_minor=4200, currency="USD",
             effective_date=date(2026, 11, 29), idempotency_key="advance:usd",
             description="USD customer advance", exchange_rate_id=rate_id,
         )

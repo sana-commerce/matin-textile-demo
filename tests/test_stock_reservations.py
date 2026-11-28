@@ -58,7 +58,7 @@ class StockReservationTests(unittest.TestCase):
                          warehouse_id=self.warehouse, quantity="3", unit_code="m",
                          source_module="sales", source_type="order",
                          source_id=self.source, idempotency_key="reserve-1")
-        self.assertEqual(len(cur.sql), 2)
+        self.assertEqual(len(cur.sql), 3)
 
     def test_reservation_idempotent_replay_checks_full_snapshot(self):
         old = (self.reservation, self.product, None, self.warehouse,

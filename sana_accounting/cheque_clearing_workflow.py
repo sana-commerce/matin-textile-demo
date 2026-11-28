@@ -244,6 +244,12 @@ class ChequeClearingWorkflow:
             raise ChequeClearingError("This split-clearing path currently supports ledger base-currency cheques only.")
         if total != amount_minor or base_amount_minor != amount_minor:
             raise ChequeClearingError("Split allocations must exactly equal the full base-currency cheque amount.")
+        cur.execute("""SELECT account_id FROM sana_ledger_account_mapping
+                       WHERE ledger_id=%s AND mapping_code='accounts_receivable'""",
+                    (str(ledger_id),))
+        mapped_ar = cur.fetchone()
+        if mapped_ar is None or str(mapped_ar[0]) != str(receivables_control_account_id):
+            raise ChequeClearingError("The cash counter-account must be this ledger's mapped receivables control account.")
 
         for obligation_id, allocated, _ in normalized:
             cur.execute("""SELECT ledger_id,party_id,direction,currency,amount_minor,

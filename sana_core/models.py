@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from sqlalchemy import BigInteger, LargeBinary
 from datetime import date, datetime, timezone
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 def new_id() -> str:
@@ -1493,3 +1493,94 @@ class SupplierAccountingRule(Base, TimestampMixin):
     bank_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     received_check_account_id: Mapped[str | None] = mapped_column(ForeignKey("ledger_accounts.id", ondelete="RESTRICT"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Currency(Base, TimestampMixin):
+    """Currency registry; minor units are explicit and never inferred from symbols."""
+    __tablename__ = "currencies"
+    code: Mapped[str] = mapped_column(String(12), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    currency_kind: Mapped[str] = mapped_column(String(16), default="iso4217", nullable=False)
+    minor_unit_digits: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (
+        CheckConstraint("currency_kind IN ('iso4217', 'custom')", name="ck_currency_kind"),
+        CheckConstraint("minor_unit_digits BETWEEN 0 AND 4", name="ck_currency_minor_digits"),
+    )
+
+
+class OrganizationCurrency(Base, TimestampMixin):
+    """Currencies explicitly enabled for one business organization."""
+    __tablename__ = "organization_currencies"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    currency_code: Mapped[str] = mapped_column(
+        ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "currency_code", name="uq_org_currency_code"),
+    )
+
+
+class OrganizationFinancialSettings(Base, TimestampMixin):
+    """Explicit base-currency and rounding policy for an organization."""
+    __tablename__ = "organization_financial_settings"
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    base_currency_code: Mapped[str] = mapped_column(
+        ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    rounding_mode: Mapped[str] = mapped_column(String(24), default="ROUND_HALF_UP", nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    __table_args__ = (
+        CheckConstraint(
+            "rounding_mode IN ('ROUND_HALF_UP', 'ROUND_HALF_EVEN', 'ROUND_DOWN')",
+            name="ck_org_financial_rounding_mode",
+        ),
+    )
+
+
+class ExchangeRate(Base, TimestampMixin):
+    """Approved, immutable quote-per-one-base exchange-rate snapshot."""
+    __tablename__ = "exchange_rates"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    base_currency_code: Mapped[str] = mapped_column(
+        ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    quote_currency_code: Mapped[str] = mapped_column(
+        ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
+    )
+    rate: Mapped[object] = mapped_column(Numeric(30, 12), nullable=False)
+    effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source_code: Mapped[str] = mapped_column(String(80), default="manual", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        CheckConstraint("rate > 0", name="ck_exchange_rate_positive"),
+        CheckConstraint(
+            "base_currency_code <> quote_currency_code OR rate = 1",
+            name="ck_exchange_rate_identity_pair",
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'approved', 'rejected')",
+            name="ck_exchange_rate_status",
+        ),
+        UniqueConstraint(
+            "organization_id", "base_currency_code", "quote_currency_code",
+            "effective_at", "source_code", name="uq_exchange_rate_org_pair_time_source",
+        ),
+        Index(
+            "ix_exchange_rate_org_pair_effective",
+            "organization_id", "base_currency_code", "quote_currency_code", "effective_at",
+        ),
+    )

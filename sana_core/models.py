@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 from sqlalchemy import BigInteger, LargeBinary
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -1557,7 +1558,7 @@ class ExchangeRate(Base, TimestampMixin):
     quote_currency_code: Mapped[str] = mapped_column(
         ForeignKey("currencies.code", ondelete="RESTRICT"), nullable=False
     )
-    rate: Mapped[object] = mapped_column(Numeric(30, 12), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(30, 12), nullable=False)
     effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source_code: Mapped[str] = mapped_column(String(80), default="manual", nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)

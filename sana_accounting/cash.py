@@ -34,7 +34,13 @@ class CashTransactionService:
     def __init__(self, connection_factory: Callable[[], object]):
         self._connection_factory = connection_factory
 
-    def record(self, item: CashTransaction) -> tuple[UUID, UUID]:
+    def record(self, item: CashTransaction, *, connection=None) -> tuple[UUID, UUID]:
+        """Record a cash movement; an optional caller connection enables atomic workflows."""
+        owns_connection = connection is None
+        conn = connection if connection is not None else self._connection_factory()
+        return self._record_on_connection(item, conn, owns_connection)
+
+    def _record_on_connection(self, item: CashTransaction, conn, owns_connection: bool) -> tuple[UUID, UUID]:
         if item.direction not in ("I", "O"):
             raise CashTransactionError("Direction must be I (receipt) or O (payment).")
         for label, amount in (("amount", item.amount_minor), ("base amount", item.base_amount_minor)):
@@ -44,7 +50,6 @@ class CashTransactionService:
             raise CashTransactionError("Currency and description are required.")
         if not item.idempotency_key or len(item.idempotency_key) > 120:
             raise CashTransactionError("A stable idempotency key is required.")
-        conn = self._connection_factory()
         try:
             cur = conn.cursor()
             cur.execute("SELECT status,base_currency FROM sana_ledger WHERE id=%s FOR UPDATE", (str(item.ledger_id),))
@@ -114,7 +119,8 @@ class CashTransactionService:
                                FROM sana_journal_line WHERE journal_id=%s""", (str(existing[1]),))
                 if int(cur.fetchone()[0]) != item.base_amount_minor:
                     raise CashTransactionError("Idempotency key does not match the original base-currency amount.")
-                conn.commit()
+                if owns_connection:
+                    conn.commit()
                 return UUID(str(existing[0])), UUID(str(existing[1]))
             cur.execute("""SELECT id FROM sana_fiscal_period
                            WHERE id=%s AND ledger_id=%s AND status='open'
@@ -166,10 +172,13 @@ class CashTransactionService:
                            WHERE id=%s AND status='recorded'""",(str(journal_id),str(transaction_id)))
             if cur.rowcount != 1:
                 raise CashTransactionError("Cash transaction could not be confirmed.")
-            conn.commit()
+            if owns_connection:
+                conn.commit()
             return transaction_id,journal_id
         except Exception:
-            conn.rollback()
+            if owns_connection:
+                conn.rollback()
             raise
         finally:
-            conn.close()
+            if owns_connection:
+                conn.close()

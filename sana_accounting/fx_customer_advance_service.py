@@ -309,7 +309,7 @@ class FXCustomerAdvanceService:
             cur.execute("""SELECT id,advance_id,obligation_id,party_id,currency,amount_minor,
                                   advance_base_released_minor,receivable_base_settled_minor,
                                   realized_gain_minor,realized_loss_minor,advance_exchange_rate,receivable_exchange_rate,
-                                  advance_rounding_mode,receivable_rounding_mode
+                                  advance_rounding_mode,receivable_rounding_mode,effective_date
                            FROM sana_customer_advance_fx_application
                            WHERE id=%s AND ledger_id=%s FOR UPDATE""",
                         (str(application_id),str(ledger_id)))
@@ -318,7 +318,9 @@ class FXCustomerAdvanceService:
                 raise FXCustomerAdvanceServiceError("Original FX advance application was not found.")
             (_,app_advance,obligation_id,party_id,currency,original_native,original_advance_base,
              original_ar_base,original_gain,original_loss,advance_rate,receivable_rate,
-             advance_rounding,ar_rounding)=app
+             advance_rounding,ar_rounding,original_effective_date)=app
+            if effective_date < original_effective_date:
+                raise FXCustomerAdvanceServiceError("Reversal date cannot precede the original application.")
             if base==str(currency).strip().upper():
                 raise FXCustomerAdvanceServiceError("Original application is not foreign currency.")
             cur.execute("""SELECT settled_minor,settled_base_minor,open_base_carrying_minor,status

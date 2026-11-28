@@ -112,7 +112,7 @@ class FiscalPeriodCloseService:
                 diagnostics = asdict(build_fx_discrepancy_report(report))
                 raise FiscalPeriodCloseError(
                     "Fiscal-period close blocked by reconciliation: " +
-                    json.dumps(diagnostics, ensure_ascii=False, sort_keys=True)
+                    json.dumps(diagnostics, default=_json_default, ensure_ascii=False, sort_keys=True)
                 )
 
             payload = json.dumps(asdict(report), default=_json_default,

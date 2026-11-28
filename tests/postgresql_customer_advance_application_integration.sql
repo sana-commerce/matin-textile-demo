@@ -20,8 +20,8 @@ BEGIN
   RETURNING id INTO v_ledger;
   INSERT INTO sana_account(ledger_id,code,name,account_class,normal_balance)
   VALUES (v_ledger,'1000','Bank','asset','D') RETURNING id INTO v_cash_gl;
-  INSERT INTO sana_account(ledger_id,code,name,account_class,normal_balance)
-  VALUES (v_ledger,'2200','Customer Advances','liability','C') RETURNING id INTO v_advance_gl;
+  INSERT INTO sana_account(ledger_id,code,name,account_class,normal_balance,is_control)
+  VALUES (v_ledger,'2200','Customer Advances','liability','C',true) RETURNING id INTO v_advance_gl;
   INSERT INTO sana_account(ledger_id,code,name,account_class,normal_balance,is_control)
   VALUES (v_ledger,'1100','Accounts Receivable','asset','D',true) RETURNING id INTO v_ar_gl;
   INSERT INTO sana_ledger_account_mapping(ledger_id,mapping_code,account_id)

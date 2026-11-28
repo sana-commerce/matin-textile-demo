@@ -182,6 +182,80 @@ class InventoryRepository:
         finally:
             cur.close()
 
+    def record_physical_movement(self, connection, context: BusinessContext, *,
+                                 product_id: UUID, warehouse_id: UUID,
+                                 movement_type: str, quantity: Decimal | str | int,
+                                 unit_code: str, source_module: str,
+                                 idempotency_key: str,
+                                 variant_id: Optional[UUID] = None,
+                                 source_type: Optional[str] = None,
+                                 source_id: Optional[UUID] = None,
+                                 source_line_id: Optional[UUID] = None,
+                                 reason: Optional[str] = None,
+                                 created_by: Optional[UUID] = None) -> UUID:
+        """Record a physical stock event safely inside the caller's transaction.
+
+        Locking the business-scoped product row serializes movements for that
+        product across warehouses/variants. If the resulting on-hand balance
+        is negative, an exception is raised and the caller MUST roll back.
+        """
+        scope = _scope(context)
+        cur = connection.cursor()
+        try:
+            cur.execute(
+                """SELECT base_unit_code,is_active
+                   FROM sana_product
+                   WHERE business_instance_id=%s AND id=%s
+                   FOR UPDATE""",
+                (scope, str(product_id)),
+            )
+            product = cur.fetchone()
+            if product is None or not product[1]:
+                raise TradeRepositoryError("An active product in the current business is required.")
+            if product[0] != unit_code:
+                raise TradeRepositoryError("Movement unit must match the product base unit.")
+
+            cur.execute(
+                """SELECT is_active FROM sana_warehouse
+                   WHERE business_instance_id=%s AND id=%s""",
+                (scope, str(warehouse_id)),
+            )
+            warehouse = cur.fetchone()
+            if warehouse is None or not warehouse[0]:
+                raise TradeRepositoryError("An active warehouse in the current business is required.")
+
+            if variant_id is not None:
+                cur.execute(
+                    """SELECT product_id,is_active FROM sana_product_variant
+                       WHERE business_instance_id=%s AND id=%s""",
+                    (scope, str(variant_id)),
+                )
+                variant = cur.fetchone()
+                if variant is None or not variant[1] or str(variant[0]) != str(product_id):
+                    raise TradeRepositoryError("Variant must be active and belong to the selected product.")
+
+            movement_id = self.record_movement(
+                connection, context, product_id=product_id, warehouse_id=warehouse_id,
+                movement_type=movement_type, quantity=quantity, unit_code=unit_code,
+                source_module=source_module, idempotency_key=idempotency_key,
+                variant_id=variant_id, source_type=source_type, source_id=source_id,
+                source_line_id=source_line_id, reason=reason, created_by=created_by,
+            )
+            if movement_type in {"issue", "transfer_out", "adjustment_out",
+                                 "supplier_return", "production_out"}:
+                balance = self.get_balance(
+                    connection, context, product_id=product_id,
+                    warehouse_id=warehouse_id, unit_code=unit_code,
+                    variant_id=variant_id,
+                )
+                if balance.on_hand_quantity < 0:
+                    raise TradeRepositoryError(
+                        "Insufficient physical stock; transaction must be rolled back."
+                    )
+            return movement_id
+        finally:
+            cur.close()
+
     def get_balance(self, connection, context: BusinessContext, *,
                     product_id: UUID, warehouse_id: UUID, unit_code: str,
                     variant_id: Optional[UUID] = None) -> StockBalanceRecord:

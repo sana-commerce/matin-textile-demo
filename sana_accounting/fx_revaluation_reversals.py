@@ -43,8 +43,8 @@ class FXRevaluationReversalService:
             raise FXRevaluationReversalError("A valid reversal date is required.")
         if not reason or not reason.strip():
             raise FXRevaluationReversalError("A reason is required for the audit trail.")
-        if not idempotency_key or len(idempotency_key) > 120:
-            raise FXRevaluationReversalError("A stable reversal idempotency key is required.")
+        if not idempotency_key or len(idempotency_key) > 96:
+            raise FXRevaluationReversalError("A stable reversal idempotency key of at most 96 characters is required.")
 
         owns_connection = connection is None
         conn = connection if connection is not None else self._connection_factory()

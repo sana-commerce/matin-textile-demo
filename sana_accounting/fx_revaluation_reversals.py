@@ -119,6 +119,8 @@ class FXRevaluationReversalService:
             original_journal_id, original_date, base_currency, period_status, starts_on, ends_on = run
             if period_status != "open" or not starts_on <= reversal_date <= ends_on:
                 raise FXRevaluationReversalError("An open fiscal period covering the reversal date is required.")
+            if reversal_date < original_date:
+                raise FXRevaluationReversalError("A revaluation reversal cannot be dated before its original valuation.")
 
             cur.execute(
                 "SELECT id FROM sana_fx_revaluation_reversal WHERE original_run_id=%s FOR UPDATE",

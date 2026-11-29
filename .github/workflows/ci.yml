@@ -10,6 +10,12 @@ on:
     branches:
       - sana-v2-development
       - main
+      - sana-accounting-core-v1
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   python-checks:
@@ -52,6 +58,16 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_accounting_integration.sql
+      - name: Run PostgreSQL cheque clearing integrity tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_cheque_clearing_integration.sql
+      - name: Run PostgreSQL supplier payment integration tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_supplier_payment_integration.sql
       - name: Run PostgreSQL trade domain behavior tests
         env:
           PGPASSWORD: sana_test_password
@@ -62,6 +78,16 @@ jobs:
           PGPASSWORD: sana_test_password
         run: |
           psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_account_mapping_integration.sql
+      - name: Run PostgreSQL customer advance receipt tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_customer_advance_integration.sql
+      - name: Run PostgreSQL customer advance application tests
+        env:
+          PGPASSWORD: sana_test_password
+        run: |
+          psql -h 127.0.0.1 -U sana -d sana_test -v ON_ERROR_STOP=1 -f tests/postgresql_customer_advance_application_integration.sql
       - name: Run PostgreSQL legacy import control tests
         env:
           PGPASSWORD: sana_test_password

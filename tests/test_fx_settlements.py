@@ -41,6 +41,15 @@ class FXSettlementTests(unittest.TestCase):
         self.assertEqual(rec.unrealized_gain_minor, 30000000)
         self.assertEqual(pay.unrealized_loss_minor, 30000000)
 
+    def test_customer_advance_liability_revaluation_gain_and_loss(self):
+        args = dict(obligation_currency="USD", base_currency="IRR", outstanding_minor=10000,
+            carrying_base_minor=420000, obligation_minor_digits=2, base_minor_digits=0,
+            rounding="half_up")
+        lower = calculate_open_item_revaluation(direction="payable",closing_base_rate="41000",**args)
+        higher = calculate_open_item_revaluation(direction="payable",closing_base_rate="43000",**args)
+        self.assertEqual((lower.unrealized_gain_minor,lower.unrealized_loss_minor),(10000,0))
+        self.assertEqual((higher.unrealized_gain_minor,higher.unrealized_loss_minor),(0,10000))
+
     def test_float_nan_and_nonpositive_rates_rejected(self):
         for rate in (1.2, "NaN", "Infinity", "0"):
             with self.subTest(rate=rate), self.assertRaises(FXSettlementError):

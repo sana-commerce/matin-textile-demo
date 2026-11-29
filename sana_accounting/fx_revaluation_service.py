@@ -43,8 +43,8 @@ class FXRevaluationService:
             raise FXRevaluationError("A valid revaluation date is required.")
         if rounding_mode not in self.ROUNDING:
             raise FXRevaluationError("An explicit supported rounding mode is required.")
-        if not idempotency_key or len(idempotency_key) > 120:
-            raise FXRevaluationError("A stable revaluation idempotency key is required.")
+        if not idempotency_key or len(idempotency_key) > 105:
+            raise FXRevaluationError("A stable revaluation idempotency key of at most 105 characters is required.")
         if not isinstance(closing_rate_ids, Mapping):
             raise FXRevaluationError("Closing rate IDs must be supplied by currency code.")
         normalized_rates = {}

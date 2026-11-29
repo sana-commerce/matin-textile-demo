@@ -449,13 +449,39 @@ def main() -> None:
             closing_rate_ids={"USD":usd_rate},rounding_mode="ROUND_HALF_UP",
             idempotency_key="fx-svc-revalue-before-next-allocation",connection=conn,
         )
+        # Backdated settlement/application activity must not invalidate an active valuation snapshot.
+        chronology_guard_cases = [
+            ("sana_fx_settlement", "id,ledger_id,obligation_id,effective_date",
+             (str(uuid4()),str(ledger),str(obligation_id),date(2026,11,28))),
+            ("sana_fx_settlement_reversal", "id,ledger_id,obligation_id,effective_date",
+             (str(uuid4()),str(ledger),str(obligation_id),date(2026,11,28))),
+            ("sana_customer_advance_fx_application", "id,ledger_id,advance_id,obligation_id,effective_date",
+             (str(uuid4()),str(ledger),str(advance_id),str(obligation_id),date(2026,11,28))),
+            ("sana_customer_advance_fx_application_reversal", "id,ledger_id,advance_id,obligation_id,effective_date",
+             (str(uuid4()),str(ledger),str(advance_id),str(obligation_id),date(2026,11,28))),
+        ]
+        with conn.cursor() as cur:
+            for index,(table,columns,values) in enumerate(chronology_guard_cases):
+                savepoint=f"fx_chronology_guard_{index}"
+                cur.execute(f"SAVEPOINT {savepoint}")
+                placeholders=",".join(["%s"]*len(values))
+                try:
+                    cur.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})",values)
+                except psycopg.Error as exc:
+                    assert "FX activity date must be later" in str(exc)
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                else:
+                    cur.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    raise AssertionError(f"Backdated activity was not blocked for {table}")
+                cur.execute(f"RELEASE SAVEPOINT {savepoint}")
+
         with conn.cursor() as cur:
             cur.execute("SELECT COALESCE(MAX(journal_no),0)+1 FROM sana_journal WHERE ledger_id=%s",
                         (str(ledger),))
             post_revalue_apply_no=int(cur.fetchone()[0])
         post_revalue_application=fx_advance_service.apply_to_obligation(
             ledger_id=ledger,advance_id=advance_id,obligation_id=obligation_id,
-            amount_minor=1000,fiscal_period_id=period,effective_date=date(2026,11,28),
+            amount_minor=1000,fiscal_period_id=period,effective_date=date(2026,11,29),
             journal_no=post_revalue_apply_no,idempotency_key="fx-advance-apply-after-revaluation",
             connection=conn,
         )
@@ -473,7 +499,7 @@ def main() -> None:
             raise AssertionError("Revaluation reversal must be blocked after subsequent advance allocation")
 
         reconciliation = FXControlReconciliationService(lambda: None).reconcile(
-            ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,28),
+            ledger_id=ledger, fiscal_period_id=period, as_of_date=date(2026,11,29),
             connection=conn,
         )
         assert reconciliation.passed, reconciliation

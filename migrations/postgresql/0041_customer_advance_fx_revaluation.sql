@@ -140,7 +140,9 @@ CREATE TRIGGER trg_sana_customer_advance_fx_revaluation_immutable
 CREATE OR REPLACE FUNCTION sana_apply_fx_revaluation_reversal()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
- v_run_ledger UUID; v_original_journal UUID; v_journal_ledger UUID; v_journal_status VARCHAR(16);
+ v_run_ledger UUID; v_original_journal UUID; v_original_journal_ledger UUID;
+ v_original_journal_status VARCHAR(16); v_original_source_type VARCHAR(60); v_original_source_id UUID;
+ v_journal_ledger UUID; v_journal_status VARCHAR(16);
  v_journal_source_type VARCHAR(60); v_journal_source_id UUID; v_journal_period UUID;
  v_journal_date DATE; v_period_ledger UUID; v_period_status VARCHAR(16);
  v_period_start DATE; v_period_end DATE; v_item RECORD;
@@ -165,6 +167,17 @@ BEGIN
  IF (v_original_journal IS NULL AND NEW.reversal_journal_id IS NOT NULL)
     OR (v_original_journal IS NOT NULL AND NEW.reversal_journal_id IS NULL) THEN
    RAISE EXCEPTION 'Revaluation reversal journal must exist exactly when the original run has a journal';
+ END IF;
+ IF v_original_journal IS NOT NULL THEN
+   SELECT ledger_id,status,source_type,source_id
+     INTO v_original_journal_ledger,v_original_journal_status,v_original_source_type,v_original_source_id
+     FROM sana_journal WHERE id=v_original_journal;
+   IF v_original_journal_ledger IS DISTINCT FROM NEW.ledger_id
+      OR v_original_journal_status IS DISTINCT FROM 'posted'
+      OR v_original_source_type IS DISTINCT FROM 'fx_revaluation'
+      OR v_original_source_id IS DISTINCT FROM NEW.original_run_id THEN
+     RAISE EXCEPTION 'Original revaluation journal provenance is invalid';
+   END IF;
  END IF;
  IF NEW.reversal_journal_id IS NOT NULL THEN
    SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date

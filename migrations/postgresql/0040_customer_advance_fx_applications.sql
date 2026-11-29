@@ -287,11 +287,6 @@ BEGIN
    WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id
      AND open_base_carrying_minor>=NEW.advance_base_released_minor;
   IF NOT FOUND THEN RAISE EXCEPTION 'FX advance carrying balance is insufficient'; END IF;
-  PERFORM set_config('sana.customer_advance_balance','on',true);
-  UPDATE sana_customer_advance
-     SET open_base_carrying_minor=open_base_carrying_minor+NEW.advance_base_released_minor
-   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id;
-  IF NOT FOUND THEN RAISE EXCEPTION 'FX advance carrying balance could not be restored'; END IF;
   PERFORM set_config('sana.obligation_settlement','on',true);
   PERFORM set_config('sana.fx_settlement','on',true);
   UPDATE sana_obligation
@@ -453,6 +448,11 @@ BEGIN
                      ELSE 'partially_settled' END,
          updated_at=now()
    WHERE id=NEW.obligation_id;
+  PERFORM set_config('sana.customer_advance_balance','on',true);
+  UPDATE sana_customer_advance
+     SET open_base_carrying_minor=open_base_carrying_minor+NEW.advance_base_released_minor
+   WHERE id=NEW.advance_id AND ledger_id=NEW.ledger_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FX advance carrying balance could not be restored'; END IF;
   RETURN NEW;
 END;
 $$;

@@ -171,6 +171,17 @@ def main() -> None:
         assert revaluation.total_unrealized_gain_minor == 50000
 
         revaluation_reversal_service = FXRevaluationReversalService(lambda: None,journal_service)
+        try:
+            revaluation_reversal_service.reverse(
+                ledger_id=ledger, original_run_id=revaluation.run_id,
+                fiscal_period_id=period, reversal_date=date(2026,11,27),
+                reason="Must not predate the original valuation",
+                idempotency_key="fx-svc-revaluation-reversal-pre-date", connection=conn,
+            )
+        except ValueError as exc:
+            assert "before its original valuation" in str(exc).lower()
+        else:
+            raise AssertionError("FX revaluation reversal must not predate its original run")
         revaluation_reversal = revaluation_reversal_service.reverse(
             ledger_id=ledger, original_run_id=revaluation.run_id,
             fiscal_period_id=period, reversal_date=date(2026,11,28),

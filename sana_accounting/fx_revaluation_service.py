@@ -81,7 +81,7 @@ class FXRevaluationService:
             prior = cur.fetchone()
             if prior:
                 if (str(prior[3]) != str(fiscal_period_id) or prior[4] != as_of_date
-                    or prior[5] != rounding_mode):
+                    or prior[5] != rounding_mode or str(prior[2]).strip().upper()!=base_currency):
                     raise FXRevaluationError("Idempotency key was already used for a different revaluation run.")
                 cur.execute("""SELECT currency,rate_id FROM sana_fx_revaluation_item WHERE run_id=%s
                                UNION ALL
@@ -99,6 +99,14 @@ class FXRevaluationService:
                                  +(SELECT COALESCE(SUM(unrealized_loss_minor),0) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s)""",
                             (str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0]),str(prior[0])))
                 totals = cur.fetchone()
+                if prior[1]:
+                    cur.execute("""SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date
+                                   FROM sana_journal WHERE id=%s""",(str(prior[1]),))
+                    header=cur.fetchone()
+                    if (header is None or str(header[0])!=str(ledger_id) or header[1]!="posted"
+                        or header[2]!="fx_revaluation" or str(header[3])!=str(prior[0])
+                        or str(header[4])!=str(fiscal_period_id) or header[5]!=as_of_date):
+                        raise FXRevaluationError("Stored revaluation journal provenance does not match the immutable run.")
                 if owns_connection:
                     conn.commit()
                 return FXRevaluationResult(UUID(str(prior[0])),

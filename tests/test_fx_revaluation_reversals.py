@@ -36,7 +36,7 @@ class FXRevaluationReversalTests(unittest.TestCase):
             self.service().reverse(
                 ledger_id=uuid4(), original_run_id=uuid4(),
                 fiscal_period_id=uuid4(), reversal_date=date(2026, 11, 29),
-                reason="Correct valuation", idempotency_key="x" * 121,
+                reason="Correct valuation", idempotency_key="x" * 97,
             )
 
 

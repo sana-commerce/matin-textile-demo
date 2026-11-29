@@ -93,3 +93,9 @@
 A ledger-wide chronology guard now protects active period-end valuation snapshots from backdated foreign-currency activity. It rejects settlement, settlement reversal, customer-advance application, or customer-advance application reversal when the effective date is on or before an active revaluation date. Activity dated after the valuation remains allowed. An earlier-dated event can proceed only after the affected valuation has been reversed on its valuation date or earlier and the ledger is brought back into a consistent state.
 
 The PostgreSQL integration test attempts all four activity types against an active valuation and expects the database guard to reject each insert. It then records a legitimate next-day customer-advance application and verifies that the old valuation cannot be reversed over that later activity.
+
+### وضعیت CI در آخرین بازبینی
+
+پس از ثبت Migration 0042 و آزمون‌های متناظر، اجرای خودکار و تلاش مجدد Job در GitHub Actions همچنان پیش از اجرای هر Step شکست خورد؛ فیلدهای steps و logs_url خالی‌اند و برای Check Run یک Annotation ثبت شده است. متن Annotation از مسیرهای در دسترس اتصال GitHub قابل دریافت نبود؛ بنابراین علت نهایی هنوز اثبات نشده است.
+
+مخزن خصوصی است. محدودیت مصرف محاسبات GitHub Actions، نبود روش پرداخت معتبر پس از اتمام سهمیه، یا بودجه‌ای که مصرف را متوقف می‌کند از مواردی هستند که باید در تنظیمات Billing بررسی شوند؛ این‌ها فعلاً فرضیه‌اند، نه علت قطعی. تا مشاهده متن Annotation و رفع مانع Runner، هیچ ادعایی درباره اجرای Migration یا موفقیت آزمون‌ها ثبت نمی‌شود.

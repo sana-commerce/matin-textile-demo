@@ -89,6 +89,14 @@ class FXRevaluationReversalService:
                 stored_journal=cur.fetchone()
                 if stored_journal is None or (str(stored_journal[0]) if stored_journal[0] else None)!=(str(prior[5]) if prior[5] else None):
                     raise FXRevaluationReversalError("Stored revaluation reversal journal reference is inconsistent.")
+                if prior[5]:
+                    cur.execute("""SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date
+                                   FROM sana_journal WHERE id=%s""",(str(prior[5]),))
+                    header=cur.fetchone()
+                    if (header is None or str(header[0])!=str(ledger_id) or header[1]!="posted"
+                        or header[2]!="fx_revaluation_reversal" or str(header[3])!=str(prior[0])
+                        or str(header[4])!=str(fiscal_period_id) or header[5]!=reversal_date):
+                        raise FXRevaluationReversalError("Stored reversal journal provenance does not match the immutable reversal record.")
                 if owns_connection:
                     conn.commit()
                 return FXRevaluationReversalResult(

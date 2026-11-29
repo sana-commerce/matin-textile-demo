@@ -174,7 +174,7 @@ CREATE TRIGGER trg_sana_customer_advance_fx_revaluation_immutable
 CREATE OR REPLACE FUNCTION sana_apply_fx_revaluation_reversal()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
- v_run_ledger UUID; v_original_journal UUID; v_original_journal_ledger UUID;
+ v_run_ledger UUID; v_original_journal UUID; v_original_date DATE; v_original_journal_ledger UUID;
  v_original_journal_status VARCHAR(16); v_original_source_type VARCHAR(60); v_original_source_id UUID;
  v_journal_ledger UUID; v_journal_status VARCHAR(16);
  v_journal_source_type VARCHAR(60); v_journal_source_id UUID; v_journal_period UUID;
@@ -193,10 +193,13 @@ BEGIN
  END IF;
  PERFORM 1 FROM sana_ledger WHERE id=NEW.ledger_id AND status='open' FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'FX revaluation reversal requires an open ledger'; END IF;
- SELECT ledger_id,journal_id INTO v_run_ledger,v_original_journal FROM sana_fx_revaluation_run
+ SELECT ledger_id,journal_id,as_of_date INTO v_run_ledger,v_original_journal,v_original_date FROM sana_fx_revaluation_run
   WHERE id=NEW.original_run_id FOR UPDATE;
  IF NOT FOUND OR v_run_ledger IS DISTINCT FROM NEW.ledger_id THEN
    RAISE EXCEPTION 'Revaluation reversal must reference a run in the same ledger';
+ END IF;
+ IF NEW.reversal_date < v_original_date THEN
+   RAISE EXCEPTION 'FX revaluation reversal cannot be dated before its original valuation';
  END IF;
  IF (v_original_journal IS NULL AND NEW.reversal_journal_id IS NOT NULL)
     OR (v_original_journal IS NOT NULL AND NEW.reversal_journal_id IS NULL) THEN

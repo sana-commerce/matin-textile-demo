@@ -118,7 +118,8 @@ class FXRevaluationService:
             cur.execute("""SELECT r.id
                            FROM sana_fx_revaluation_run r
                            LEFT JOIN sana_fx_revaluation_reversal x ON x.original_run_id=r.id
-                           WHERE r.ledger_id=%s AND r.as_of_date=%s AND x.id IS NULL
+                           WHERE r.ledger_id=%s AND r.as_of_date=%s
+                             AND (x.id IS NULL OR x.reversal_date>r.as_of_date)
                            FOR UPDATE OF r""",
                         (str(ledger_id), as_of_date))
             active_run = cur.fetchone()

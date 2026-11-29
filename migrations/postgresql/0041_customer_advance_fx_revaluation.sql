@@ -26,18 +26,18 @@ CREATE INDEX IF NOT EXISTS ix_sana_customer_advance_fx_revaluation
 CREATE OR REPLACE FUNCTION sana_apply_customer_advance_fx_revaluation_item()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
- v_run_ledger UUID; v_as_of DATE; v_base CHAR(3); v_run_journal UUID;
- v_advance_ledger UUID; v_currency CHAR(3); v_native NUMERIC(20,0);
+ v_run_ledger UUID; v_as_of DATE; v_base CHAR(3); v_run_journal UUID; v_run_period UUID;
+ v_advance_ledger UUID; v_advance_party UUID; v_currency CHAR(3); v_native NUMERIC(20,0);
  v_carrying NUMERIC(20,0); v_applied NUMERIC(20,0); v_business UUID;
  v_rate NUMERIC(30,12); v_period UUID; v_period_status VARCHAR(16);
- v_period_start DATE; v_period_end DATE; v_journal_status VARCHAR(16);
+ v_period_start DATE; v_period_end DATE; v_journal_ledger UUID; v_journal_period UUID; v_journal_date DATE; v_journal_status VARCHAR(16);
  v_journal_source_type VARCHAR(60); v_journal_source_id UUID;
  v_advance_account UUID; v_gain_account UUID; v_loss_account UUID;
  v_expected_gain NUMERIC(20,0); v_expected_loss NUMERIC(20,0);
  v_line_count INTEGER;
 BEGIN
- SELECT ledger_id,as_of_date,base_currency,journal_id
-   INTO v_run_ledger,v_as_of,v_base,v_run_journal
+ SELECT ledger_id,as_of_date,base_currency,journal_id,fiscal_period_id
+   INTO v_run_ledger,v_as_of,v_base,v_run_journal,v_run_period
    FROM sana_fx_revaluation_run WHERE id=NEW.run_id;
  IF NOT FOUND OR v_run_ledger<>NEW.ledger_id THEN
    RAISE EXCEPTION 'Advance revaluation run and item ledger must match';
@@ -52,8 +52,8 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'Advance revaluation requires an open ledger'; END IF;
  PERFORM 1 FROM sana_fx_revaluation_run WHERE id=NEW.run_id AND ledger_id=NEW.ledger_id FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Advance revaluation run disappeared'; END IF;
- SELECT a.ledger_id,a.currency,a.amount_minor,a.open_base_carrying_minor,l.business_instance_id
-   INTO v_advance_ledger,v_currency,v_native,v_carrying,v_business
+ SELECT a.ledger_id,a.party_id,a.currency,a.amount_minor,a.open_base_carrying_minor,l.business_instance_id
+   INTO v_advance_ledger,v_advance_party,v_currency,v_native,v_carrying,v_business
    FROM sana_customer_advance a JOIN sana_ledger l ON l.id=a.ledger_id
   WHERE a.id=NEW.advance_id FOR UPDATE OF a;
  IF NOT FOUND OR v_advance_ledger<>NEW.ledger_id OR v_currency<>NEW.currency
@@ -88,10 +88,13 @@ BEGIN
  END IF;
 
  IF v_run_journal IS NOT NULL THEN
-   SELECT status,source_type,source_id INTO v_journal_status,v_journal_source_type,v_journal_source_id
+   SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date
+     INTO v_journal_ledger,v_journal_status,v_journal_source_type,v_journal_source_id,v_journal_period,v_journal_date
      FROM sana_journal WHERE id=v_run_journal FOR KEY SHARE;
-   IF v_journal_status<>'posted' OR v_journal_source_type<>'fx_revaluation'
-      OR v_journal_source_id<>NEW.run_id THEN
+   IF v_journal_ledger IS DISTINCT FROM NEW.ledger_id OR v_journal_status IS DISTINCT FROM 'posted'
+      OR v_journal_source_type IS DISTINCT FROM 'fx_revaluation'
+      OR v_journal_source_id IS DISTINCT FROM NEW.run_id
+      OR v_journal_period IS DISTINCT FROM v_run_period OR v_journal_date IS DISTINCT FROM v_as_of THEN
      RAISE EXCEPTION 'Advance revaluation must belong to the posted parent revaluation journal';
    END IF;
    SELECT COUNT(*) INTO v_line_count FROM sana_journal_line
@@ -111,6 +114,37 @@ BEGIN
     OR (v_expected_gain>0 AND v_gain_account IS NULL)
     OR (v_expected_loss>0 AND v_loss_account IS NULL) THEN
    RAISE EXCEPTION 'Customer advance and unrealized FX mappings are required';
+ END IF;
+
+ -- Validate the exact customer-advance journal legs, not merely the presence
+ -- of two arbitrary base-currency lines in the parent journal.
+ IF v_expected_gain>0 AND (
+   NOT EXISTS (SELECT 1 FROM sana_journal_line
+                WHERE journal_id=v_run_journal AND account_id=v_advance_account
+                  AND party_id=v_advance_party AND currency=v_base
+                  AND debit_minor=v_expected_gain AND credit_minor=0
+                  AND base_debit_minor=v_expected_gain AND base_credit_minor=0)
+   OR NOT EXISTS (SELECT 1 FROM sana_journal_line
+                   WHERE journal_id=v_run_journal AND account_id=v_gain_account
+                     AND party_id IS NULL AND currency=v_base
+                     AND credit_minor=v_expected_gain AND debit_minor=0
+                     AND base_credit_minor=v_expected_gain AND base_debit_minor=0)
+ ) THEN
+   RAISE EXCEPTION 'Customer advance revaluation gain journal lines do not match the item snapshot';
+ END IF;
+ IF v_expected_loss>0 AND (
+   NOT EXISTS (SELECT 1 FROM sana_journal_line
+                WHERE journal_id=v_run_journal AND account_id=v_loss_account
+                  AND party_id IS NULL AND currency=v_base
+                  AND debit_minor=v_expected_loss AND credit_minor=0
+                  AND base_debit_minor=v_expected_loss AND base_credit_minor=0)
+   OR NOT EXISTS (SELECT 1 FROM sana_journal_line
+                   WHERE journal_id=v_run_journal AND account_id=v_advance_account
+                     AND party_id=v_advance_party AND currency=v_base
+                     AND credit_minor=v_expected_loss AND debit_minor=0
+                     AND base_credit_minor=v_expected_loss AND base_debit_minor=0)
+ ) THEN
+   RAISE EXCEPTION 'Customer advance revaluation loss journal lines do not match the item snapshot';
  END IF;
 
  PERFORM set_config('sana.customer_advance_balance','on',true);

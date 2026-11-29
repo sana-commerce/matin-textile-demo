@@ -83,6 +83,9 @@ BEGIN
  IF NEW.unrealized_gain_minor<>v_expected_gain OR NEW.unrealized_loss_minor<>v_expected_loss THEN
    RAISE EXCEPTION 'Customer advance unrealized FX gain/loss direction is inconsistent with liability accounting';
  END IF;
+ IF (v_expected_gain>0 OR v_expected_loss>0) AND v_run_journal IS NULL THEN
+   RAISE EXCEPTION 'A non-zero customer advance revaluation requires the parent posted journal';
+ END IF;
 
  IF v_run_journal IS NOT NULL THEN
    SELECT status,source_type,source_id INTO v_journal_status,v_journal_source_type,v_journal_source_id
@@ -137,7 +140,7 @@ CREATE TRIGGER trg_sana_customer_advance_fx_revaluation_immutable
 CREATE OR REPLACE FUNCTION sana_apply_fx_revaluation_reversal()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
- v_run_ledger UUID; v_journal_ledger UUID; v_journal_status VARCHAR(16);
+ v_run_ledger UUID; v_original_journal UUID; v_journal_ledger UUID; v_journal_status VARCHAR(16);
  v_journal_source_type VARCHAR(60); v_journal_source_id UUID; v_journal_period UUID;
  v_journal_date DATE; v_period_ledger UUID; v_period_status VARCHAR(16);
  v_period_start DATE; v_period_end DATE; v_item RECORD;
@@ -154,10 +157,14 @@ BEGIN
  END IF;
  PERFORM 1 FROM sana_ledger WHERE id=NEW.ledger_id AND status='open' FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'FX revaluation reversal requires an open ledger'; END IF;
- SELECT ledger_id INTO v_run_ledger FROM sana_fx_revaluation_run
+ SELECT ledger_id,journal_id INTO v_run_ledger,v_original_journal FROM sana_fx_revaluation_run
   WHERE id=NEW.original_run_id FOR UPDATE;
  IF NOT FOUND OR v_run_ledger IS DISTINCT FROM NEW.ledger_id THEN
    RAISE EXCEPTION 'Revaluation reversal must reference a run in the same ledger';
+ END IF;
+ IF (v_original_journal IS NULL AND NEW.reversal_journal_id IS NOT NULL)
+    OR (v_original_journal IS NOT NULL AND NEW.reversal_journal_id IS NULL) THEN
+   RAISE EXCEPTION 'Revaluation reversal journal must exist exactly when the original run has a journal';
  END IF;
  IF NEW.reversal_journal_id IS NOT NULL THEN
    SELECT ledger_id,status,source_type,source_id,fiscal_period_id,journal_date

@@ -251,7 +251,7 @@ class FXRevaluationReversalService:
             if owns_connection:
                 conn.commit()
             return FXRevaluationReversalResult(
-                reversal_id, original_run_id, reversal_journal_id, len(items), False
+                reversal_id, original_run_id, reversal_journal_id, len(items) + len(advance_items), False
             )
         except Exception:
             if owns_connection:

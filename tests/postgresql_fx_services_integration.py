@@ -386,6 +386,20 @@ def main() -> None:
         assert advance_revaluation.item_count==3, advance_revaluation
         assert advance_revaluation.total_unrealized_gain_minor==60000, advance_revaluation
         assert advance_revaluation.total_unrealized_loss_minor==15000, advance_revaluation
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM sana_customer_advance_fx_revaluation_item WHERE run_id=%s",
+                        (str(advance_revaluation.run_id),))
+            assert int(cur.fetchone()[0])==2
+            cur.execute("SAVEPOINT fx_advance_revaluation_immutable")
+            try:
+                cur.execute("""UPDATE sana_customer_advance_fx_revaluation_item
+                               SET closing_base_minor=closing_base_minor+1
+                               WHERE run_id=%s AND advance_id=%s""",
+                            (str(advance_revaluation.run_id),str(advance_id)))
+            except psycopg.Error:
+                cur.execute("ROLLBACK TO SAVEPOINT fx_advance_revaluation_immutable")
+            else:
+                raise AssertionError("Customer advance FX revaluation snapshots must be immutable")
         advance_revaluation_replay = revaluation_service.revalue(
             ledger_id=ledger,fiscal_period_id=period,as_of_date=date(2026,11,28),
             closing_rate_ids={"USD":usd_rate},rounding_mode="ROUND_HALF_UP",
@@ -409,6 +423,8 @@ def main() -> None:
         assert not advance_revaluation_reversal.already_reversed
         assert advance_revaluation_reversal.item_count==3
         with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM sana_cash_transaction WHERE ledger_id=%s",(str(ledger),))
+            assert int(cur.fetchone()[0])==cash_count_after_advance_receipts, "FX revaluation and reversal must not create cash movements"
             cur.execute("SELECT open_base_carrying_minor FROM sana_customer_advance WHERE id=%s",
                         (str(advance_id),))
             assert int(cur.fetchone()[0])==2_580_000

@@ -6,47 +6,29 @@ BEGIN;
 CREATE OR REPLACE FUNCTION sana_guard_fx_activity_after_revaluation()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-  v_row JSONB := to_jsonb(NEW);
   v_ledger UUID;
-  v_obligation UUID;
-  v_advance UUID;
   v_effective_date DATE;
 BEGIN
-  v_ledger := NULLIF(v_row->>'ledger_id','')::UUID;
-  v_obligation := NULLIF(v_row->>'obligation_id','')::UUID;
-  v_advance := NULLIF(v_row->>'advance_id','')::UUID;
-  v_effective_date := NULLIF(v_row->>'effective_date','')::DATE;
+  v_ledger := NULLIF(to_jsonb(NEW)->>'ledger_id','')::UUID;
+  v_effective_date := NULLIF(to_jsonb(NEW)->>'effective_date','')::DATE;
 
   IF v_ledger IS NULL OR v_effective_date IS NULL THEN
     RAISE EXCEPTION 'FX activity requires a ledger and effective date';
   END IF;
 
-  IF v_obligation IS NOT NULL AND EXISTS (
+  -- Revaluation runs cover the complete ledger's open foreign-currency
+  -- population, including items that were not open (or did not yet exist)
+  -- when the snapshot was taken. Therefore the chronology guard is ledger-wide.
+  IF EXISTS (
     SELECT 1
-      FROM sana_fx_revaluation_item i
-      JOIN sana_fx_revaluation_run r ON r.id=i.run_id
+      FROM sana_fx_revaluation_run r
       LEFT JOIN sana_fx_revaluation_reversal x ON x.original_run_id=r.id
-     WHERE i.ledger_id=v_ledger
-       AND i.obligation_id=v_obligation
+     WHERE r.ledger_id=v_ledger
        AND r.as_of_date>=v_effective_date
        AND (x.id IS NULL OR x.reversal_date>r.as_of_date)
   ) THEN
     RAISE EXCEPTION USING ERRCODE='23514',
-      MESSAGE='FX activity date must be later than every active revaluation date for the affected obligation';
-  END IF;
-
-  IF v_advance IS NOT NULL AND EXISTS (
-    SELECT 1
-      FROM sana_customer_advance_fx_revaluation_item i
-      JOIN sana_fx_revaluation_run r ON r.id=i.run_id
-      LEFT JOIN sana_fx_revaluation_reversal x ON x.original_run_id=r.id
-     WHERE i.ledger_id=v_ledger
-       AND i.advance_id=v_advance
-       AND r.as_of_date>=v_effective_date
-       AND (x.id IS NULL OR x.reversal_date>r.as_of_date)
-  ) THEN
-    RAISE EXCEPTION USING ERRCODE='23514',
-      MESSAGE='FX activity date must be later than every active revaluation date for the affected customer advance';
+      MESSAGE='FX activity date must be later than every active revaluation date for this ledger';
   END IF;
 
   RETURN NEW;

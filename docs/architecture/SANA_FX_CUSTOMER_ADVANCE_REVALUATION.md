@@ -87,3 +87,9 @@
 - آزمون یکپارچه، سناریوی رد تاریخ برگشتِ قبل از اجرای اصلی را نیز پوشش می‌دهد.
 
 **وضعیت آزمون:** اجرای مجدد GitHub Actions برای Commit نهایی نیز با شکست خاتمه یافت، اما Job هیچ Step اجرایی گزارش نکرد. بنابراین کامپایل Python، آزمون‌های واحد، اجرای Migrationها و آزمون‌های PostgreSQL در این تلاش‌ها شروع نشده‌اند. علت دقیق شکست از لاگ‌های قابل دسترس مشخص نیست. تا اجرای موفق کامل این مراحل، اصلاحات فوق از نظر استاتیک بازبینی شده‌اند اما تأیید اجرایی PostgreSQL ندارند.
+
+### Migration 0042 — chronological integrity of active FX valuations
+
+A ledger-wide chronology guard now protects active period-end valuation snapshots from backdated foreign-currency activity. It rejects settlement, settlement reversal, customer-advance application, or customer-advance application reversal when the effective date is on or before an active revaluation date. Activity dated after the valuation remains allowed. An earlier-dated event can proceed only after the affected valuation has been reversed on its valuation date or earlier and the ledger is brought back into a consistent state.
+
+The PostgreSQL integration test attempts all four activity types against an active valuation and expects the database guard to reject each insert. It then records a legitimate next-day customer-advance application and verifies that the old valuation cannot be reversed over that later activity.
